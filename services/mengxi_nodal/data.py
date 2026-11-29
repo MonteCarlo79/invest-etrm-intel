@@ -1,8 +1,11 @@
 """DB query helpers for the Mengxi nodal tab.
 
 Thin wrappers: query → pandas. Business logic lives in analysis.py.
-Timezone note: md_shanxi_nodal_price_96.metric_time is timestamptz (CST);
-md_id_cleared_energy.datetime is naive CST wall clock.
+Timezone note: md_mengxi_nodal_price_96 is a view over
+md_mengxi_nodal_price_96_filled, whose metric_time is NAIVE CST (slot start)
+since the view was repointed in Oct 2026 — bounds are naive CST literals, no
+'+08' (a '+08' literal against a naive column is compared in the UTC session
+and shifts the window 8 h). md_id_cleared_energy.datetime is naive CST too.
 """
 from __future__ import annotations
 
@@ -17,13 +20,11 @@ _CLEARED = "marketdata.md_id_cleared_energy"
 
 
 def _cst_bounds(day: date) -> tuple[str, str]:
-    """Explicit CST day-window bounds for timestamptz comparisons.
+    """Naive CST day-window bounds for the naive-CST filled table/view.
 
-    Passing a python date lets PG coerce it to midnight in the SESSION timezone
-    (UTC on this RDS) — shifting the CST window 8h and dropping slots 1-32.
-    Always pass these explicit +08 strings instead."""
-    from datetime import timedelta
-    return (f"{day} 00:00:00+08", f"{day + timedelta(days=1)} 00:00:00+08")
+    (Until 2026-11-29 these carried '+08' — correct for the old timestamptz
+    Fengxing view, 8 h wrong once the view became the naive filled table.)"""
+    return (f"{day} 00:00:00", f"{day + timedelta(days=1)} 00:00:00")
 
 
 def _to_vec(df: pd.DataFrame, slot_col: str, price_col: str) -> np.ndarray:

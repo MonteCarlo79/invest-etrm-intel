@@ -398,18 +398,16 @@ _REGISTER_REGISTRY_SQL = """SELECT a.plant_name, a.node, a.settle_node,
     LEFT JOIN marketdata.nodal_node_registry n ON n.name = a.node
     WHERE a.active IS TRUE"""
 
-# CST day-bucketing is load-bearing: metric_time is timestamptz and the RDS
-# session is UTC, so plain metric_time::date buckets D as CST [D 08:00,
-# D+1 08:00) — that window still holds all 96 slots and passes the
-# completeness check, but slots 1-32 (00:00-08:00 CST, the overnight charge
-# window) would come from the FOLLOWING day, silently mispricing the
-# realized leg (final review 2026-09-22, C-1). Bucket by Asia/Shanghai and
-# bound the window with explicit +08 edges to match.
+# CST day-bucketing is load-bearing (final review 2026-09-22, C-1). The view
+# is now the naive-CST filled table (metric_time = CST slot start), so the
+# CST day IS metric_time::date and bounds are naive CST literals. The old
+# AT TIME ZONE / '+08' form was right for the timestamptz Fengxing view and
+# 8 h wrong once the view was repointed (2026-11-29 frame fix).
 _REGISTER_PRICES_SQL = """SELECT node_name,
-       (metric_time AT TIME ZONE 'Asia/Shanghai')::date, time_order_96,
+       metric_time::date, time_order_96,
        avg_node_price
     FROM marketdata.md_mengxi_nodal_price_96
-    WHERE metric_time >= %s::timestamptz AND metric_time < %s::timestamptz"""
+    WHERE metric_time >= %s::timestamp AND metric_time < %s::timestamp"""
 
 _REGISTER_PF_SQL = """SELECT data_date, node_name, revenue_cny
     FROM reports.nodal_pf_node_daily
@@ -480,7 +478,7 @@ def register_strategies(conn, target_date: date, window_days: int = 30) -> int:
                        "fengxing_node_name": r[3]} for r in cur.fetchall()}
 
     cur.execute(_REGISTER_PRICES_SQL,
-                (f"{start} 00:00:00+08", f"{target_date + timedelta(days=1)} 00:00:00+08"))
+                (f"{start} 00:00:00", f"{target_date + timedelta(days=1)} 00:00:00"))
     slots: dict = {}
     for node, d, slot, px in cur.fetchall():
         if px is not None:

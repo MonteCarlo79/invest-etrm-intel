@@ -11,10 +11,9 @@ Rendered inside apps/mengxi-dashboard/app.py as the "Nodal Trading" tab
   - reports.bess_asset_daily_attribution (trader realized P&L ladder)
 
 Timezone note (mirrors services/mengxi_nodal/data.py): md_mengxi_nodal_price_96
-.metric_time is timestamptz (CST) — single-day display queries use explicit
-+08 bounds. S3 P&L day-bucketing is (metric_time AT TIME ZONE 'Asia/Shanghai')
-::date, matching services/nodal_agents/writer.py's register_strategies, so tab
-numbers match the promote loop on the CST trading day.
+is a view over the filled table, metric_time NAIVE CST slot start — queries use
+naive CST bounds (no '+08') and plain metric_time::date day-bucketing, matching
+services/nodal_agents/writer.py's register_strategies (2026-11-29 frame fix).
 """
 from __future__ import annotations
 
@@ -114,7 +113,7 @@ def _numeric(df: pd.DataFrame, cols) -> pd.DataFrame:
 
 
 def _cst_day_bounds(day: date) -> tuple[str, str]:
-    return f"{day} 00:00:00+08", f"{day + timedelta(days=1)} 00:00:00+08"
+    return f"{day} 00:00:00", f"{day + timedelta(days=1)} 00:00:00"
 
 
 def _clean(v):
@@ -237,8 +236,8 @@ def load_node_actual_curve(_engine, node: str, day: date) -> list | None:
 def load_node_shape(_engine, node: str, day: date) -> list | None:
     """30-day mean RT curve for the node, normalized to mean 1 (same recipe
     as services.nodal_agents.writer._load_shapes)."""
-    s = f"{day - timedelta(days=_SHAPE_LOOKBACK_DAYS)} 00:00:00+08"
-    e = f"{day} 00:00:00+08"
+    s = f"{day - timedelta(days=_SHAPE_LOOKBACK_DAYS)} 00:00:00"
+    e = f"{day} 00:00:00"
     q = _text("""
         SELECT time_order_96, AVG(avg_node_price) AS p
         FROM marketdata.md_mengxi_nodal_price_96
@@ -339,10 +338,10 @@ def load_actual_price_vectors(_engine, nodes: tuple, start: date, end: date) -> 
     the overnight charge window — from the FOLLOWING CST day)."""
     if not nodes:
         return {}
-    s = f"{start} 00:00:00+08"
-    e = f"{end + timedelta(days=1)} 00:00:00+08"
+    s = f"{start} 00:00:00"
+    e = f"{end + timedelta(days=1)} 00:00:00"
     q = _text("""
-        SELECT node_name, (metric_time AT TIME ZONE 'Asia/Shanghai')::date AS d,
+        SELECT node_name, metric_time::date AS d,
                time_order_96, avg_node_price
         FROM marketdata.md_mengxi_nodal_price_96
         WHERE node_name = ANY(:nodes) AND metric_time >= :s AND metric_time < :e

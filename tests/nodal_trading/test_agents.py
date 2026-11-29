@@ -389,11 +389,13 @@ def test_load_shapes_slot_alignment_1_based():
 
 
 def test_register_prices_sql_buckets_cst_not_utc():
-    # Final review 2026-09-22 (C-1): plain metric_time::date in the UTC
-    # session sources slots 1-32 (overnight charge window) from the FOLLOWING
-    # CST day. Mocks bypass the SQL, so pin the bucketing at the string level.
-    assert "AT TIME ZONE 'Asia/Shanghai'" in writer._REGISTER_PRICES_SQL
-    assert "metric_time::date" not in writer._REGISTER_PRICES_SQL
+    # The view is the naive-CST filled table (metric_time = CST slot start):
+    # metric_time::date IS the CST day. AT TIME ZONE / '+08' on a naive
+    # column shifts the bucket 8 h (2026-11-29 frame fix). Mocks bypass the
+    # SQL, so pin the bucketing at the string level.
+    assert "AT TIME ZONE" not in writer._REGISTER_PRICES_SQL
+    assert "timestamptz" not in writer._REGISTER_PRICES_SQL
+    assert "metric_time::date" in writer._REGISTER_PRICES_SQL
 
 
 def test_run_day_shape_fallback_chain_and_miss_counter():

@@ -1,33 +1,35 @@
-# scripts/mnp96_fill.py
-"""v5 materializer for marketdata.md_mengxi_nodal_price_96_filled.
+# services/mengxi_nodal/mnp96_fill.py
+"""v6 materializer for marketdata.md_mengxi_nodal_price_96_filled.
 
-v5 (2026-10-30): render via named zone 'Asia/Shanghai', NOT the interval
-literal '+08:00' — the literal is POSIX-inverted (renders UTC-8 walls).
-Under v4 the exchange branch (naive->timestamptz direction) double-inverted
-and landed CST-correct by luck, while the fengxing branch
-(timestamptz->naive) landed 16h off, so mixed exchange+fengxing days were
-internally incoherent (the Oct-17 class of partial-day failures).
+v6 (2026-11-29): frame fix. Every version up to v5 treated the exchange
+table's `datetime` as UTC and rendered it to CST, so the whole table sat
+8 h AHEAD of the true slot (a lag-correlation probe against the exchange's
+own cleared price, md_id_cleared_energy, put the filled series at -31 slots
+in every month Feb-Nov 2026). The v5 docstring premise ("the exchange table
+is UTC-day-aligned") was wrong: md_rt_nodal_price data_date D holds
+datetime D 00:00 .. D 23:45 as naive CST wall clock, in the same stamp
+convention as md_id_cleared_energy.
 
-Final semantics (2026-10-17, after 4 failed variants): window by the RENDERED
-CST time and merge on RENDERED slot identity.
+Output frame (unchanged contract, now actually true): metric_time is the
+naive CST START of the 15-min slot; time_order_96 = 1 + slot index within
+the CST day, derived from metric_time. Book frame: an exchange row stamped
+T is the slot starting T + 15 min, so
 
-Why: the exchange table (md_rt_nodal_price) is UTC-day-aligned — a CST day's
-rows split across data_date=D (CST 08:00-23:45) and data_date=D-1 (CST
-00:00-07:45), and the split varies by publication era. The Fengxing table
-stores proper UTC instants with correct CST slot numbers. Any filter on raw
-data_date / raw metric_time bounds, and any instant- or raw-slot anti-join,
-misselects rows by 8-24h. Rendering first (UTC -> CST wall) and THEN
-windowing + slot-matching is the only rule that is correct under every
-convention observed.
+    exchange  metric_time = datetime + 15 min           (data_date D-1, D)
+    fengxing  metric_time = CST wall of metric_time + 15 min
+              (Fengxing stores true instants in the same stamp convention;
+              probe lag matched md_rt Jun-Nov 2026)
 
-Per CST day D:
-  1. exchange rows whose rendered time falls in D (pulls from data_date D-1,D,D+1
-     as needed) — exchange always wins a slot it covers
-  2. fengxing rows whose rendered time falls in D, for slots the exchange
-     did NOT deliver FOR DAY D for that node (NOT EXISTS on node+slot,
-     anti-join windowed to D — fixed 2026-10-30)
+Per CST day D: exchange rows whose metric_time falls in D always win;
+Fengxing tops up the (node, metric_time) slots the exchange did not deliver
+for D. Each day is DELETE + rebuilt, so re-runs are idempotent.
 
-Usage: python scripts/mnp96_fill.py [START END]   (YYYY-MM-DD; default: the last 7 days ending yesterday)
+Usage: python services/mengxi_nodal/mnp96_fill.py [START END]
+       (YYYY-MM-DD; default: the last 7 days ending yesterday)
+
+Deployed copy: EventBridge rule bess-platform-mnp96-fill-daily (23:40 UTC)
+embeds THIS FILE gzip+base64 in its container override. After editing,
+re-encode and put-targets — this file is the record, AWS the copy.
 """
 import os
 import sys
@@ -38,45 +40,39 @@ from sqlalchemy import create_engine, text
 
 LOOKBACK_DAYS = int(os.environ.get("MNP96_LOOKBACK_DAYS", "7"))
 
-FILL_SQL = """
+_SLOT = ("(EXTRACT(hour FROM {t})::int * 4 "
+         "+ EXTRACT(minute FROM {t})::int / 15 + 1)::smallint")
+
+FILL_SQL = f"""
 INSERT INTO marketdata.md_mengxi_nodal_price_96_filled
     (node_name, metric_time, time_order_96, avg_node_price)
-SELECT node_name, mt, slot, price FROM (
+SELECT node_name, mt, {_SLOT.format(t="mt")}, price FROM (
     SELECT node_name,
-           ((datetime AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Shanghai') AS mt,
-           (EXTRACT(hour FROM ((datetime AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Shanghai')) * 4
-            + EXTRACT(minute FROM ((datetime AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Shanghai')) / 15 + 1)::smallint AS slot,
+           datetime + INTERVAL '15 minutes' AS mt,
            node_price::numeric(12,4) AS price
     FROM marketdata.md_rt_nodal_price
-    WHERE data_date BETWEEN :dminus AND :dplus
+    WHERE data_date BETWEEN :dminus AND :d
 ) x
 WHERE mt >= CAST(:d AS timestamp) AND mt < CAST(:d AS timestamp) + INTERVAL '1 day'
 UNION ALL
-SELECT f.node_name, f.mt, f.slot, f.price FROM (
+SELECT f.node_name, f.mt, {_SLOT.format(t="f.mt")}, f.price FROM (
     SELECT node_name,
-           (metric_time AT TIME ZONE 'Asia/Shanghai') AS mt,
-           time_order_96::smallint AS slot,
+           (metric_time AT TIME ZONE 'Asia/Shanghai') + INTERVAL '15 minutes' AS mt,
            avg_node_price::numeric(12,4) AS price
     FROM marketdata.md_shanxi_nodal_price_96
     WHERE market_name = '蒙西'
-      AND metric_time >= CAST(:d AS timestamp) - INTERVAL '16 hours'
-      AND metric_time < CAST(:d AS timestamp) + INTERVAL '40 hours'
+      AND metric_time >= (CAST(:d AS timestamp) - INTERVAL '1 hour') AT TIME ZONE 'Asia/Shanghai'
+      AND metric_time < (CAST(:d AS timestamp) + INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai'
 ) f
 WHERE f.mt >= CAST(:d AS timestamp) AND f.mt < CAST(:d AS timestamp) + INTERVAL '1 day'
+  -- exchange wins: point lookup on ix_rtnp_date_node_dt. (A CTE anti-join
+  -- was mis-estimated at ~1.5k rows vs ~149k and ran as a nested loop for
+  -- 20+ min/day.) The exchange row for slot mt is stamped mt - 15 min.
   AND NOT EXISTS (
-      SELECT 1 FROM (
-          SELECT node_name AS n,
-                 ((datetime AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Shanghai') AS mt,
-                 (EXTRACT(hour FROM ((datetime AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Shanghai')) * 4
-                  + EXTRACT(minute FROM ((datetime AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Shanghai')) / 15 + 1)::smallint AS s
-          FROM marketdata.md_rt_nodal_price
-          WHERE data_date BETWEEN :dminus AND :dplus
-      ) r
-      WHERE r.n = f.node_name AND r.s = f.slot
-        -- windowed to day D (2026-10-30 fix): an unwindowed anti-join shadows
-        -- fengxing with ALL 96 slot numbers from ANY full exchange day in
-        -- D-1..D+1, so fengxing could never top up a partial exchange day
-        AND r.mt >= CAST(:d AS timestamp) AND r.mt < CAST(:d AS timestamp) + INTERVAL '1 day')
+      SELECT 1 FROM marketdata.md_rt_nodal_price r
+      WHERE r.data_date BETWEEN :dminus AND :d
+        AND r.node_name = f.node_name
+        AND r.datetime = f.mt - INTERVAL '15 minutes')
 ON CONFLICT (node_name, metric_time) DO NOTHING
 """
 
@@ -118,7 +114,7 @@ def main() -> int:
     day = start
     while day <= end:
         t0 = time.time()
-        params = {"d": day, "dminus": day - timedelta(days=1), "dplus": day + timedelta(days=1)}
+        params = {"d": day, "dminus": day - timedelta(days=1)}
         with e.begin() as conn:
             conn.execute(text(
                 "DELETE FROM marketdata.md_mengxi_nodal_price_96_filled "

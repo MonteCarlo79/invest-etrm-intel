@@ -106,18 +106,18 @@ class TestAssignAssetClusters:
 
 class TestCstBounds:
     def test_day_window_is_cst_not_utc(self):
-        """Python dates passed to timestamptz comparisons are coerced at midnight
-        in the DB session TZ (UTC) — shifting the CST day window by 8h and
-        dropping slots 1-32. Bounds must be explicit +08 strings."""
+        """The view is the naive-CST filled table: bounds are naive CST
+        literals — a '+08' suffix is compared in the UTC session and shifts
+        the window 8 h (2026-11-29 frame fix)."""
         from services.mengxi_nodal.data import _cst_bounds
         s, e = _cst_bounds(date(2026, 8, 28))
-        assert s == "2026-08-28 00:00:00+08"
-        assert e == "2026-08-29 00:00:00+08"
+        assert s == "2026-08-28 00:00:00"
+        assert e == "2026-08-29 00:00:00"
 
     def test_month_rollover(self):
         from services.mengxi_nodal.data import _cst_bounds
         s, e = _cst_bounds(date(2026, 8, 31))
-        assert e == "2026-09-01 00:00:00+08"
+        assert e == "2026-09-01 00:00:00"
 
 
 class TestNodePriceVectorParams:
@@ -137,8 +137,8 @@ class TestNodePriceVectorParams:
         monkeypatch.setattr(pd, "read_sql", fake_read_sql)
         nodal_data.get_node_price_vectors(None, ["n1"], date(2026, 8, 1), date(2026, 8, 30))
 
-        assert captured["s"] == "2026-08-01 00:00:00+08"
-        assert captured["e2"] == "2026-08-31 00:00:00+08"
+        assert captured["s"] == "2026-08-01 00:00:00"
+        assert captured["e2"] == "2026-08-31 00:00:00"
         assert isinstance(captured["s"], str)
         assert isinstance(captured["e2"], str)
 
