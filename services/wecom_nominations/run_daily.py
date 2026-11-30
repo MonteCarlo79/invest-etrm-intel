@@ -233,7 +233,22 @@ print('DONE', n, flush=True)
     _launch_writer(writer)
 
 
+def fetch_feishu() -> None:
+    """Pull new files from the Feishu group (from 2026-12-01) into the drop
+    folder collect() scans. Never fatal: WeCom still carries November's files,
+    and an expired session must not stop the rest of the pipeline."""
+    from services.wecom_nominations import feishu_fetch
+    try:
+        logger.info("feishu: %s", feishu_fetch.fetch())
+    except feishu_fetch.SessionExpired as ex:
+        feishu_fetch._notify("Feishu session expired - run services/feishu_ingest/login.py")
+        logger.error("feishu: session expired (%s) - run services/feishu_ingest/login.py", ex)
+    except Exception as ex:
+        logger.error("feishu: fetch failed: %s", ex)
+
+
 def main() -> None:
+    fetch_feishu()
     stats = collect()
     logger.info("collect: %s", stats)
     if stats["scanned"] == 0:

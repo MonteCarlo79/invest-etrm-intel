@@ -92,6 +92,7 @@ def test_collect_keeps_newer_version_of_monthless_plan(tmp_path, monkeypatch):
     _xlsx(new, ["11.01", "11.04", "11.18"])
     os.utime(old, (1000, 1000)); os.utime(new, (2000, 2000))
     monkeypatch.setattr(collector, "CACHE_ROOT", cache)
+    monkeypatch.setattr(collector, "FEISHU_ROOT", tmp_path / "no-feishu")
     monkeypatch.setattr(collector, "NOMINATION_ROOT", root)
     monkeypatch.setattr(collector, "STATE_FILE", root / ".checkpoint")
     stats = collector.collect(since=0)

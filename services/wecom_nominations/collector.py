@@ -27,6 +27,24 @@ logger = logging.getLogger(__name__)
 
 CACHE_ROOT = Path.home() / ("Library/Containers/com.tencent.WeWorkMac/Data/Documents/"
                             "Profiles/A33BD293713FD025106CC5D8F9DFA9B9/Caches/Files")
+# Feishu group files (from 2026-12-01; see feishu_fetch.py) land here with the
+# same naming convention as the WeCom cache; collect() scans both.
+FEISHU_ROOT = Path(os.environ.get(
+    "FEISHU_NOMINATION_DROP",
+    Path.home() / "Library/Application Support/bess-platform/feishu-files"))
+
+
+def source_files():
+    """Every received file across sources (WeCom cache + Feishu drop),
+    excluding dotfiles and the Feishu run logs."""
+    for root in (CACHE_ROOT, FEISHU_ROOT):
+        if not root.is_dir():
+            continue
+        for f in root.rglob("*"):
+            if f.is_file() and not f.name.startswith(".") and "logs" not in f.relative_to(root).parts:
+                yield f
+
+
 # Repo copy on OneDrive: what people browse and what dispatch_ingest reads.
 ONEDRIVE_ROOT = Path("data/raw/nomination")
 # The launchd job must NOT work on OneDrive: background processes cannot
@@ -188,9 +206,7 @@ def replace_monthly(dry_run: bool = False) -> dict:
     Independent of the checkpoint: converges to the fullest version per
     (station, month) in root, all weaker versions in archived/."""
     files = []
-    for f in sorted(CACHE_ROOT.rglob("*"), key=lambda p: p.stat().st_mtime):
-        if not f.is_file() or f.name.startswith("."):
-            continue
+    for f in sorted(source_files(), key=lambda p: p.stat().st_mtime):
         cls = classify(f.name)
         if cls.kind == "monthly" and cls.station:
             files.append((f, cls))
@@ -217,10 +233,7 @@ def collect(since: float | None = None, dry_run: bool = False) -> dict:
     newest = cutoff
     if not CACHE_ROOT.is_dir():
         logger.warning("WeCom cache root missing: %s", CACHE_ROOT)
-        return stats
-    for f in sorted(CACHE_ROOT.rglob("*")):
-        if not f.is_file() or f.name.startswith("."):
-            continue
+    for f in sorted(source_files()):
         stats["scanned"] += 1
         mt = f.stat().st_mtime
         if mt <= cutoff:
