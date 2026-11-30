@@ -129,16 +129,27 @@ def _guess_cols_from_header(xlsx_path: Path, province: str) -> Tuple[str, str]:
             rt_col = sorted(non_temp, key=lambda x: (-len(x), x))[0]
             print(f"[auto-cols] RT col is 临时数据; falling back to '{rt_col}'", flush=True)
 
-    # DA: prefer the other province+price column that is not RT (handles newer file formats
-    # where DA column uses 结算价 or similar instead of the expected 日前 keyword)
-    prov_price_cols = [c for c in cols if province in c and "价" in c and "电量" not in c and c != rt_col]
-    if prov_price_cols:
-        da_col = sorted(prov_price_cols, key=lambda x: (-len(x), x))[0]
+    # DA (2026-11-30 audit):
+    # 1. Prefer an explicit 日前 price column, on the same 发电侧/用电侧 side as RT when
+    #    the file splits by side. (The old longest-name/lexical rule picked
+    #    '修正后实时价格-用电侧' as 广东 DA, because '实' sorts before '日'.)
+    # 2. Otherwise another non-temporary province price column (山东 2025 layout:
+    #    '中长期结算点电价' was the DA price).
+    # 3. Otherwise there is no DA: return "" — never copy RT into DA (that produced
+    #    fake DA for 山东 2026-09..11 and 青海).
+    day_ahead = [c for c in cols if "日前" in c and "价" in c and "电量" not in c and c != rt_col]
+    if day_ahead:
+        cands = [c for c in day_ahead if province in c] or day_ahead
+        side = next((s for s in ("发电侧", "用电侧") if s in rt_col), None)
+        cands = [c for c in cands if side and side in c] or cands
+        cands = [c for c in cands if "修正" in c] or cands
+        da_col = sorted(cands, key=lambda x: (-len(x), x))[0]
     else:
-        try:
-            da_col = pick("日前")
-        except KeyError:
-            da_col = rt_col  # single price series — use same for both RT and DA
+        others = [c for c in cols if province in c and "价" in c and "电量" not in c
+                  and "临时" not in c and c != rt_col]
+        da_col = sorted(others, key=lambda x: (-len(x), x))[0] if others else ""
+        if not da_col:
+            print(f"[auto-cols] no DA price column in {xlsx_path.name}; DA left empty", flush=True)
 
     return rt_col, da_col
 

@@ -140,7 +140,9 @@ def load_prices_from_xlsx(xlsx_path: str, rt_col: str, da_col: str) -> pd.DataFr
 
     # 关键修复：用 to_numpy() 按“位置”写入，避免 pandas 按 index 对齐导致全 NaN
     rt = pd.to_numeric(df[rt_col], errors="coerce").to_numpy()
-    da = pd.to_numeric(df[da_col], errors="coerce").to_numpy()
+    # da_col == "" means the file has no DA price column: DA stays missing (never a copy of RT)
+    da = (pd.to_numeric(df[da_col], errors="coerce").to_numpy() if da_col
+          else np.full(len(df), np.nan))
 
     out = pd.DataFrame({"rt": rt, "da": da}, index=idx)
 
