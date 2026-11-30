@@ -89,7 +89,7 @@ def _find_new_bess_candidates(pg_url: str, screen_date: date, known_names: set[s
             # Step 2: confirm BESS — must have both positive and negative cleared_energy
             cur.execute(
                 """
-                SELECT plant_name, ROUND(MAX(cleared_energy_mwh)::numeric, 0) AS inferred_mw
+                SELECT plant_name, MAX(cleared_energy_mwh) AS max_mw, MIN(cleared_energy_mwh) AS min_mw
                 FROM marketdata.md_id_cleared_energy
                 WHERE data_date = %s
                   AND datetime >= %s AND datetime < %s
@@ -103,7 +103,16 @@ def _find_new_bess_candidates(pg_url: str, screen_date: date, known_names: set[s
     finally:
         conn.close()
 
-    return [(row[0], int(row[1])) for row in confirmed]
+    return [(row[0], _infer_mw(row[1], row[2])) for row in confirmed]
+
+
+def _infer_mw(max_mw, min_mw) -> int:
+    """Rated power estimate from one day of cleared intervals.
+
+    cleared_energy_mwh holds the interval-average MW (not MWh). Discharge is positive, charge
+    negative; some stations clear charge well above discharge (e.g. -500 vs 349), so the
+    discharge peak alone understates the rating — take the larger of the two sides."""
+    return int(round(max(float(max_mw), -float(min_mw))))
 
 
 def _append_to_excel(wb, new_plants: list[tuple[str, int]], screen_date: date) -> bytes:
@@ -136,7 +145,7 @@ def _append_to_excel(wb, new_plants: list[tuple[str, int]], screen_date: date) -
             None,           # 业主 (unknown, to be filled manually)
             None,           # 运营方
             inferred_mw,    # 装机MW
-            inferred_mw * 4,  # 装机容量MWh (assume 4h duration)
+            inferred_mw * 4,  # 装机容量MWh — ESTIMATE (4h assumed); flagged in the Feishu notice
         ])
         logger.info("Screener: appending new BESS to 电站.xlsx: %s (%d MW)", plant_name, inferred_mw)
 
@@ -214,8 +223,9 @@ def screen_new_bess(
     if feishu and owner_open_id:
         lines = [f"📡 蒙西BESS筛查：发现 {len(new_names)} 个新储能电站（{screen_date}）"]
         for name, mw in new_plants:
-            lines.append(f"  • {name}（推算装机：{mw} MW）")
-        lines.append("已自动添加至 OneDrive data/电站.xlsx，请补充业主及运营方信息。")
+            lines.append(f"  • {name}（推算装机：{mw} MW，取充放功率较大者；容量按4h估算 {mw * 4} MWh）")
+        lines.append("已自动添加至 OneDrive data/电站.xlsx，请补充业主及运营方信息，"
+                     "并核实装机容量（MWh 为4小时假设的估算值，影响排名的 收益/MWh/天）。")
         feishu.send_text(owner_open_id, "\n".join(lines))
 
     return new_names
