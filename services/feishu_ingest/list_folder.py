@@ -4,6 +4,7 @@ Usage: python list_folder.py <folder-url> [max_depth]
 Writes ~/feishu-ingest/logs/folder_tree.json: [{path, name, kind, url}]
 """
 import json
+import time
 import os
 import re
 import sys
@@ -31,7 +32,9 @@ def rows(pg, url):
         except Exception:
             if attempt == 2:
                 print(f"SKIP (timeout) {url}", flush=True)
+                EMPTY.append(url)  # never loaded: let the caller's cross-check decide
                 return []
+            time.sleep(15)
     for attempt in range(3):  # a slow page must not be mistaken for an empty folder
         try:
             pg.wait_for_selector("a.file-item-link", timeout=45000)
@@ -40,7 +43,14 @@ def rows(pg, url):
             if attempt == 2:
                 EMPTY.append(url)  # empty, no access, or never loaded: the caller cross-checks
                 return []
-            pg.reload(timeout=90000)
+            try:
+                pg.reload(timeout=90000)
+            except Exception:  # network change / timeout on reload: wait, then go to the URL again
+                pg.wait_for_timeout(15000)
+                try:
+                    pg.goto(url, timeout=90000)
+                except Exception:
+                    pass
     pg.wait_for_timeout(2500)
     seen, stable = {}, 0
     while stable < 4:  # scroll until no new rows appear
