@@ -611,10 +611,12 @@ def bess_get_dispatch_series(
                   AND interval_start <  ((:td::date + 1) AT TIME ZONE 'Asia/Shanghai')
                 ORDER BY interval_start
             """), {"asset": asset_code, "td": trade_date}).fetchall()
-        # Negate to get LP convention (positive = discharge)
+        # The table already stores the LP convention (positive = discharge;
+        # verified 2026-11-30 vs md_id_cleared_energy MW, corr +0.93..+0.99) —
+        # the old negation reported discharge as charge.
         intervals = _jsonify([{
             "time": r[0].isoformat() if hasattr(r[0], "isoformat") else str(r[0]),
-            "dispatch_mw": (-r[1] * 0.25) if r[1] is not None else None,
+            "dispatch_mw": (r[1] * 0.25) if r[1] is not None else None,
             "price": r[2],
         } for r in rows])
         return {

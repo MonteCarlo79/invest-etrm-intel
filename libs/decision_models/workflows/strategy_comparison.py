@@ -175,6 +175,12 @@ def load_bess_strategy_comparison_context(
         ops_df, ops_notes = load_ops_dispatch_15min(asset_code, d_from, d_to)
         notes.extend(ops_notes)
         if not ops_df.empty:
+            # load_ops_dispatch_15min returns the ops-file sign (negative =
+            # discharge); this context carries positive = discharge like the
+            # canon table, so negate (2026-11-30 — the loader inverts both
+            # sources since 6c7245f4, which flipped this path).
+            ops_df = ops_df.assign(nominated_dispatch_mw=-ops_df["nominated_dispatch_mw"],
+                                   actual_dispatch_mw=-ops_df["actual_dispatch_mw"])
             if nominated_df.empty and ops_df["nominated_dispatch_mw"].notna().any():
                 nominated_df = ops_df[["interval_start", "nominated_dispatch_mw"]].rename(
                     columns={"interval_start": "time", "nominated_dispatch_mw": "dispatch_mw"}
