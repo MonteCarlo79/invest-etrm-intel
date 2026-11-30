@@ -1,10 +1,11 @@
 """Sign contract of load_ops_dispatch_15min (2026-11-28).
 
-The WeCom nomination/actual tables hold positive = discharge. The loader's
-contract — shared with the legacy ops table — is negative = discharge, because
-_enrich_context_with_ops_dispatch negates once into the LP convention
-(positive = discharge). A violation inverted every nominated / cleared_actual
-scenario P&L computed from the WeCom tables.
+Both sources — the WeCom nomination/actual tables and the legacy
+ops_bess_dispatch_15min (verified 2026-11-30 against md_id_cleared_energy MW,
+corr +0.93..+0.99 at lag 0) — hold positive = discharge. The loader's contract
+is negative = discharge, because _enrich_context_with_ops_dispatch negates once
+into the LP convention (positive = discharge). A violation inverted every
+nominated / cleared_actual scenario P&L computed from that source.
 """
 from datetime import date
 
@@ -46,20 +47,20 @@ def test_discharge_stays_discharge_through_the_enrich_step(monkeypatch):
     assert act == pytest.approx([20.0, -5.0])
 
 
-def test_legacy_ops_table_sign_is_untouched(monkeypatch):
+def test_legacy_ops_table_is_inverted_too(monkeypatch):
     calls = []
 
     def fake(sql, params=None):
         calls.append(sql)
         if "bess_nomination_96" in sql:
             return pd.DataFrame(), None                      # WeCom tables empty -> fallback
-        return pd.DataFrame({"interval_start": ["2026-04-10 00:00:00"],
-                             "nominated_dispatch_mw": [-100.0],   # legacy: negative = discharge
-                             "actual_dispatch_mw": [-90.0],
+        return pd.DataFrame({"interval_start": ["2026-04-10 00:00:00+00:00"],
+                             "nominated_dispatch_mw": [100.0],    # legacy: positive = discharge
+                             "actual_dispatch_mw": [90.0],
                              "nodal_price_excel": [300.0]}), None
 
     monkeypatch.setattr(bess_context, "_run_query_safe", fake)
     df, _ = bess_context.load_ops_dispatch_15min("suyou", date(2026, 4, 10), date(2026, 4, 10))
     assert any("ops_bess_dispatch_15min" in c for c in calls)
-    assert list(df["nominated_dispatch_mw"]) == [-100.0]
+    assert list(df["nominated_dispatch_mw"]) == [-100.0]   # ops-file sign: negative = discharge
     assert list(df["actual_dispatch_mw"]) == [-90.0]
