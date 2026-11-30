@@ -135,17 +135,17 @@ def _append_to_excel(wb, new_plants: list[tuple[str, int]], screen_date: date) -
     for plant_name, inferred_mw in new_plants:
         next_id = max_id + 1
         max_id = next_id
-        # Columns: ID, 储能电站名称, (col3), 省份, 位置, 业主, 运营方, 装机MW, 装机容量
+        # Columns (电站.xlsx header): ID, 调度机组名称, (blank), 类型, 简称, 业主, 地市, 额定功率, 容量估算
         ws.append([
             next_id,        # ID
-            plant_name,     # 储能电站名称
-            None,           # col3 (alias/pinyin — unknown)
-            "内蒙古西部",    # 省份 (screener only covers Mengxi)
-            None,           # 位置
+            plant_name,     # 调度机组名称
+            None,           # (blank column)
+            "独立储能",      # 类型 — same value as the hand-entered rows
+            None,           # 简称
             None,           # 业主 (unknown, to be filled manually)
-            None,           # 运营方
-            inferred_mw,    # 装机MW
-            inferred_mw * 4,  # 装机容量MWh — ESTIMATE (4h assumed); flagged in the Feishu notice
+            None,           # 地市
+            inferred_mw,    # 额定功率 (MW)
+            inferred_mw * 4,  # 容量估算 (MWh) — ESTIMATE (4h assumed); flagged in the Feishu notice
         ])
         logger.info("Screener: appending new BESS to 电站.xlsx: %s (%d MW)", plant_name, inferred_mw)
 
