@@ -216,18 +216,20 @@ The capture pipeline (`run_capture_pipeline.py`) simulates RT realized revenue b
 
 | Model | Type | When to use |
 |-------|------|-------------|
-| `ols_rt_time_v1` | Rolling OLS + time-of-day | **Default. Use for all provinces.** RT-only, no DA price needed. |
+| `ols_rt_time_v1` | Rolling OLS + time-of-day | RT-only, no DA price needed. Fallback where a province has no fundamentals (e.g. 青海). Former default until 2026-11-30. |
 | `naive_rt_ar17` | Rolling OLS + lag-1 + lag-7 same-hour | Combined AR(1,7) model for stable markets |
 | `naive_rt_lag1` | Yesterday same hour | Baseline benchmark |
 | `naive_rt_lag7` | Last-week same hour | Seasonal baseline |
 | `ols_da_time_v1` | Rolling OLS + time-of-day on DA | **Legacy / invalid for RT.** DA prices published after RT trading — artificially inflates capture ~100%. Do not use for RT strategy evaluation. |
-| `ols_fundamentals_v1` | OLS + D-1 fundamentals (bidding_space_d1_mw, load_d1_mw, renewable_d1_mw) | Requires `spot_fundamentals_hourly` data for province |
+| `ols_fundamentals_v1` | OLS + D-1 fundamentals (bidding_space_d1_mw, load_d1_mw, renewable_d1_mw) | **Default since 2026-11-30.** Beat `ols_rt_time_v1` on MAE in 山东/蒙西/山西/广东 and on BESS revenue in 3 of 4 (蒙西 flat). Days without fundamentals fall back to `ols_rt_time_v1`. |
+
+**Information timing (2026-11-30):** `ols_rt_time_v1` and `ols_fundamentals_v1` use RT prices only up to D-2 (lag feature over D-8..D-2, training window ends at D-2), because D-1 RT prices are not complete at the D-1 morning bid. Before this fix they used D-1 RT, which made capture rates slightly optimistic. `naive_rt_lag1` and `naive_rt_ar17` still use D-1 RT — benchmarks only.
 
 **UI:** Quant Analyst (bess-map) sidebar has a model selector. Province Ranking and Dispatch & Economics tabs filter realized/capture by selected model; theoretical always shows via LEFT JOIN.
 
 **Re-run if data is stale or wrong model:** Data Management tab → Capture Pipeline Runner → select model → Run. Or:
 ```bash
-python services/bess_map/run_capture_pipeline.py --province 山东 --model ols_rt_time_v1 --force
+python services/bess_map/run_capture_pipeline.py --province 山东 --model ols_fundamentals_v1 --force
 ```
 
 ---

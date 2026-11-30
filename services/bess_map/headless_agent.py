@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, text as sql_text
 
 logger = logging.getLogger(__name__)
 
-_MODEL = "ols_rt_time_v1"
+_MODEL = "ols_fundamentals_v1"
 
 
 def _make_engine(pg_url: str):

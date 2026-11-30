@@ -1001,7 +1001,7 @@ _RANKING_EXCLUDE = {"海南礼记", "海南那悦", "豫南", "豫中东", "豫�
                     "甘肃河西", "甘肃西河"}  # 西河 = source-data spelling of the same entity
 
 @st.cache_data(ttl=3600)
-def load_province_ranking(_eng_key, start: str, end: str, model: str = "ols_rt_time_v1"):
+def load_province_ranking(_eng_key, start: str, end: str, model: str = "ols_fundamentals_v1"):
     # Theoretical LP profit is model-agnostic; fetch it without model filter so the
     # ranking always shows even before a specific model's capture pipeline has run.
     # Realized profit and capture rate are LEFT JOINed from the selected model only.
@@ -1126,7 +1126,7 @@ def load_intraday_spread(_eng_key, start: str, end: str):
     return pd.read_sql(sql, _eng(), params={"start": start, "end": end})
 
 @st.cache_data(ttl=3600)
-def load_monthly_economics(_eng_key, province: str, duration_h: float, start: str, end: str, model: str = "ols_rt_time_v1"):
+def load_monthly_economics(_eng_key, province: str, duration_h: float, start: str, end: str, model: str = "ols_fundamentals_v1"):
     # Theoretical is model-agnostic; realized/capture are model-specific.
     sql = sql_text("""
         SELECT t.month, t.province, t.theo_avg,
@@ -1203,7 +1203,7 @@ def load_quantile_band(_eng_key, province: str, day: str, model: str = "ols_rt_t
 
 
 @st.cache_data(ttl=3600)
-def load_avg_economics(_eng_key, province: str, duration_h: float, model: str = "ols_rt_time_v1"):
+def load_avg_economics(_eng_key, province: str, duration_h: float, model: str = "ols_fundamentals_v1"):
     # Theoretical is model-agnostic; realized/capture are scoped to the selected model.
     sql = sql_text("""
         SELECT t.theo_per_mwh_day, r.real_per_mwh_day, r.capture_rate
@@ -1868,9 +1868,9 @@ with st.sidebar:
                           index=1, key="dur_filter")
     st.divider()
     _MODEL_OPTS = {
+        "ols_fundamentals_v1": _t("model_ols_fund"),
         "ols_rt_time_v1":      _t("model_ols_time"),
         "naive_rt_ar17":       _t("model_naive_ar17"),
-        "ols_fundamentals_v1": _t("model_ols_fund"),
     }
     _model_label = st.selectbox(
         _t("model_selector_label"),

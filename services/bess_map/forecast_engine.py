@@ -186,6 +186,7 @@ def forecast_ols_da_time_v1(
 def _lag_rt_forecast(
     hourly: pd.DataFrame,
     lag_days: int,
+    exclude_recent_days: int = 0,
 ) -> pd.Series:
     """
     Naive lag forecast: RT prediction for day D hour H = RT price of (D - lag_days) hour H.
@@ -208,7 +209,7 @@ def _lag_rt_forecast(
             pred_vals = day_df.index.map(lambda ts: hour_map.get(ts.hour, float("nan")))
         else:
             # Fallback: rolling mean for each hour over all available history before d
-            hist = df[df["date"] < d]
+            hist = df[df["date"] < d - datetime.timedelta(days=exclude_recent_days)]
             if hist.empty:
                 pred_vals = [float("nan")] * len(day_df)
             else:
@@ -224,13 +225,31 @@ def _lag_rt_forecast(
 
 
 def forecast_naive_rt_lag1(hourly: pd.DataFrame) -> pd.Series:
-    """RT prediction = same hour yesterday."""
+    """RT prediction = same hour yesterday.
+
+    Benchmark only: uses D-1 RT prices, which are not complete at D-1 morning bid time.
+    """
     return _lag_rt_forecast(hourly, lag_days=1)
 
 
 def forecast_naive_rt_lag7(hourly: pd.DataFrame) -> pd.Series:
     """RT prediction = same hour 7 days ago (captures weekly seasonality)."""
     return _lag_rt_forecast(hourly, lag_days=7)
+
+
+def _lag7_mean_records(hourly_pivot: pd.DataFrame, last_date) -> dict:
+    """(date, hour) -> mean RT price of the same hour over calendar days D-8..D-2.
+
+    D-1 is excluded on purpose: the forecast for day D is used at D-1 morning bid
+    time, when D-1 real-time prices are not yet complete.
+    """
+    if hourly_pivot.empty:
+        return {}
+    wide = hourly_pivot.pivot_table(index="date", columns="hour", values="rt_price", aggfunc="mean")
+    end = max(wide.index.max(), pd.Timestamp(last_date))
+    wide = wide.reindex(pd.date_range(wide.index.min(), end, freq="D"))
+    lag = wide.shift(2).rolling(7, min_periods=1).mean()
+    return {(d.date(), int(h)): float(v) for (d, h), v in lag.stack().items()}
 
 
 def forecast_ols_rt_time_v1(
@@ -242,9 +261,13 @@ def forecast_ols_rt_time_v1(
     Rolling OLS forecast using only historical RT prices and time-of-day features.
 
     Features: [1, sin(2πh/24), cos(2πh/24), lag7_mean_rt]
-      where lag7_mean_rt is the rolling 7-day average RT for the same hour.
+      where lag7_mean_rt is the average RT for the same hour over calendar days D-8..D-2.
 
-    Falls back to naive_rt_lag1 when fewer than min_train_days of history are available.
+    Information timing: the forecast for day D is used at D-1 morning bid time, when D-1
+    real-time prices are not yet complete. D-1 RT prices are therefore never used — neither
+    in the lag feature nor in the training window (which ends at D-2).
+
+    Falls back to the D-2 same-hour price when fewer than min_train_days of history are available.
     """
     if hourly.empty:
         return pd.Series(dtype=float, name="rt_pred")
@@ -260,12 +283,7 @@ def forecast_ols_rt_time_v1(
     )
     hourly_pivot["date"] = pd.to_datetime(hourly_pivot["date"])
     # For each (date, hour), rolling mean of rt_price over the previous 7 calendar days
-    lag7_records = {}
-    for _, grp in hourly_pivot.groupby("hour"):
-        grp = grp.sort_values("date")
-        grp["lag7_mean"] = grp["rt_price"].shift(1).rolling(7, min_periods=1).mean()
-        for _, row in grp.iterrows():
-            lag7_records[(row["date"].date(), int(row["hour"]))] = row["lag7_mean"]
+    lag7_records = _lag7_mean_records(hourly_pivot, pd.Timestamp(max(df["date"])))
 
     dates = pd.Index(pd.to_datetime(df["date"]).unique()).sort_values()
     preds: List[pd.DataFrame] = []
@@ -274,7 +292,7 @@ def forecast_ols_rt_time_v1(
         day = d.date()
         day_df = df[df["date"] == day]
 
-        train_end = pd.Timestamp(day)
+        train_end = pd.Timestamp(day) - pd.Timedelta(days=1)  # exclude D-1 (not complete at bid time)
         train_start = train_end - pd.Timedelta(days=lookback_days)
         train_df = df.loc[
             (df.index < train_end) & (df.index >= train_start)
@@ -282,7 +300,7 @@ def forecast_ols_rt_time_v1(
 
         if train_df["date"].nunique() < min_train_days:
             # Fall back to lag-1
-            pred = _lag_rt_forecast(hourly, lag_days=1)
+            pred = _lag_rt_forecast(hourly, lag_days=2, exclude_recent_days=1)
             preds.append(pred[pred.index.date == day].to_frame())
             continue
 
@@ -295,7 +313,7 @@ def forecast_ols_rt_time_v1(
         # Drop rows where lag7 is nan
         valid = ~np.isnan(lag7_train)
         if valid.sum() < min_train_days * 4:
-            pred = _lag_rt_forecast(hourly, lag_days=1)
+            pred = _lag_rt_forecast(hourly, lag_days=2, exclude_recent_days=1)
             preds.append(pred[pred.index.date == day].to_frame())
             continue
 
@@ -438,7 +456,11 @@ def forecast_ols_fundamentals_v1(
 
     The caller is responsible for joining the fundamentals columns into `hourly` before
     calling this function (via a LEFT JOIN on spot_fundamentals_hourly).  If the columns
-    are absent or the day has no fundamentals rows, falls back to naive_rt_lag1 for that day.
+    are absent or the day has no fundamentals rows, falls back to ols_rt_time_v1 for that day.
+
+    Information timing: as ols_rt_time_v1 — D-1 RT prices are never used (lag feature over
+    D-8..D-2, training window ends at D-2). D-1 fundamentals forecasts are published before
+    the D-1 bid and are used for day D.
 
     Parameters
     ----------
@@ -467,21 +489,17 @@ def forecast_ols_fundamentals_v1(
         .groupby(["date", "hour"])["rt_price"].mean().reset_index()
     )
     hourly_pivot["date"] = pd.to_datetime(hourly_pivot["date"])
-    lag7_records: dict = {}
-    for _, grp in hourly_pivot.groupby("hour"):
-        grp = grp.sort_values("date")
-        grp["lag7_mean"] = grp["rt_price"].shift(1).rolling(7, min_periods=1).mean()
-        for _, row in grp.iterrows():
-            lag7_records[(row["date"].date(), int(row["hour"]))] = row["lag7_mean"]
+    lag7_records = _lag7_mean_records(hourly_pivot, pd.Timestamp(max(df["date"])))
 
     dates = pd.Index(pd.to_datetime(df["date"]).unique()).sort_values()
     preds: List[pd.DataFrame] = []
+    rt_time_pred = None
 
     for d in dates:
         day = d.date()
         day_df = df[df["date"] == day]
 
-        train_end = pd.Timestamp(day)
+        train_end = pd.Timestamp(day) - pd.Timedelta(days=1)  # exclude D-1 (not complete at bid time)
         train_start = train_end - pd.Timedelta(days=lookback_days)
         train_df = df.loc[
             (df.index < train_end) & (df.index >= train_start)
@@ -489,8 +507,18 @@ def forecast_ols_fundamentals_v1(
 
         day_has_fund = has_fund and day_df[_FUND_COLS].notna().any(axis=None)
 
-        if train_df["date"].nunique() < min_train_days or not day_has_fund:
-            pred = _lag_rt_forecast(hourly, lag_days=1)
+        if not day_has_fund:
+            # No D-1 fundamentals for this day: use the leak-free RT-only OLS model
+            if rt_time_pred is None:
+                rt_time_pred = forecast_ols_rt_time_v1(hourly[["rt_price"]], min_train_days=min_train_days,
+                                                       lookback_days=lookback_days)
+            day_pred = rt_time_pred[rt_time_pred.index.date == day]
+            if not day_pred.empty:
+                preds.append(day_pred.to_frame())
+            continue
+
+        if train_df["date"].nunique() < min_train_days:
+            pred = _lag_rt_forecast(hourly, lag_days=2, exclude_recent_days=1)
             day_pred = pred[pred.index.date == day]
             if not day_pred.empty:
                 preds.append(day_pred.to_frame())
@@ -506,7 +534,7 @@ def forecast_ols_fundamentals_v1(
 
         valid = ~np.isnan(lag7_train) & ~np.any(np.isnan(fund_train), axis=1)
         if valid.sum() < min_train_days * 4:
-            pred = _lag_rt_forecast(hourly, lag_days=1)
+            pred = _lag_rt_forecast(hourly, lag_days=2, exclude_recent_days=1)
             day_pred = pred[pred.index.date == day]
             if not day_pred.empty:
                 preds.append(day_pred.to_frame())

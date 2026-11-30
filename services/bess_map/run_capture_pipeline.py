@@ -514,7 +514,7 @@ def main():
     ap.add_argument("--duration-h", type=float, required=True)
     ap.add_argument("--power-mw", type=float, default=1.0)
     ap.add_argument("--roundtrip-eff", type=float, default=0.85)
-    ap.add_argument("--model", default="ols_rt_time_v1",
+    ap.add_argument("--model", default="ols_fundamentals_v1",
                     help="naive_da | ols_da_time_v1 | naive_rt_lag1 | naive_rt_lag7 | ols_rt_time_v1 | ols_fundamentals_v1")
     ap.add_argument("--province", default=None)
     ap.add_argument("--min-train-days", type=int, default=7)
@@ -565,7 +565,7 @@ def main():
                     fund.index = fund.index.tz_localize(None)
                 hourly = hourly.join(fund[["bidding_space_d1_mw", "load_d1_mw", "renewable_d1_mw"]], how="left")
             else:
-                print(f"[WARN] {p}: no fundamentals data — ols_fundamentals_v1 will fall back to naive_rt_lag1")
+                print(f"[WARN] {p}: no fundamentals data — ols_fundamentals_v1 will fall back to ols_rt_time_v1")
 
         # incremental trim (based on capture table)
         last_day = get_last_capture_day(
