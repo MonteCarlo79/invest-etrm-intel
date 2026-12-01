@@ -22,8 +22,11 @@ with the detail one click away, and nothing the current tab shows is lost.
 
 - One screen organised around the four questions, per selected province.
 - A national overview to pick the province from.
-- A receiving-province price forecast (next month / balance of year / next year) and a corridor
-  landed-price forecast derived from it.
+- Receiving- AND sending-province price forecasts (next month / balance of year / next year), the
+  corridor landed price derived from the receiving side, and the **corridor spread**
+  (receiving − sending − channel fee) as the headline economic signal — spread is what triggers trade
+  (owner, 2026-12-01).
+- Monthly price distributions (P10/P50/P90) for the spread and landed price.
 - Add the new national grid/capacity snapshot (`data/nodal/网架图/中国网架装机离线页面_可分享/`)
   as reference data.
 
@@ -75,11 +78,11 @@ forecasting, then switched to this).
 ```
 [ 总览 | 数据与假设 ]                                   ← two sub-tabs
 总览:
-  National matrix  送端 × 受端  (colour: volume | landed price toggle)
+  National matrix  送端 × 受端  (colour: volume | landed price | 价差)
      click a row (sender) or column (receiver) → selects the province below
   Province cockpit   省份 ▾   视角 ● 送出 ○ 受入
-     KPI strip: volume YTD · VWAP price · remaining capacity BoY · next-month price forecast
-     [Q1+Q2 flow diagram]          [Q3 price chart: history → forecast]
+     KPI strip: volume YTD · VWAP price · remaining capacity BoY · next-month spread forecast (P50, P10–P90)
+     [Q1+Q2 flow diagram]          [Q3 price chart: receiving · sending · spread, history → P10/P50/P90]
      [Q4 channel headroom bars]    [map: this province's channels, highlighted]
      ▸ expanders: trade browser · balance-of-year · benchmark 2025/2026 · maintenance windows ·
        A5 省间现货 daily trend · A4 structure / YoY / green premium · A2 obligations ·
@@ -130,8 +133,22 @@ forecasting, then switched to this).
     Next year always comes from this layer.
 - Corridor landed forecast = receiving-province forecast + corridor basis, where
   basis = mean over overlap months of (corridor landed VWAP − receiving-province monthly RT average).
-  Range = ± one standard deviation of the monthly basis; show the number of overlap months.
-  No overlap → show the receiving-province forecast only, labelled `无基差`. No province price → `无预测`.
+  Show the number of overlap months. No overlap → receiving-province forecast only, labelled `无基差`.
+  No province price → `无预测`.
+- **Sending-province prices** (owner, 2026-12-01): history = monthly RT average from `spot_daily`, or from
+  LingFeng `spot_prices_hourly` where that province's hourly coverage is fuller (source shown per
+  province); MLT contract price from `staging.exchange_monthly_metrics.contract_avg_price_yuan_mwh` as a
+  second line. Forecast = same assembly as the receiving side (景融 MtM where present, else seasonal).
+  Trade anchors that are not price zones (锡盟 …) map to their grid region's price with the mapping
+  labelled; no mapping → `无数据`.
+- **Corridor spread** = receiving forecast − sending forecast − channel fee (fee = corridor's traded
+  average). Headline in the KPI strip (next month) and a third colour mode of the national matrix
+  (volume | landed price | 价差).
+- **Distributions** — empirical, not model-based: for each province and calendar month, the historical
+  deviation of the monthly average from its seasonal expectation (`spot_daily`, ~2 years), combined with the
+  corridor basis variation → P10/P50/P90 bands for landed price and spread, with the number of observations
+  shown. Bands will be wide (≈2 years of history) and the chart says so. PriceFM+ is not used (next-day
+  horizon; see non-goals).
 - Horizons: next month (one curve month); balance of year (remaining months of the current year);
   next year (12 months of next year). *(Builder call: equal-weighted month averages; no seasonality
   weighting — 2026 monthly volumes are partly forward contracts and the 2025 snapshot is annual.)*
