@@ -956,3 +956,23 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Check the 蒙西 ranking report: 武川/阿拉善 should rank lower on 收益/MWh/天 after the capacity correction.
 - First online use of a portal Start button = the untested online path.
 - Optional: delete the unused stale `shared/agents/registry.py`.
+
+## Session Summary, 2026-11-29 → 2026-12-02 (RT forecast leak fix, ols_fundamentals_v1 default, 4-province spot price repair)
+**Worked on:** Fixing the bess-map forecast look-ahead and default model, then repairing 山东/广东/青海/福建 spot prices in production and recomputing capture.
+**Completed:**
+- a154839e: OLS forecasts use RT only up to D-2 (lag7 over D-8..D-2, training ends D-2); `ols_fundamentals_v1` is the bess-map default (app, headless agent, capture CLI, CLAUDE.md).
+- 65daff73: LingFeng DA column picked by 日前 keyword on the RT side; no DA column → DA empty (never an RT copy).
+- Deployed lingfeng-ingest v18/td:20 and bess-map v87/td:126 (CodeBuild delta; pre-COPY hashes = 4f3ba155); manifest updated (9932489e).
+- Prod cleanup (backup `spot_prices_hourly_dafix_bak_20261130`, 5,592 rows): 山东 960 h DA copies, 广东 2026-01..04/09 DA, 福建 936 h zero-DA placeholders nulled; 福建 2026-11-15..18 RT+DA nulled; 18 福建 capture rows deleted (`bess_capture_daily_fj_bak_20261130`).
+- Re-ingest: 广东/青海 2025-11→2026-11-29, 山东 2026-09→11-29; 广东 DA now matches the exchange report, 青海 complete.
+- 山东 RT 2026-01..08 complete: 1,632 h filled (fill-only) from 景融 日清算单 `实时市场电价` (backup `spot_prices_hourly_sdfill_bak_20261130`).
+- Capture recomputed (--force --force-theoretical): 33 provinces × {ols_rt_time_v1, ols_fundamentals_v1} × 2h/4h, plus naive_rt_ar17 for the 4 provinces.
+**In progress:** none on the platform.
+**Decisions made:**
+- `ols_fundamentals_v1` default wherever fundamentals exist (beat ols_rt_time_v1 in 山东/山西/广东, flat 蒙西/青海).
+- A 15-min / D-1 variant was tested off-platform only; user declined adding it to the platform.
+**Next session:**
+- `audit.province_progress` makes historical LingFeng backfills silently skip chunks and never advances (广东/青海 stuck at 2026-07-06) — fix or add a bypass flag before the next backfill.
+- 15-min trigger backfills (lingfeng entrypoint.py) don't compute ols_fundamentals_v1 — only the 20:00 UTC nightly does.
+- Still missing: 山东 DA 2026-01..04 + 08 (no source; 景融 has DA only for 59 h), 福建 after 2026-09-15 (LingFeng source all zeros). 山东 May–Jun DB DA looks real, kept.
+- `public.spot_daily` alignment: 广东/福建 RT of day D appears on report_date D+1; 山东/青海 same-day.
