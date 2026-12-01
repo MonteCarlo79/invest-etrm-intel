@@ -47,6 +47,9 @@ COPY services/province_fundamentals/    ./services/province_fundamentals/
 COPY services/common/                   ./services/common/
 COPY services/exchange_reports/         ./services/exchange_reports/
 COPY services/interconnector/           ./services/interconnector/
+# interconnector forecast -> libs.curves.curve -> libs.positions.conventions (libs/ is a namespace pkg)
+COPY libs/curves/                       ./libs/curves/
+COPY libs/positions/                    ./libs/positions/
 COPY assets/geo/                        ./assets/geo/
 COPY knowledge/interconnectors/         ./knowledge/interconnectors/
 COPY apps/spot-watcher/                 ./apps/spot-watcher/
