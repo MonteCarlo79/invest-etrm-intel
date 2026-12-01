@@ -689,3 +689,8 @@ Tool still read marketdata.ops_bess_dispatch_15min (dead). Now served by libs/tr
 **Not the cause:** time frame — `interval_start` is timestamptz UTC and `_calc_15min_pnl` converts to Asia/Shanghai before keying. The table's own `nodal_price_excel` matches the rebuilt filled price at lag 0 (0.995–1.00), an independent confirmation of the 11-29 fix.
 **Fix:** 6c7245f4 — loader inverts both sources; v74/td:89. Recomputed 01-19 → 04-30 (4 legacy stations). Deleted cleared_actual/nominated rows 01-01 → 01-18 that had no dispatch source in either table (stale writes from an earlier source).
 **Rule:** when a sign contract is "shared" by several sources, verify each source independently against an exchange series; the 11-28 fix verified WeCom and asserted the legacy sign from a docstring.
+
+## 2026-12-01 — spot-market v63: new SQLAlchemy code crashed the 跨区通道 tab twice
+**Symptom 1 (caught pre-deploy):** delta-build smoke `ModuleNotFoundError: sqlalchemy` — the spot-market image had only psycopg2. Fixed in the Dockerfile (2e4e7fe9).
+**Symptom 2 (in prod, v63/td:164):** `ModuleNotFoundError: psycopg` from `create_engine`. `sqlalchemy>=2.0` installed 2.1, which maps plain `postgresql://` to psycopg v3; the image ships psycopg2. Fixed by `services/interconnector/prices.psycopg2_url` (postgresql+psycopg2://), v64/td:165 (178cd56d).
+**Rule:** an image smoke test must exercise what fails at runtime (create the engine / open the connection path), not just import modules. Any new `create_engine` in an image without psycopg v3 must pin `postgresql+psycopg2://`.
