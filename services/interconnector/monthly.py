@@ -93,11 +93,14 @@ def matrix_cells(trades: list[dict]) -> list[dict]:
 def trade_window(trades: list[dict], today: date) -> dict:
     """Trade-data calendar so stats don't go empty at year rollover.
 
-    year = max(month_start).year; last_month = latest month_start; as_of (headroom) = today when
-    today is in the data year else Dec 1 of it; delivered_before = first month not yet delivered
-    (today's month inside the data year, else Jan 1 of the following year)."""
-    last = max(_first_of_month(t["month_start"]) for t in trades)
-    year = last.year
+    year = latest data year not after today (2027 年度 contracts uploaded in Dec 2026 must not
+    flip the cockpit to 2027); last_month = latest month_start within that year; as_of (headroom)
+    = today when today is in the data year else Dec 1 of it; delivered_before = first month not
+    yet delivered (today's month inside the data year, else Jan 1 of the following year)."""
+    months = [_first_of_month(t["month_start"]) for t in trades]
+    year = min(max(months).year, today.year)
+    in_year = [m for m in months if m.year <= year]
+    last = max(in_year) if in_year else min(months)
     if today.year == year:
         as_of, cutoff = today, date(today.year, today.month, 1)
     else:

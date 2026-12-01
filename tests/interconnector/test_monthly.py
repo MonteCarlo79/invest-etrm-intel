@@ -56,3 +56,12 @@ def test_trade_window_same_year_and_rollover():
     w = trade_window(t, date(2027, 1, 5))           # data still 2026-only
     assert w == dict(year=2026, last_month=date(2026, 11, 1), as_of=date(2026, 12, 1),
                      delivered_before=date(2027, 1, 1))
+
+
+def test_trade_window_ignores_early_uploaded_future_year():
+    # 2027 年度 contracts uploaded in Dec 2026 must not flip the data year to 2027
+    from services.interconnector.monthly import trade_window
+    t = [dict(month_start=date(2026, 11, 1)), dict(month_start=date(2027, 1, 1))]
+    w = trade_window(t, date(2026, 12, 1))
+    assert w == dict(year=2026, last_month=date(2026, 11, 1), as_of=date(2026, 12, 1),
+                     delivered_before=date(2026, 12, 1))
