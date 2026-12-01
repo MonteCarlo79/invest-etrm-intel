@@ -144,7 +144,7 @@ The `agent_memory` system is a bridging element that partially anticipates Stage
 
 | Service | Agent | ECR repo | ALB path | Local port | Current image |
 |---------|-------|----------|----------|------------|---------------|
-| Spot Market (Pillar 1) | Strategist | `bess-spot-markets` | `/spot-markets/*` | 8505 | v63 (td:164) |
+| Spot Market (Pillar 1) | Strategist | `bess-spot-markets` | `/spot-markets/*` | 8505 | v64 (td:165) |
 | Quant Analyst (Pillar 2) | Quant | `bess-map` | `/bess-map/*` | 8503 | v87 (td:126) |
 | Mengxi Dashboard (Pillar 3) | Trader | `bess-mengxi-dashboard` | `/mengxi-dashboard/*` | 8511 | v74 (td:89) |
 | Portal | 5 Quick Ask personas | `bess-platform-portal` | `/portal/*` | 8500 | v15 (td:72). Every app tile comes from `shared/app_registry.py` (also read by `scripts/local_apps.sh`) — add new apps there |
