@@ -943,3 +943,16 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - 山西 re-list: policy folders unchanged (107 files); the 28 "deleted" docs are Shortcut rows whose originals were deleted — unrecoverable without the owner. Periodic folder shrank 990 → 47 (outside the ingested subset). Exporter now fails fast on deleted/no-access pages.
 **Decisions made:** 对内 project estimates are in scope for the shared KB and the weekly re-sync.
 **Next session:** FIRST read `~/feishu-ingest/logs/weekly_sync.log` after Sunday 2026-11-29's run (first full 官方 walk with modified times; now includes 对内). Optional: remove the empty `Untitled.docx` KB entry from 对内.
+
+## Session Summary, 2026-11-28 → 2026-12-01 (portal redesign, Hermes review fixes, Feishu weekly sync live)
+**Worked on:** local/online app access, portal redesign, Hermes design-review findings, Feishu weekly re-sync hardening.
+**Completed:**
+- Portal v15/td:72: every app from `shared/app_registry.py` (20 apps; also feeds `scripts/local_apps.sh`); agent cards + status tiles with Open/Start/Stop (Admin), Personal section admin-only; local Start verified; in-task ECS status verified for all 19 services. ERCOT/PJM/CAISO now run locally (8515–8517).
+- Replica dump retries pg_dump on lock contention (9a561a51); nightly sync healthy (11-30 snapshot).
+- Hermes v20261130/td:214: 蒙西 BESS screener MW = larger of charge/discharge peak, MWh flagged as 4h estimate, correct workbook columns; ranking footnote cutoff 2026-01-01 (owner). `data/电站.xlsx`: 武川 (旭纯哈乐 ×2) 500 MW/2000 MWh each, 阿拉善 (景敖乌珠日) 1000 MW/4000 MWh (backup ~/feishu-ingest/logs/电站_backup_20261130.xlsx).
+- Feishu: 对内-项目测算情况 ingested (30 docs) + in weekly scope; 山西 re-list (policy unchanged; 28 dead shortcuts); empty Untitled doc removed. Weekly sync listing survives network changes (a4a403b2); first full run OK — 18 docs (new 青海 pack + policies, 2 edited trackers replaced).
+**Decisions made:** start rights Admin-only; personal apps Admin-only; 280 comp cutoff 2026-01-01; Hermes design-review item 3 (rotation) skipped.
+**Next session:**
+- Check the 蒙西 ranking report: 武川/阿拉善 should rank lower on 收益/MWh/天 after the capacity correction.
+- First online use of a portal Start button = the untested online path.
+- Optional: delete the unused stale `shared/agents/registry.py`.
