@@ -15,6 +15,15 @@ def price_zone(anchor: str) -> str:
     return PRICE_ZONE.get(anchor, anchor)
 
 
+def psycopg2_url(url: str) -> str:
+    """Pin the psycopg2 driver: SQLAlchemy 2.1 maps plain postgresql:// to psycopg (v3),
+    which the app images do not ship (spot-market v63 crashed on `import psycopg`)."""
+    scheme, sep, rest = url.partition("://")
+    if sep and scheme in ("postgresql", "postgres", "postgresql+psycopg"):
+        return f"postgresql+psycopg2://{rest}"
+    return url
+
+
 def _first_of_month(s: pd.Series) -> pd.Series:
     return pd.to_datetime(s).dt.to_period("M").dt.to_timestamp().dt.date
 

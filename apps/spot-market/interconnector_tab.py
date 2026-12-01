@@ -174,7 +174,7 @@ def _engine():
     conn, which pd.read_sql(text(...)) cannot use. Same URL chain as app.py."""
     url = (os.environ.get("PGURL") or os.environ.get("DATABASE_URL")
            or os.environ.get("DB_URL") or "postgresql://postgres:root@127.0.0.1:5433/marketdata")
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(ic_prices.psycopg2_url(url), pool_pre_ping=True)
 
 
 @st.cache_data(ttl=3600)

@@ -39,3 +39,12 @@ def test_hourly_loader_filters_sentinel_prices(monkeypatch):
     pr.load_hourly_rt_monthly(object())
     assert "rt_price BETWEEN :lo AND :hi" in seen["sql"]
     assert seen["params"] == {"lo": -1000.0, "hi": 10000.0}
+
+
+def test_psycopg2_url_pins_the_installed_driver():
+    # SQLAlchemy 2.1 maps plain postgresql:// to psycopg (v3); the images ship psycopg2 only
+    from services.interconnector.prices import psycopg2_url
+    assert psycopg2_url("postgresql://u:p@h:5432/db") == "postgresql+psycopg2://u:p@h:5432/db"
+    assert psycopg2_url("postgres://u@h/db") == "postgresql+psycopg2://u@h/db"
+    assert psycopg2_url("postgresql+psycopg://u@h/db") == "postgresql+psycopg2://u@h/db"
+    assert psycopg2_url("postgresql+psycopg2://u@h/db") == "postgresql+psycopg2://u@h/db"
