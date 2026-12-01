@@ -63,3 +63,19 @@ def channel_partners(prov: str, chans: list[dict]) -> set[str]:
         else:  # traded over it but neither end is prov (e.g. relayed): both ends are partners
             out |= {c["send_prov"], c["recv_prov"]}
     return out - own
+
+
+def is_own_channel(prov: str, send_view: bool, ch: dict) -> bool:
+    """送出: channel originates at prov (an IM anchor originates at 内蒙古); 受入: terminates at prov.
+    Anything else (relay / shared, e.g. 锡泰 for 江苏 seen from 甘肃) is drawn but not summed."""
+    if send_view:
+        return ch["send_prov"] == prov or (prov in IM_ANCHORS and ch["send_prov"] == IM_PROV)
+    return ch["recv_prov"] == prov
+
+
+def own_remaining_gwh(prov: str, send_view: bool, chans: list[dict], rows: list[dict]) -> tuple[float | None, int, int]:
+    """(sum of remaining_gwh over own channels with history or None, own count, own-with-history count).
+    `rows` are forward_headroom rows aligned with `chans`."""
+    own = [r for c, r in zip(chans, rows) if is_own_channel(prov, send_view, c)]
+    rem = [r["remaining_gwh"] for r in own if r["remaining_gwh"] is not None]
+    return (sum(rem) if rem else None), len(own), len(rem)

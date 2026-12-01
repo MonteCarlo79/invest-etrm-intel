@@ -52,3 +52,26 @@ def test_province_channels_registry_province_unchanged():
     gansu = {c["name"] for c in province_channels("甘肃", REG, CELLS)}
     assert {c["name"] for c in REG if "甘肃" in (c["send_prov"], c["recv_prov"])} <= gansu
     assert "祁韶直流" in gansu
+
+
+# ---- final fix wave: 剩余能力 KPI sums only own (始发/落地) channels ----
+from services.interconnector.connectivity import is_own_channel, own_remaining_gwh
+
+XT = dict(name="锡泰直流", send_prov="内蒙古", recv_prov="江苏")
+QS = dict(name="祁韶直流", send_prov="甘肃", recv_prov="湖南")
+YH = dict(name="雁淮直流", send_prov="山西", recv_prov="江苏")
+
+
+def test_is_own_channel_send_recv_and_im_anchor():
+    assert is_own_channel("甘肃", True, QS) and not is_own_channel("甘肃", True, XT)
+    assert is_own_channel("锡盟", True, XT) and is_own_channel("蒙西", True, XT)
+    assert is_own_channel("江苏", False, XT) and not is_own_channel("江苏", True, XT)
+    assert not is_own_channel("甘肃", False, QS)
+
+
+def test_own_remaining_excludes_relay_channels():
+    chans = [QS, XT, YH]
+    rows = [dict(remaining_gwh=100.0), dict(remaining_gwh=500.0), dict(remaining_gwh=None)]
+    assert own_remaining_gwh("甘肃", True, chans, rows) == (100.0, 1, 1)
+    assert own_remaining_gwh("江苏", False, chans, rows) == (500.0, 2, 1)
+    assert own_remaining_gwh("上海", False, chans, rows) == (None, 0, 0)

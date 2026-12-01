@@ -14,3 +14,9 @@ def test_forward_headroom():
 def test_zero_capacity_channel_does_not_divide_by_zero():
     r = forward_headroom([dict(name="X", gw=0.0)], CM.assign(channel="X"), {}, date(2026, 12, 1))[0]
     assert r["best_util"] is None and r["remaining_gwh"] is None
+
+
+def test_delivered_and_best_util_year_filtered():
+    prev = pd.DataFrame(dict(channel=["祁韶"], month=[date(2025, 11, 1)], vol_gwh=[5000.0]))
+    r = forward_headroom([dict(name="祁韶", gw=8.0)], pd.concat([prev, CM], ignore_index=True), {}, date(2026, 12, 1))[0]
+    assert r["delivered_gwh"] == 4976.0 and abs(r["best_util"] - 2976.0 / (8.0 * 720)) < 1e-9

@@ -7,6 +7,7 @@ from sqlalchemy import text
 PRICE_ZONE: dict[str, str] = {"锡盟": "蒙西"}
 MIN_DAYS = 10
 MIN_HOURS = 240
+RT_PRICE_MIN, RT_PRICE_MAX = -1000.0, 10000.0   # 元/MWh; outside = ingest sentinel
 _HIST_COLS = ["province", "month", "price", "n_days"]
 
 
@@ -107,8 +108,10 @@ def load_hourly_rt_monthly(engine) -> pd.DataFrame:
     df = pd.read_sql(text(
         "SELECT province, date_trunc('month', datetime)::date AS month, "
         "AVG(rt_price) AS price, COUNT(*) AS n_hours "
-        "FROM marketdata.spot_prices_hourly WHERE rt_price IS NOT NULL "
-        "GROUP BY province, date_trunc('month', datetime)"), engine)
+        "FROM marketdata.spot_prices_hourly "
+        "WHERE rt_price BETWEEN :lo AND :hi "   # drops NULL and sentinel prices
+        "GROUP BY province, date_trunc('month', datetime)"), engine,
+        params={"lo": RT_PRICE_MIN, "hi": RT_PRICE_MAX})
     return df
 
 

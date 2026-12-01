@@ -401,7 +401,8 @@ def _matrix(cells: list[dict], connected: set[tuple], outlooks: dict) -> None:
     grey = {p for p in connected - traded if p[1] in recvs}
     mode = st.radio("着色", list(_MODES), horizontal=True, key="ic_mx_mode")
     if _MODES[mode] == "spread":
-        cells = [dict(c, spread=outlooks[(c["send"], c["recv"])]["next_month"]["spread"]["p50"])
+        cells = [dict(c, spread=(outlooks[(c["send"], c["recv"])]["next_month"]["spread"]["p50"]
+                                 if outlooks else None))
                  for c in cells]
     opts = ic_views.matrix_options(cells, grey, _MODES[mode])
     # ECharts heatmap does not draw null-valued items, so the grey connected cells would be
@@ -454,8 +455,10 @@ def _price_series(df: pd.DataFrame, prov: str, col: str) -> pd.DataFrame:
             if len(sub) else pd.DataFrame(columns=["month", "price"]))
 
 
-def _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, derate, as_of) -> None:
+def _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, derate, as_of, tw) -> None:
+    """as_of = today (forecast horizons); tw = monthly.trade_window (trade-based stats)."""
     st.subheader("省份驾驶舱")
+    st.caption(f"交易数据截至 {tw['last_month']:%Y-%m}")
     provs = sorted({c["send"] for c in cells} | {c["recv"] for c in cells}
                    | {p for pair in connected for p in pair})
     if st.session_state.get("ic_prov") not in provs:
@@ -478,23 +481,27 @@ def _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, d
     # Q4 headroom over the province's registry channels
     # registry channels touching prov + channels named in its trades (锡盟/蒙西/蒙东 ↔ 内蒙古)
     prov_ch = ic_conn.province_channels(prov, channels, cells)
-    year_trades = [t for t in trades if pd.Timestamp(t["month_start"]).year == as_of.year]
-    hr = ic_head.forward_headroom(prov_ch, ic_monthly.channel_monthly(year_trades), derate, as_of)
+    hr = ic_head.forward_headroom(prov_ch, ic_monthly.channel_monthly(trades), derate, tw["as_of"])
+    rem_own, n_own, n_own_hist = ic_conn.own_remaining_gwh(prov, send_view, prov_ch, hr)
+    for c, h in zip(prov_ch, hr):   # relay/shared channels: drawn, labelled, not in the KPI
+        h["shared"] = not ic_conn.is_own_channel(prov, send_view, c)
 
-    # KPI strip
-    cur = date(as_of.year, as_of.month, 1)
-    ytd = corr[(corr[side] == prov) & corr["month"].map(lambda m: m.year == as_of.year and m <= cur)]
+    # KPI strip — trade stats on the trade-data year (tw), not the calendar year
+    ytd = corr[(corr[side] == prov) & corr["month"].map(
+        lambda m: m.year == tw["year"] and m < tw["delivered_before"])]
     pkey, plabel = ("sendp", "上网VWAP") if send_view else ("land", "落地VWAP")
     priced = [(c[pkey], c["vol_gwh"]) for c in rel if c[pkey] is not None and c["vol_gwh"]]
     vwap = sum(p * v for p, v in priced) / sum(v for _, v in priced) if priced else None
-    rem = [h["remaining_gwh"] for h in hr if h["remaining_gwh"] is not None]
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("成交量 YTD (GWh)", f"{float(ytd['vol_gwh'].sum()):,.0f}",
+    m1.metric("已交割 YTD (GWh)", f"{float(ytd['vol_gwh'].sum()):,.0f}",
               f"全年已签 {sum(c['vol_gwh'] or 0 for c in rel):,.0f} GWh", delta_color="off")
     m2.metric(f"{plabel} (元/MWh)", _nd(vwap))
-    m3.metric("剩余能力 BoY (GWh)", f"{sum(rem):,.0f}" if rem else "无数据",
-              f"{len(prov_ch)} 回通道 · {len(rem)} 回有历史", delta_color="off")
-    if pair:
+    m3.metric("剩余能力 BoY (GWh)", f"{rem_own:,.0f}" if rem_own is not None else "无数据",
+              f"本省始发/落地通道合计 · {n_own} 回 · {n_own_hist} 回有历史"
+              f"（另 {len(prov_ch) - n_own} 回经由/共享不计）", delta_color="off")
+    if pair and outlooks is None:
+        m4.metric(f"下月价差 P50 ({pair[0]}→{pair[1]})", "无数据", "价格数据暂不可用", delta_color="off")
+    elif pair:
         nm = outlooks[pair]["next_month"]
         sp = nm["spread"]
         unpriced_sender = nm["send"]["label"] == "无预测"
@@ -545,12 +552,19 @@ def _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, d
         st.caption("物理相连但 2026 无成交（注册表 + 网架快照）: "
                    + ("、".join(sorted(conn_partners)) if conn_partners else "无"))
     with right:
+        price_err = None
+        if pair and outlooks is not None:
+            try:
+                hist, mtm, con = _price_history(engine), _mtm(engine), _contract(engine)
+            except Exception as e:   # DB down: keep the rest of the cockpit alive
+                price_err = e
         if not pair:
             st.info("无成交对手方 — 无价格图。")
+        elif outlooks is None or price_err is not None:
+            st.warning(f"价格数据暂不可用：{price_err or '价格加载失败'}")
         else:
             s, r = pair
             sz, rz = ic_prices.price_zone(s), ic_prices.price_zone(r)
-            hist, mtm, con = _price_history(engine), _mtm(engine), _contract(engine)
             pc = corr[(corr["send"] == s) & (corr["recv"] == r)]
             history = {
                 "receiving": _price_series(hist, rz, "price"),
@@ -580,7 +594,8 @@ def _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, d
                 "通道费": _nd(o[k]["fee"])} for k in names]),
                 use_container_width=True, hide_index=True)
 
-    st.caption("剩余能力 Q4 — 容量 × 剩余小时 × 2026 已交割月最佳利用率 − 已签远期 − 检修降额。"
+    st.caption(f"剩余能力 Q4 — 容量 × 剩余小时 × {tw['year']} 已交割月最佳利用率 − 已签远期 − 检修降额。"
+               "KPI 仅合计本省始发/落地通道；「经由/共享」通道照常绘制但不计入。"
                "成交量口径为交易代理，非物理潮流；物理容量 ≠ 可交易容量 (ATC)。")
     if hr:
         st_echarts(options=ic_views.headroom_options(hr), height=f"{90 + 34 * len(hr)}px",
@@ -1301,11 +1316,16 @@ def render(conn) -> None:
             cells = ic_monthly.matrix_cells(trades)
             corr = ic_monthly.corridor_monthly(trades)
             pairs = tuple(sorted((c["send"], c["recv"]) for c in cells))
-            outlooks = _outlooks(pairs, as_of, _price_history(engine), _mtm(engine), corr)
+            try:   # price block: a DB failure degrades to a warning, the tab still renders
+                outlooks = _outlooks(pairs, as_of, _price_history(engine), _mtm(engine), corr)
+            except Exception as e:
+                st.warning(f"价格数据暂不可用：{e}")
+                outlooks = None
             connected = ic_conn.connected_pairs(channels, _grid_projects(engine), cells)
             _matrix(cells, connected, outlooks)
-            derate = _derate_hours(mw, channels, as_of) if mw else {}
-            _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, derate, as_of)
+            tw = ic_monthly.trade_window(trades, as_of)
+            derate = _derate_hours(mw, channels, tw["as_of"]) if mw else {}
+            _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, derate, as_of, tw)
             focus = st.session_state.get("ic_prov")
         st.subheader("通道拓扑")
         _topology(channels, agg, trades, focus)

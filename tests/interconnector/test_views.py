@@ -53,6 +53,8 @@ def test_headroom():
     assert any("无历史" in c for c in o["yAxis"]["data"])
     assert any("80%" in c for c in o["yAxis"]["data"])
     json.dumps(o)
+    o = headroom_options([dict(rows[0], shared=True), rows[1]])
+    assert o["yAxis"]["data"][0] == "A (80%) · 经由/共享" and "经由/共享" not in o["yAxis"]["data"][1]
 
 
 def _h(v):

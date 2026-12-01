@@ -44,3 +44,15 @@ def test_matrix_cells_nan_safe_vwap_and_channels():
     assert c["land"] == 380.0 and c["sendp"] == 250.0 and c["fee"] == 60.0  # unpriced row excluded
     assert c["channels"] == ["天中", "宜华", "祁韶"]
     assert c["send_raws"] == ["甘肃光伏", "甘肃风光"]
+
+
+def test_trade_window_same_year_and_rollover():
+    import pandas as pd
+    from services.interconnector.monthly import trade_window
+    t = [dict(month_start=date(2026, 3, 1)), dict(month_start=pd.Timestamp("2026-11-01"))]
+    w = trade_window(t, date(2026, 12, 15))
+    assert w == dict(year=2026, last_month=date(2026, 11, 1), as_of=date(2026, 12, 15),
+                     delivered_before=date(2026, 12, 1))
+    w = trade_window(t, date(2027, 1, 5))           # data still 2026-only
+    assert w == dict(year=2026, last_month=date(2026, 11, 1), as_of=date(2026, 12, 1),
+                     delivered_before=date(2027, 1, 1))

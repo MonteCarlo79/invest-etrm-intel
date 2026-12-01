@@ -1,4 +1,6 @@
-"""Forward headroom per channel: best historical utilisation applied to the remaining year."""
+"""Forward headroom per channel: best historical utilisation applied to the remaining year.
+
+delivered / best_util use only delivered months of as_of's year (as_of.year = trade-data year)."""
 from __future__ import annotations
 
 import calendar
@@ -19,7 +21,7 @@ def forward_headroom(channels: list[dict], chan_monthly: pd.DataFrame,
     for ch in channels:
         name, gw = ch["name"], ch.get("gw") or 0.0
         sub = chan_monthly[chan_monthly["channel"] == name] if len(chan_monthly) else chan_monthly
-        past = sub[sub["month"] < cur] if len(sub) else sub
+        past = sub[(sub["month"] < cur) & (sub["month"].map(lambda m: m.year) == as_of.year)] if len(sub) else sub
         fwd = sub[(sub["month"] >= cur) & (sub["month"].map(lambda m: m.year) == as_of.year)] if len(sub) else sub
         delivered = float(past["vol_gwh"].sum()) if len(past) else 0.0
         contracted = float(fwd["vol_gwh"].sum()) if len(fwd) else 0.0

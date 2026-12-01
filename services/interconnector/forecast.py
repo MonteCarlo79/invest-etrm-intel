@@ -1,7 +1,7 @@
 """Province monthly forecasts, horizons, corridor basis/spread with empirical P10/P50/P90 bands (元/MWh).
 
 Pure functions — no DB, no UI. History: province, month, price. MtM: province, month, base, low, high, curve_date.
-Missing data is labelled, never interpolated: 无预测 / 无基差 / 样本不足.
+Missing data is labelled, never interpolated: 无预测 / 无基差 / 样本不足 / 单年 (seasonal value from one prior year).
 """
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from libs.curves.curve import CURVE_COLUMNS, reference_curve
 from services.interconnector.prices import price_zone
 
 MIN_BAND_N = 6
+MIN_BASIS_N = 3
+MIN_DEPTH = 2
 
 
 def _month(v) -> date:
@@ -33,6 +35,26 @@ def _expect(series: dict[date, float], m: date, lookback_years: int) -> float | 
     vals = [p for k, p in series.items()
             if k.month == m.month and m.year - lookback_years <= k.year < m.year]
     return float(np.mean(vals)) if vals else None
+
+
+def seasonal_depth(history: pd.DataFrame, province: str, months: list[date],
+                   lookback_years: int = 2) -> dict[date, int]:
+    """month -> number of prior-year observations behind its seasonal value (0 = none)."""
+    s = _prov_series(history, province)
+    return {_month(m): sum(1 for k in s if k.month == _month(m).month
+                           and _month(m).year - lookback_years <= k.year < _month(m).year)
+            for m in months}
+
+
+def _single_year(curve: pd.DataFrame, depth: dict[date, int], months: list[date]) -> bool:
+    """True when any covered month's value is spot_seasonal resting on < MIN_DEPTH prior years
+    (景融 MtM months never count)."""
+    if curve is None or curve.empty:
+        return False
+    want = {_month(m) for m in months}
+    c = curve[(curve["tou_block"] == "base") & curve["price_cny_mwh"].notna()
+              & (curve["source"] == "spot_seasonal")]
+    return any(depth.get(_month(m), 0) < MIN_DEPTH for m in c["delivery_month"] if _month(m) in want)
 
 
 def seasonal(history: pd.DataFrame, province: str, months: list[date],
@@ -107,9 +129,11 @@ def horizon_value(curve: pd.DataFrame, months: list[date]) -> float | None:
 
 
 def band(p50: float | None, devs: list[float], min_n: int = MIN_BAND_N,
-         covered: int | None = None, requested: int | None = None, n: int | None = None) -> dict:
+         covered: int | None = None, requested: int | None = None, n: int | None = None,
+         single_year: bool = False, basis_n: int | None = None) -> dict:
     """Empirical band around p50. `n` overrides the sample count used for the min_n gate
-    (landed: receiving-residual count). Label precedence: 无预测 > 样本不足 > 部分覆盖 > ""."""
+    (landed: receiving-residual count). Label precedence:
+    无预测 > 样本不足 > 基差样本少 n=k (basis_n < MIN_BASIS_N) > 部分覆盖 k/N > 单年 > ""."""
     devs = [float(d) for d in devs if pd.notna(d)]
     n_eff = len(devs) if n is None else n
     out = {"p10": None, "p50": p50, "p90": None, "n": n_eff, "label": "",
@@ -122,8 +146,12 @@ def band(p50: float | None, devs: list[float], min_n: int = MIN_BAND_N,
         return out
     q10, q90 = np.quantile(devs, [0.1, 0.9])
     out["p10"], out["p90"] = p50 + float(q10), p50 + float(q90)
-    if covered is not None and requested is not None and covered < requested:
+    if basis_n is not None and basis_n < MIN_BASIS_N:
+        out["label"] = f"基差样本少 n={basis_n}"
+    elif covered is not None and requested is not None and covered < requested:
         out["label"] = f"部分覆盖 {covered}/{requested}"
+    elif single_year:
+        out["label"] = "单年"
     return out
 
 
@@ -186,17 +214,22 @@ def corridor_outlook(send: str, recv: str, as_of: date, history: pd.DataFrame,
         rcov, scov = _covered(recv_curve, months), _covered(send_curve, months)
         rc, sc, both = len(rcov), len(scov), len(rcov & scov)
         rp, sp = horizon_value(recv_curve, months), horizon_value(send_curve, months)
+        r1 = _single_year(recv_curve, seasonal_depth(history, rz, months), months)
+        s1 = _single_year(send_curve, seasonal_depth(history, sz, months), months)
         if basis["basis"] is None:
             landed = {"p10": None, "p50": rp, "p90": None, "n": len(r_devs), "label": "无基差",
                       "months_covered": rc, "months_requested": req}
         else:
             landed = band(None if rp is None else rp + basis["basis"],
                           [r + b for r in r_devs for b in basis["devs"]],
-                          covered=rc, requested=req, n=len(r_devs))
+                          covered=rc, requested=req, n=len(r_devs), single_year=r1, basis_n=basis["n"])
         spread_p50 = None if rp is None or sp is None else rp - sp - (fee or 0.0)
-        out[key] = {"recv": band(rp, r_devs, covered=rc, requested=req),
-                    "send": band(sp, s_devs, covered=sc, requested=req),
+        spread = band(spread_p50, spread_devs, covered=both, requested=req, single_year=r1 or s1)
+        if fee is None and spread_p50 is not None:   # spread computed with fee 0
+            spread["label"] = " · ".join(x for x in (spread["label"], "无通道费") if x)
+        out[key] = {"recv": band(rp, r_devs, covered=rc, requested=req, single_year=r1),
+                    "send": band(sp, s_devs, covered=sc, requested=req, single_year=s1),
                     "landed": landed,
-                    "spread": band(spread_p50, spread_devs, covered=both, requested=req),
+                    "spread": spread,
                     "fee": fee}
     return out

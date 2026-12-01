@@ -100,12 +100,13 @@ def headroom_options(rows):
     names, delivered, remaining, derate = [], [], [], []
     for r in rows:
         u = r.get("best_util")
+        tag = " · 经由/共享" if r.get("shared") else ""
         if r.get("remaining_gwh") is None:
-            names.append(f"{r['name']} (无历史)")
+            names.append(f"{r['name']} (无历史){tag}")
         elif u is not None:
-            names.append(f"{r['name']} ({u * 100:.0f}%)")
+            names.append(f"{r['name']} ({u * 100:.0f}%){tag}")
         else:
-            names.append(r["name"])
+            names.append(r["name"] + tag)
         delivered.append(_num(r.get("delivered_gwh")) or 0)
         remaining.append(_num(r.get("remaining_gwh")) or 0)
         derate.append(_num(r.get("derate_gwh")) or 0)

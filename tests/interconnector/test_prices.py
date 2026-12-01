@@ -27,3 +27,15 @@ def test_mtm_monthly_kwh_to_mwh_and_band():
             for p, v in (("spot_base", 0.40), ("spot_m10", 0.36), ("spot_p10", 0.44)) for d in (1, 2)]
     r = mtm_monthly(rows).iloc[0]
     assert (r.base, r.low, r.high) == (400.0, 360.0, 440.0) and r.curve_date == date(2026, 4, 19)
+
+
+def test_hourly_loader_filters_sentinel_prices(monkeypatch):
+    import services.interconnector.prices as pr
+    seen = {}
+    def fake(sql, engine, params=None):
+        seen["sql"], seen["params"] = " ".join(str(sql).split()), params
+        return pd.DataFrame(columns=["province", "month", "price", "n_hours"])
+    monkeypatch.setattr(pr.pd, "read_sql", fake)
+    pr.load_hourly_rt_monthly(object())
+    assert "rt_price BETWEEN :lo AND :hi" in seen["sql"]
+    assert seen["params"] == {"lo": -1000.0, "hi": 10000.0}
