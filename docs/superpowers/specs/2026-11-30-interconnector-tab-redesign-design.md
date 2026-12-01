@@ -110,7 +110,8 @@ forecasting, then switched to this).
 - Sending side: installed-capacity mix by generation type from the grid snapshot's province
   summaries, labelled **装机结构 (capacity mix), not traded-energy mix**, with its vintage
   (wind/solar 2026-02, coal/hydro 2026-07, gas/nuclear 2026-09).
-- *(Builder call)* Trade anchors stay as their own rows/selector entries (锡盟, 蒙东, 蒙西, 西藏, 重庆 …).
+- *(Builder call)* Trade anchors stay as their own rows/selector entries (锡盟, 蒙东, 蒙西, 西藏, 重庆 …);
+  锡盟 prices use 蒙西 (owner).
   The snapshot has only 内蒙古: 蒙西/蒙东/锡盟 show the 内蒙古 mix explicitly labelled
   "内蒙古全区装机 (未分区)" — never presented as the sub-region's own mix.
 - Where trades carry a green-power tag (2025 snapshot 市场化绿电 rows), show the green share of
@@ -139,8 +140,9 @@ forecasting, then switched to this).
   LingFeng `spot_prices_hourly` where that province's hourly coverage is fuller (source shown per
   province); MLT contract price from `staging.exchange_monthly_metrics.contract_avg_price_yuan_mwh` as a
   second line. Forecast = same assembly as the receiving side (景融 MtM where present, else seasonal).
-  Trade anchors that are not price zones (锡盟 …) map to their grid region's price with the mapping
-  labelled; no mapping → `无数据`.
+  Trade anchors that are not price zones map to their grid region's price with the mapping labelled:
+  **锡盟 → 蒙西 price** (锡盟 is in the 蒙西 grid, not 蒙东 — owner, 2026-12-01); any other anchor
+  without a mapping → `无数据`.
 - **Corridor spread** = receiving forecast − sending forecast − channel fee (fee = corridor's traded
   average). Headline in the KPI strip (next month) and a third colour mode of the national matrix
   (volume | landed price | 价差).
