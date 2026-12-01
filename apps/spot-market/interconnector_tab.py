@@ -16,6 +16,7 @@ import streamlit as st
 from sqlalchemy import create_engine, text
 from streamlit_echarts import Map, st_echarts
 
+from services.interconnector import connectivity as ic_conn
 from services.interconnector import data as ic_data
 from services.interconnector import forecast as ic_fc
 from services.interconnector import grid_snapshot as ic_grid
@@ -391,13 +392,6 @@ _MX_CLICK_JS = ("function(p) { return {componentType: p.componentType, "
 _MODES = {"成交量": "volume", "落地价": "landed", "价差": "spread"}
 
 
-def _connected_pairs(channels: list[dict], grid_projects: list[dict]) -> set[tuple]:
-    pairs = {(c["send_prov"], c["recv_prov"]) for c in channels}
-    pairs |= {(p["start_prov"], p["end_prov"]) for p in grid_projects
-              if p.get("start_prov") and p.get("end_prov") and p["start_prov"] != p["end_prov"]}
-    return pairs
-
-
 def _matrix(cells: list[dict], connected: set[tuple], outlooks: dict) -> None:
     st.subheader("全国矩阵 送端 × 受端")
     traded = {(c["send"], c["recv"]) for c in cells}
@@ -482,7 +476,8 @@ def _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, d
     pair = ((prov, cp) if send_view else (cp, prov)) if cp else None
 
     # Q4 headroom over the province's registry channels
-    prov_ch = [c for c in channels if c[f"{side}_prov"] == prov]
+    # registry channels touching prov + channels named in its trades (锡盟/蒙西/蒙东 ↔ 内蒙古)
+    prov_ch = ic_conn.province_channels(prov, channels, cells)
     year_trades = [t for t in trades if pd.Timestamp(t["month_start"]).year == as_of.year]
     hr = ic_head.forward_headroom(prov_ch, ic_monthly.channel_monthly(year_trades), derate, as_of)
 
@@ -544,8 +539,9 @@ def _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, d
                            f"（{gv * 100:,.0f}/{tot * 100:,.0f} GWh）"
                            + (" · 绿电溢价 " + ", ".join(f"{g['channel'] or '—'} {g['premium']:+.1f} 元/MWh"
                                                       for g in prem) if prem else ""))
-        conn_partners = ({r for s, r in connected if s == prov} if send_view
-                         else {s for s, r in connected if r == prov}) - set(partners) - {prov}
+        conn_partners = (ic_conn.channel_partners(prov, prov_ch)
+                         | ({r for s, r in connected if s == prov} if send_view
+                            else {s for s, r in connected if r == prov})) - set(partners) - {prov}
         st.caption("物理相连但 2026 无成交（注册表 + 网架快照）: "
                    + ("、".join(sorted(conn_partners)) if conn_partners else "无"))
     with right:
@@ -1306,7 +1302,7 @@ def render(conn) -> None:
             corr = ic_monthly.corridor_monthly(trades)
             pairs = tuple(sorted((c["send"], c["recv"]) for c in cells))
             outlooks = _outlooks(pairs, as_of, _price_history(engine), _mtm(engine), corr)
-            connected = _connected_pairs(channels, _grid_projects(engine))
+            connected = ic_conn.connected_pairs(channels, _grid_projects(engine), cells)
             _matrix(cells, connected, outlooks)
             derate = _derate_hours(mw, channels, as_of) if mw else {}
             _cockpit(engine, channels, connected, cells, corr, trades, snap, outlooks, derate, as_of)
