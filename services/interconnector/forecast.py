@@ -88,6 +88,14 @@ def horizons(as_of: date) -> dict[str, list[date]]:
     }
 
 
+def _covered(curve: pd.DataFrame, months: list[date]) -> set[date]:
+    """Requested months that have a base price on the curve."""
+    if curve is None or curve.empty:
+        return set()
+    c = curve[(curve["tou_block"] == "base") & curve["price_cny_mwh"].notna()]
+    return {_month(m) for m in c["delivery_month"]} & {_month(x) for x in months}
+
+
 def horizon_value(curve: pd.DataFrame, months: list[date]) -> float | None:
     if curve is None or curve.empty:
         return None
@@ -98,21 +106,29 @@ def horizon_value(curve: pd.DataFrame, months: list[date]) -> float | None:
     return float(np.mean(vals)) if vals else None
 
 
-def band(p50: float | None, devs: list[float], min_n: int = MIN_BAND_N) -> dict:
+def band(p50: float | None, devs: list[float], min_n: int = MIN_BAND_N,
+         covered: int | None = None, requested: int | None = None, n: int | None = None) -> dict:
+    """Empirical band around p50. `n` overrides the sample count used for the min_n gate
+    (landed: receiving-residual count). Label precedence: 无预测 > 样本不足 > 部分覆盖 > ""."""
     devs = [float(d) for d in devs if pd.notna(d)]
-    out = {"p10": None, "p50": p50, "p90": None, "n": len(devs), "label": ""}
+    n_eff = len(devs) if n is None else n
+    out = {"p10": None, "p50": p50, "p90": None, "n": n_eff, "label": "",
+           "months_covered": covered, "months_requested": requested}
     if p50 is None:
         out["label"] = "无预测"
-    elif len(devs) < min_n:
+        return out
+    if n_eff < min_n or not devs:
         out["label"] = "样本不足"
-    else:
-        q10, q90 = np.quantile(devs, [0.1, 0.9])
-        out["p10"], out["p90"] = p50 + float(q10), p50 + float(q90)
+        return out
+    q10, q90 = np.quantile(devs, [0.1, 0.9])
+    out["p10"], out["p90"] = p50 + float(q10), p50 + float(q90)
+    if covered is not None and requested is not None and covered < requested:
+        out["label"] = f"部分覆盖 {covered}/{requested}"
     return out
 
 
 def corridor_basis(corr: pd.DataFrame, recv_history: pd.DataFrame) -> dict:
-    """Basis = volume-weighted mean of (landed − receiving RT) over overlap months.
+    """Basis = plain mean over overlap months of (landed VWAP − receiving RT).
     devs are each month's basis minus that mean, so they can be added to a p50 that already includes it."""
     rt = {}
     if recv_history is not None and not recv_history.empty:
@@ -120,15 +136,14 @@ def corridor_basis(corr: pd.DataFrame, recv_history: pd.DataFrame) -> dict:
         rt = {_month(m): float(p) for m, p in zip(h["month"], h["price"])}
     pts = []
     if corr is not None and not corr.empty:
-        for m, land, vol in zip(corr["month"], corr["land"], corr["vol_gwh"]):
+        for m, land in zip(corr["month"], corr["land"]):
             mm = _month(m)
             if pd.notna(land) and mm in rt:
-                pts.append((float(land) - rt[mm], float(vol) if pd.notna(vol) else 0.0))
+                pts.append(float(land) - rt[mm])
     if not pts:
         return {"basis": None, "devs": [], "n": 0}
-    b = np.array([p[0] for p in pts]); w = np.array([p[1] for p in pts])
-    basis = float(np.average(b, weights=w)) if w.sum() > 0 else float(b.mean())
-    return {"basis": basis, "devs": [float(x - basis) for x in b], "n": len(pts)}
+    basis = float(np.mean(pts))
+    return {"basis": basis, "devs": [x - basis for x in pts], "n": len(pts)}
 
 
 def _fee(sub: pd.DataFrame) -> float | None:
@@ -145,27 +160,43 @@ def corridor_outlook(send: str, recv: str, as_of: date, history: pd.DataFrame,
                      mtm: pd.DataFrame, corr: pd.DataFrame) -> dict:
     sz, rz = price_zone(send), price_zone(recv)
     hz = horizons(as_of)
-    all_months = sorted({m for ms in hz.values() for m in ms})
-    recv_curve = province_curve(history, mtm, rz, all_months)
-    send_curve = province_curve(history, mtm, sz, all_months)
+    near = sorted(set(hz["next_month"]) | set(hz["boy"]))
+    # 景融 MtM only for next month / balance of year; next year is seasonal-only
+    curves = {
+        "near": (province_curve(history, mtm, rz, near), province_curve(history, mtm, sz, near)),
+        "next_year": (province_curve(history, None, rz, hz["next_year"]),
+                      province_curve(history, None, sz, hz["next_year"])),
+    }
     r_res, s_res = _resid_by_month(history, rz), _resid_by_month(history, sz)
     r_devs, s_devs = list(r_res.values()), list(s_res.values())
     spread_devs = [r_res[m] - s_res[m] for m in r_res if m in s_res]
 
-    sub = corr[(corr["send"] == send) & (corr["recv"] == recv)] if corr is not None and not corr.empty else pd.DataFrame(columns=["month", "land", "vol_gwh", "fee"])
+    if corr is not None and not corr.empty:
+        sub = corr[(corr["send"] == send) & (corr["recv"] == recv)]
+    else:
+        sub = pd.DataFrame(columns=["month", "land", "vol_gwh", "fee"])
     fee = _fee(sub)
     recv_hist = history[history["province"] == rz] if history is not None and not history.empty else history
     basis = corridor_basis(sub, recv_hist)
 
-    out = {}
+    out = {"basis": basis["basis"], "basis_n": basis["n"]}
     for key, months in hz.items():
+        recv_curve, send_curve = curves["next_year" if key == "next_year" else "near"]
+        req = len(months)
+        rcov, scov = _covered(recv_curve, months), _covered(send_curve, months)
+        rc, sc, both = len(rcov), len(scov), len(rcov & scov)
         rp, sp = horizon_value(recv_curve, months), horizon_value(send_curve, months)
         if basis["basis"] is None:
-            landed = {"p10": None, "p50": rp, "p90": None, "n": 0, "label": "无基差"}
+            landed = {"p10": None, "p50": rp, "p90": None, "n": len(r_devs), "label": "无基差",
+                      "months_covered": rc, "months_requested": req}
         else:
             landed = band(None if rp is None else rp + basis["basis"],
-                          [r + b for r in r_devs for b in basis["devs"]])
+                          [r + b for r in r_devs for b in basis["devs"]],
+                          covered=rc, requested=req, n=len(r_devs))
         spread_p50 = None if rp is None or sp is None else rp - sp - (fee or 0.0)
-        out[key] = {"recv": band(rp, r_devs), "send": band(sp, s_devs), "landed": landed,
-                    "spread": band(spread_p50, spread_devs), "fee": fee}
+        out[key] = {"recv": band(rp, r_devs, covered=rc, requested=req),
+                    "send": band(sp, s_devs, covered=sc, requested=req),
+                    "landed": landed,
+                    "spread": band(spread_p50, spread_devs, covered=both, requested=req),
+                    "fee": fee}
     return out
