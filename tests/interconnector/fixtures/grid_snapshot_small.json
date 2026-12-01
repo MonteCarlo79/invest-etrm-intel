@@ -1,0 +1,212 @@
+{
+ "source_url": "https://china-grid-capacity-map.app.workbuddy.host/?sharecode=CBMFKVIVEQ#z=1.00&c=104.30,38.55&l=dclv,gridac,riv,mtn&v=overview",
+ "source_stamp": "数据时点 气 · 核 2026-09 ｜ 煤 · 水 2026-07 ｜ 风 · 光 2026-02",
+ "uhv_dc_projects": [
+  {
+   "cid": "0",
+   "name": "昌吉—古泉特高压直流工程",
+   "layer": "griddc",
+   "class_name": "",
+   "dc_index": 0,
+   "segments": [
+    "M279.50,271.90L313.80,284.50L348.20,297.10L366.70,354.70L412.70,367.20L458.80,379.60L485.70,408.70L512.60,437.20L553.30,454.00L593.90,470.70L622.50,483.70L651.10,496.50L688.40,507.60L725.80,518.60L750.00,534.80"
+   ],
+   "full_cid": 0,
+   "cr_index": 0,
+   "full_name": "昌吉—古泉特高压直流工程",
+   "alias": "昌吉—古泉",
+   "voltage": "±1100kV",
+   "start_station": "昌吉换流站",
+   "end_station": "古泉换流站",
+   "status_flag": 0,
+   "status_label": "在运",
+   "engineering_type": "dc",
+   "capacity_mw": 12000,
+   "official_length_km": 3284,
+   "approx_length_km": 0,
+   "length_km": 3284,
+   "length_is_estimated": false,
+   "station_chain": [
+    "昌吉换流站",
+    "古泉换流站"
+   ],
+   "note": "",
+   "start_station_province": "新疆",
+   "start_station_city": "昌吉回族自治州",
+   "start_location": "新疆·昌吉回族自治州（昌吉换流站）",
+   "end_station_province": "安徽",
+   "end_station_city": "宣城",
+   "end_location": "安徽·宣城（古泉换流站）",
+   "station_chain_locations": [
+    "新疆·昌吉回族自治州（昌吉换流站）",
+    "安徽·宣城（古泉换流站）"
+   ]
+  }
+ ],
+ "uhv_ac_projects": [
+  {
+   "cid": "40",
+   "name": "长治—南阳—荆门特高压交流工程",
+   "layer": "gridac",
+   "class_name": "",
+   "dc_index": null,
+   "segments": [
+    "M660.50,434.40L655.80,465.80L651.10,496.50",
+    "M651.10,496.50L645.80,533.10"
+   ],
+   "full_cid": 40,
+   "cr_index": 40,
+   "full_name": "长治—南阳—荆门特高压交流工程",
+   "alias": "长治—南阳—荆门",
+   "voltage": "1000kV",
+   "start_station": "长治变电站",
+   "end_station": "荆门变电站",
+   "status_flag": 0,
+   "status_label": "在运",
+   "engineering_type": "ac",
+   "capacity_mw": 0,
+   "official_length_km": 0,
+   "approx_length_km": 0,
+   "length_km": 0,
+   "length_is_estimated": false,
+   "station_chain": [
+    "长治变电站",
+    "南阳变电站",
+    "荆门变电站"
+   ],
+   "note": "",
+   "start_station_province": "山西",
+   "start_station_city": "长治",
+   "start_location": "山西·长治（长治变电站）",
+   "end_station_province": "湖北",
+   "end_station_city": "荆门",
+   "end_location": "湖北·荆门（荆门变电站）",
+   "station_chain_locations": [
+    "山西·长治（长治变电站）",
+    "河南·南阳（南阳变电站）",
+    "湖北·荆门（荆门变电站）"
+   ]
+  }
+ ],
+ "dclv_projects": [
+  {
+   "cid": "26",
+   "name": "葛洲坝—南桥直流工程",
+   "layer": "dclv",
+   "class_name": "",
+   "dc_index": null,
+   "segments": [
+    "M631.20,539.40L679.20,541.30L706.10,557.70L739.30,552.30L772.40,547.00L793.30,535.40"
+   ],
+   "full_cid": 26,
+   "cr_index": 26,
+   "full_name": "葛洲坝—南桥直流工程",
+   "alias": "葛洲坝—南桥",
+   "voltage": "±500kV",
+   "start_station": "葛洲坝换流站",
+   "end_station": "南桥换流站",
+   "status_flag": 0,
+   "status_label": "在运",
+   "engineering_type": "dc",
+   "capacity_mw": 1164,
+   "official_length_km": 1106,
+   "approx_length_km": 0,
+   "length_km": 1106,
+   "length_is_estimated": false,
+   "station_chain": [
+    "葛洲坝换流站",
+    "南桥换流站"
+   ],
+   "note": "",
+   "start_station_province": "湖北",
+   "start_station_city": "宜昌",
+   "start_location": "湖北·宜昌（葛洲坝换流站）",
+   "end_station_province": "上海",
+   "end_station_city": "奉贤区",
+   "end_location": "上海·奉贤区（南桥换流站）",
+   "station_chain_locations": [
+    "湖北·宜昌（葛洲坝换流站）",
+    "上海·奉贤区（南桥换流站）"
+   ]
+  }
+ ],
+ "btb_projects": [],
+ "province_summaries": {
+  "上海": {
+   "province": "上海",
+   "total_capacity_mw": 30373,
+   "project_count": 200,
+   "city_count": 7,
+   "types": [
+    {
+     "type": "燃煤",
+     "capacity_mw": 17920,
+     "project_count": 11
+    },
+    {
+     "type": "燃气",
+     "capacity_mw": 10509,
+     "project_count": 11
+    },
+    {
+     "type": "水电",
+     "capacity_mw": 0,
+     "project_count": 0
+    },
+    {
+     "type": "核电",
+     "capacity_mw": 0,
+     "project_count": 0
+    },
+    {
+     "type": "风电",
+     "capacity_mw": 1257,
+     "project_count": 17
+    },
+    {
+     "type": "光伏",
+     "capacity_mw": 687,
+     "project_count": 161
+    }
+   ]
+  },
+  "云南": {
+   "province": "云南",
+   "total_capacity_mw": 105427,
+   "project_count": 803,
+   "city_count": 27,
+   "types": [
+    {
+     "type": "燃煤",
+     "capacity_mw": 13100,
+     "project_count": 11
+    },
+    {
+     "type": "燃气",
+     "capacity_mw": 0,
+     "project_count": 0
+    },
+    {
+     "type": "水电",
+     "capacity_mw": 27860,
+     "project_count": 35
+    },
+    {
+     "type": "核电",
+     "capacity_mw": 0,
+     "project_count": 0
+    },
+    {
+     "type": "风电",
+     "capacity_mw": 17180,
+     "project_count": 199
+    },
+    {
+     "type": "光伏",
+     "capacity_mw": 47287,
+     "project_count": 558
+    }
+   ]
+  }
+ }
+}
