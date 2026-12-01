@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir \
     "streamlit-echarts==0.7.0" \
     pandas \
     "psycopg2-binary==2.9.10" \
+    "sqlalchemy>=2.0" \
     matplotlib \
     numpy \
     "python-dotenv==1.0.1" \
