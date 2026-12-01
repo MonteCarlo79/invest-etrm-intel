@@ -81,3 +81,23 @@ def test_capacity_mix_labels():
     o = capacity_mix_options([dict(province="甘肃", gen_type="风电", capacity_mw=1.0)], {}, "甘肃")
     assert "甘肃 装机结构 (非交易电量结构)" in o["title"]["text"]
     json.dumps(o)
+
+
+def _band_xs(as_of):
+    band = dict(p10=300.0, p50=350.0, p90=400.0, n=20, label="", months_covered=1, months_requested=1)
+    h = dict(recv=band, send=band, landed=band, spread=band, fee=None)
+    f = price_figure({}, {"next_month": h, "boy": h, "next_year": h}, as_of)
+    return {t.name: [pd.Timestamp(x) for x in t.x] for t in f.data if t.name and t.name.endswith("落地 P50")}
+
+
+def test_price_figure_horizons_december():
+    xs = _band_xs(date(2026, 12, 1))
+    assert xs["下月落地 P50"] == [pd.Timestamp("2027-01-01")]
+    assert xs["年内落地 P50"] == [pd.Timestamp("2026-12-01")]
+    assert xs["次年落地 P50"] == [pd.Timestamp("2027-01-01"), pd.Timestamp("2027-12-01")]
+
+
+def test_price_figure_horizons_midyear():
+    xs = _band_xs(date(2026, 6, 15))
+    assert xs["年内落地 P50"] == [pd.Timestamp("2026-06-01"), pd.Timestamp("2026-12-01")]
+    assert xs["下月落地 P50"] == [pd.Timestamp("2026-07-01")]

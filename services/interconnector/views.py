@@ -141,21 +141,10 @@ def capacity_mix_options(cap_rows, vintages, province):
     }
 
 
-def _next_month(d):
-    return pd.Timestamp(d.year + (d.month == 12), d.month % 12 + 1, 1)
-
-
-def _horizon_months(h, as_of):
-    nm = _next_month(as_of)
-    if h == "next_month":
-        return [nm]
-    if h == "boy":
-        return list(pd.date_range(nm, pd.Timestamp(as_of.year, 12, 1), freq="MS"))
-    return list(pd.date_range(pd.Timestamp(as_of.year + 1, 1, 1), periods=12, freq="MS"))
-
-
 def price_figure(history, outlook, as_of):
     import plotly.graph_objects as go
+    from services.interconnector.forecast import horizons
+    hmonths = horizons(as_of)
     fig = go.Figure()
     color = {"receiving": "#d62728", "sending": "#1f77b4", "landed": "#2ca02c"}
     names = {"receiving": "受端", "sending": "送端", "landed": "落地"}
@@ -178,7 +167,7 @@ def price_figure(history, outlook, as_of):
         o = outlook.get(h)
         if not o:
             continue
-        months = _horizon_months(h, as_of)
+        months = [pd.Timestamp(m) for m in hmonths[h]]
         for k, c in (("recv", "receiving"), ("send", "sending"), ("landed", "landed")):
             b = o.get(k)
             if not b or b.get("p50") is None:
