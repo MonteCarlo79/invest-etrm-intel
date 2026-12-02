@@ -125,7 +125,13 @@ class HermesMemory:
     # ── Insights ──────────────────────────────────────────────────────────────
 
     def search_insights(self, query: str, limit: int = _MAX_INSIGHTS) -> list[dict]:
-        """Return relevant insights via full-text search."""
+        """Return the insights most related to `query`.
+
+        The previous version matched only when the whole message appeared inside an insight
+        (ILIKE '%<query>%'), so almost nothing was ever recalled. The table is small (hundreds of
+        rows), so rank in Python on shared Chinese character pairs and Latin words, and fill up
+        with the newest user preferences when few insights match.
+        """
         conn = self._get_conn()
         if not conn:
             return []
@@ -133,16 +139,14 @@ class HermesMemory:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT id, category, subject, content FROM hermes.insights "
-                    "WHERE active = TRUE "
-                    "AND (subject ILIKE %s OR content ILIKE %s) "
-                    "ORDER BY created_at DESC LIMIT %s",
-                    (f"%{query[:100]}%", f"%{query[:100]}%", limit),
+                    "WHERE active = TRUE ORDER BY created_at DESC LIMIT 1000"
                 )
-                return [{"id": r[0], "category": r[1], "subject": r[2], "content": r[3]}
+                rows = [{"id": r[0], "category": r[1], "subject": r[2], "content": r[3]}
                         for r in cur.fetchall()]
         except Exception as e:
             logger.warning("search_insights failed: %s", e)
             return []
+        return rank_insights(query, rows, limit)
 
     def get_relevant_insights(self, query: str) -> str:
         """Return formatted insight block for injection into agent system prompt."""
@@ -159,6 +163,9 @@ class HermesMemory:
             return
         try:
             with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM hermes.insights WHERE active AND subject = %s LIMIT 1", (subject,))
+                if cur.fetchone():
+                    return  # already remembered
                 cur.execute(
                     "INSERT INTO hermes.insights (category, subject, content, chat_id) VALUES (%s, %s, %s, %s)",
                     (category, subject, content[:500], chat_id or None),
@@ -210,7 +217,7 @@ class HermesMemory:
                     count += 1
             return count
         except Exception as e:
-            logger.debug("extract_and_save_insights failed: %s", e)
+            logger.warning("extract_and_save_insights failed: %s", e)
             return 0
 
 
@@ -223,3 +230,31 @@ def migrate(pg_url: str) -> None:
         cur.execute(_SCHEMA_DDL)
     conn.close()
     print("hermes schema migration complete.")
+
+
+def _terms(text: str) -> set[str]:
+    """Chinese character pairs + lower-case Latin/number words."""
+    import re as _re
+    text = text or ""
+    terms = {w.lower() for w in _re.findall(r"[A-Za-z][A-Za-z0-9_]{2,}|\d{3,}", text)}
+    for run in _re.findall(r"[\u4e00-\u9fff]+", text):
+        terms.update(run[i:i + 2] for i in range(len(run) - 1))
+    return terms
+
+
+def rank_insights(query: str, rows: list[dict], limit: int = _MAX_INSIGHTS) -> list[dict]:
+    q = _terms(query)
+    scored = []
+    for r in rows:
+        t = _terms(f"{r['subject']} {r['content']}")
+        overlap = len(q & t)
+        if overlap:
+            scored.append((overlap / (len(t) ** 0.5 or 1), r))
+    scored.sort(key=lambda x: -x[0])
+    picked = [r for _, r in scored[:limit]]
+    for r in rows:  # rows are newest first
+        if len(picked) >= limit or sum(1 for p in picked if p["category"] == "user_preference") >= 2:
+            break
+        if r["category"] == "user_preference" and r not in picked:
+            picked.append(r)
+    return picked

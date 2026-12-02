@@ -4699,13 +4699,15 @@ Daily — Province BESS ranking report"""
             elif msg.source == "telegram" and telegram:
                 telegram.send_text(chat_id=msg.sender_id, text=reply)
             # process() already saved raw JSON to assistant history.
-            # Only run post-processing here (insight extraction for MARKET_AGENT).
+            # Only run post-processing here: insight extraction after every substantive exchange
+            # (was MARKET_AGENT only — 20 insights in Aug–Nov). Haiku returns [] when nothing is
+            # worth keeping.
             try:
                 mem = agent._get_memory()
-                if mem and chat_id and action.action == "MARKET_AGENT":
+                if mem and chat_id and len(msg.text.strip()) >= 8 and len(reply or "") >= 120:
                     mem.extract_and_save_insights(chat_id, msg.text, reply)
             except Exception as _mem_err:
-                logger.debug("Memory insight extraction failed: %s", _mem_err)
+                logger.warning("Memory insight extraction failed: %s", _mem_err)
 
         # Send chart image if GENERATE_CHART produced one
         _chart_bytes = getattr(agent, "_pending_chart_bytes", None)
