@@ -215,7 +215,9 @@ def update_province_progress(conn, province, duration_h, last_ts):
         cur.execute("""
             INSERT INTO audit.province_progress (province, duration_h, last_ts)
             VALUES (%s, %s, %s)
-            ON CONFLICT DO NOTHING
+            ON CONFLICT (province, duration_h) DO UPDATE
+                SET last_ts = GREATEST(audit.province_progress.last_ts, EXCLUDED.last_ts),
+                    updated_at = now()
         """, (province, duration_h, last_ts))
     conn.commit()
 
@@ -301,14 +303,8 @@ def main() -> None:
 
         DUR_KEY = 0.0
         print(f"[DEBUG] {province}: Excel max ts = {excel_max_ts}, DB last_ts = {progress.get((province, DUR_KEY))}")
-
-
-        if db_dsn and excel_max_ts is not None:
-            last_ts = progress.get((province, DUR_KEY))
-
-            if last_ts is not None and excel_max_ts <= last_ts:
-                print(f"[SKIP] {province} {args.duration_h}h already up to date")
-                continue
+        # No "already up to date" skip (removed 2026-12-02): it silently dropped historical
+        # backfills and old-file uploads. Price upserts are idempotent, so re-ingesting is safe.
 
         try:
             rt_col, da_col = _resolve_cols(args, xlsx, province)
