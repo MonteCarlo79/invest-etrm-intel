@@ -97,6 +97,10 @@ _AUTO_SOURCES = [
     ("BESS捕获率日数据", "marketdata.bess_capture_daily", "date", ""),
     ("GB Elexon结算", "intl_market.gb_elexon_sp", "settlement_date", ""),
     ("GB风电预测", "intl_market.gb_wind_forecast", "start_time::date", ""),
+    # News screener → KB: newest article saved from a configured news source. Silent for five
+    # months in 2026 (Sogou layout change → 0 discovered, no error); this row makes that visible.
+    ("新闻采集入库 (news screener)", "staging.spot_knowledge_docs", "created_at::date",
+     "source_name IN (SELECT name FROM hermes.news_sources)"),
 ]
 
 _MENGXI_HIST_TABLES = [

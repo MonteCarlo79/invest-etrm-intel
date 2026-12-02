@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import time as _time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -549,6 +550,11 @@ def backfill_source(
     return summary
 
 
+_SOGOU_GAP_S = 20.0        # seconds; each Sogou query waits 20-40 s after the previous one
+_SOGOU_LAST_CALL = 0.0
+_SOGOU_BLOCKED = False     # set on the first captcha; reset at the start of each screening run
+
+
 def _discover_wechat_articles(source: dict) -> list[dict]:
     """
     Discover recent articles from a WeChat public account via Sogou search.
@@ -588,9 +594,22 @@ def _discover_wechat_articles(source: dict) -> list[dict]:
 
     articles: list[dict] = []
 
+    global _SOGOU_LAST_CALL, _SOGOU_BLOCKED
+    if _SOGOU_BLOCKED:
+        return []  # captcha already hit this run: further queries only extend the block
+    import random as _random
+    wait = _SOGOU_GAP_S + _random.uniform(0, _SOGOU_GAP_S) - (_time.time() - _SOGOU_LAST_CALL)
+    if _SOGOU_LAST_CALL and wait > 0:
+        _time.sleep(wait)  # one IP (the China proxy): space queries or Sogou captchas the IP for hours
+
     try:
         resp = proxy_fetch(sogou_url, headers=sogou_headers, timeout=20)
+        _SOGOU_LAST_CALL = _time.time()
         resp.raise_for_status()
+        if "/captcha/" in resp.url or "antispider" in resp.url:
+            _SOGOU_BLOCKED = True
+            logger.warning("Sogou captcha (IP rate-limited) at %s — skipping remaining WeChat sources this run", name)
+            return []
         soup = BeautifulSoup(resp.content, "html.parser")
 
         # Sogou structure:
@@ -601,7 +620,11 @@ def _discover_wechat_articles(source: dict) -> list[dict]:
         #         <span class="s2"><script>document.write(timeConvert('UNIX_TS'))</script></span>
         #       </div>
         #     </li>
-        for li in soup.select("ul.news-list li"):
+        # Layout since mid-2026: weixin.sogou.com/weixin redirects to
+        # www.sogou.com/iweixin?tab=weixin_vertical with <article class="result-card"> results.
+        articles = _parse_sogou_result_cards(soup, name, biz_id)
+
+        for li in ([] if articles else soup.select("ul.news-list li")):  # legacy layout
             h3 = li.find("h3")
             if not h3:
                 continue
@@ -636,13 +659,52 @@ def _discover_wechat_articles(source: dict) -> list[dict]:
     except Exception as exc:
         logger.warning("Sogou discovery failed for %s: %s", name, exc)
 
-    # If Sogou returned nothing (rate-limited or blocked), fall back to direct Sogou
-    # article search with the account name as query term
-    if not articles and name:
-        articles = _discover_wechat_via_sogou_article_search(name, sogou_headers)
+    # (The old fallback re-ran this identical query; it only doubled the load that trips the captcha.)
 
     logger.info("Discovered %d articles from WeChat source %s (via Sogou)", len(articles), name)
     return articles[:20]
+
+
+def _norm_account(text: str) -> str:
+    return re.sub(r"[\s|·\-—_()（）]", "", text or "")
+
+
+def _parse_sogou_result_cards(soup, name: str, biz_id: Optional[str]) -> list[dict]:
+    """Parse Sogou's current WeChat result cards.
+
+    Each <article class="result-card"> has a title link straight to mp.weixin.qq.com (with the
+    publishing account's __biz) and a metainfo link "account | YYYY-MM-DD". Results also contain
+    other accounts that merely mention the name, so a card is kept only when its __biz equals the
+    source's biz_id, or — for sources without one — when the account and source names contain one
+    another (Sogou shows 中国储能网's account as 储能网).
+    """
+    out: list[dict] = []
+    want = _norm_account(name)
+    for card in soup.select("article.result-card"):
+        title_a = card.select_one('a[data-log*="title"]')
+        meta_a = card.select_one('a[data-log*="metainfo"]')
+        if not title_a or not title_a.get("href"):
+            continue
+        href = title_a["href"].replace("http://", "https://", 1)
+        if "mp.weixin.qq.com" not in href:
+            continue
+        meta = [p.strip() for p in (meta_a.get_text("|", strip=True) if meta_a else "").split("|") if p.strip()]
+        account = meta[0] if meta else ""
+        card_biz = re.search(r"__biz=([^&]+)", href)
+        if biz_id:
+            if not card_biz or card_biz.group(1).rstrip("=") != biz_id.rstrip("="):
+                continue
+        else:
+            acc = _norm_account(account)
+            if not acc or not want or not (acc in want or want in acc):
+                continue
+        pub_dt = None
+        for part in meta[1:]:
+            pub_dt = _parse_sogou_date(part)
+            if pub_dt:
+                break
+        out.append({"url": href, "title": title_a.get_text(strip=True), "published_at": pub_dt})
+    return out
 
 
 def _parse_sogou_date(text: str) -> Optional[datetime]:
@@ -697,7 +759,8 @@ def _discover_wechat_via_sogou_article_search(name: str, headers: dict) -> list[
         resp = proxy_fetch(url, headers=headers, timeout=20)
         resp.raise_for_status()
         soup = BeautifulSoup(resp.content, "html.parser")
-        for li in soup.select("ul.news-list li, ul.lst_list li"):
+        articles = _parse_sogou_result_cards(soup, name, None)
+        for li in ([] if articles else soup.select("ul.news-list li, ul.lst_list li")):
             # Check if this article is from the matching account
             acct_tag = li.find("a", class_="account") or li.find("p", class_="account")
             if acct_tag and name not in acct_tag.get_text():
@@ -716,6 +779,19 @@ def _discover_wechat_via_sogou_article_search(name: str, headers: dict) -> list[
     except Exception as exc:
         logger.debug("Sogou article search fallback failed for %s: %s", name, exc)
     return articles[:10]
+
+
+def _date_from_url(url: str) -> Optional[datetime]:
+    """Publication date embedded in news URLs: /html/20261202/, /t20261201_, /2026-12/02/, /202612/02/."""
+    m = (re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", url)
+         or re.search(r"(20\d{2})-(\d{2})/(\d{2})/", url)
+         or re.search(r"/(20\d{2})(\d{2})/(\d{2})/", url))
+    if not m:
+        return None
+    try:
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 12, 0, tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 def _discover_web_articles(source: dict) -> list[dict]:
@@ -748,19 +824,17 @@ def _discover_web_articles(source: dict) -> list[dict]:
         href = a.get("href", "")
         if not href:
             continue
-        # Make absolute
-        if href.startswith("//"):
-            href = "https:" + href
-        elif href.startswith("/"):
-            from urllib.parse import urlparse
-            base = urlparse(source["url"])
-            href = f"{base.scheme}://{base.netloc}{href}"
+        from urllib.parse import urljoin
+        href = urljoin(source["url"], href)  # also resolves ./202612/t2026... style links
         if domain_filter and domain_filter not in href:
             continue
         title = a.get_text(strip=True)
-        if len(title) < 5:
+        if len(title) < 5 or any(x["url"] == href for x in articles):
             continue
-        articles.append({"url": href, "title": title, "published_at": None})
+        pub_dt = _date_from_url(href)
+        if pub_dt and pub_dt < cutoff:
+            continue
+        articles.append({"url": href, "title": title, "published_at": pub_dt})
 
     logger.info("Discovered %d articles from web source %s", len(articles), source["name"])
     return articles[:30]
@@ -1339,6 +1413,8 @@ def screen_news_sources(
     Returns summary dict: {total_discovered, ingested, skipped, errors, sources_failed}
     """
     _init_db(pg_url)
+    global _SOGOU_BLOCKED
+    _SOGOU_BLOCKED = False
     sources = [s for s in get_sources(pg_url, active_only=True)
                if _cadence_of(s) == cadence]
     if not sources:
@@ -1498,12 +1574,20 @@ def screen_news_sources(
         except Exception as exc:
             logger.error("Failed to send Feishu digest: %s", exc)
 
+    if _SOGOU_BLOCKED and feishu and owner_open_id:
+        try:
+            feishu.send_text(owner_open_id, "⚠️ 新闻采集：搜狗微信搜索触发验证码（代理IP被限流），"
+                                            "本次公众号来源已跳过；网站来源不受影响。若连续多日出现，需要更换采集通道。")
+        except Exception:
+            pass
+
     summary = {
         "total_discovered": len(all_results),
         "ingested": total_ingested,
         "skipped": total_skipped,
         "errors": total_errors,
         "sources_failed": sources_failed,
+        "sogou_blocked": _SOGOU_BLOCKED,
     }
     logger.info("News screener done: %s", summary)
     return summary
