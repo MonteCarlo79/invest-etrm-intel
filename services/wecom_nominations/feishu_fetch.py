@@ -128,43 +128,35 @@ def _panel_file_names(pg, left_x: float):
 
 
 def _row_of(el):
-    """Nearest ancestor that also carries the row metadata (sender/time)."""
-    return el.locator("xpath=ancestor::*[string-length(normalize-space(.)) > "
-                      "string-length(normalize-space(current())) + 4][1]")
+    """The filename's parent holds the whole row (name, size, sender, time) — verified
+    on the live Files tab 2026-12-02 (the XPath current() form is XSLT-only and threw)."""
+    return el.locator("xpath=..")
 
 
-def _download(pg, el, row) -> object | None:
-    row.hover()
+def _download(pg, el, row, left_x: float):
+    """Hover the row, open its "…" (MoreOutlined) menu, click Download.
+    Live menu 2026-12-02: View in Chat / Download / Save to Drive."""
+    el.hover()
     time.sleep(0.8)
-    btns = row.locator("button, [role=button], span, div")
-    for j in range(min(btns.count(), 60)):
-        b = btns.nth(j)
-        try:
-            label = " ".join(filter(None, [b.get_attribute("aria-label"), b.get_attribute("title"),
-                                           b.get_attribute("data-icon") or "",
-                                           b.locator("svg").first.get_attribute("data-icon")
-                                           if b.locator("svg").count() else ""]))
-        except Exception:
-            continue
-        if label and _DOWNLOAD_HINT.search(label) and b.is_visible():
-            with pg.expect_download(timeout=60000) as dl:
-                b.click()
-            return dl.value
-    # fallback: open the file preview and use its download control
-    el.click()
-    time.sleep(5)
-    for p in pg.context.pages[::-1]:
-        btn = p.locator("svg[data-icon*='Download'], [aria-label*='Download'], "
-                        "[aria-label*='下载'], text=/^(Download|下载)$/").first
-        if btn.count():
-            with p.expect_download(timeout=60000) as dl:
-                btn.click()
-            if p is not pg:
-                p.close()
-            else:
-                pg.keyboard.press("Escape")
-            return dl.value
-    return None
+    box = row.bounding_box() or el.bounding_box()
+    more = None
+    icons = pg.locator("svg[data-icon='MoreOutlined']")
+    for j in range(icons.count()):
+        b = icons.nth(j).bounding_box()
+        if b and b["x"] >= left_x and box["y"] - 5 <= b["y"] <= box["y"] + box["height"] + 5:
+            more = icons.nth(j)
+            break
+    if more is None:
+        return None
+    more.click()
+    time.sleep(1.0)
+    item = pg.get_by_text(re.compile(r"^(Download|下载)$")).first
+    if not item.count():
+        pg.keyboard.press("Escape")
+        return None
+    with pg.expect_download(timeout=90000) as dl:
+        item.click()
+    return dl.value
 
 
 def fetch(max_files: int = 40) -> dict:
@@ -196,34 +188,65 @@ def fetch(max_files: int = 40) -> dict:
             else:
                 raise RuntimeError("Feishu web client offline on 3 attempts - file list not trusted")
             logger.info("feishu: Files tab open in %.0fs", time.time() - t0)
-            for _ in range(6):  # lazy list: scroll the panel to load older entries
-                pg.mouse.move(left_x + 150, 500)
-                pg.mouse.wheel(0, 3000)
-                time.sleep(1.5)
-            names = _panel_file_names(pg, left_x)
-            stats["listed"] = len(names)
-            pg.screenshot(path=str(logs / f"files_{stamp}.png"))
-            for el in names[:max_files]:
-                row = _row_of(el)
-                key = row_key(row.inner_text() if row.count() else el.inner_text())
-                if key in seen:
+            # The list is lazy/virtualised and re-renders after every download, so
+            # positional locators go stale: re-query after each download and handle ONE
+            # unseen row per pass (matched by its row key), scrolling only when the
+            # visible rows are all done; stop after two scrolls that reveal nothing new.
+            listed: set[str] = set()
+            failed_keys: set[str] = set()
+            quiet = 0
+            for _ in range(80):
+                if not pg.get_by_text("Search in chat", exact=True).count():
+                    pg.locator("button:has(svg[data-icon='HistorySearchOutlined'])").first.click()
+                    time.sleep(2)
+                    pg.get_by_text("Files", exact=True).first.click()
+                    time.sleep(3)
+                target = None
+                before = len(listed)
+                for el in _panel_file_names(pg, left_x):
+                    row = _row_of(el)
+                    try:
+                        key = row_key(row.inner_text())
+                    except Exception:
+                        continue
+                    listed.add(key)
+                    if (target is None and key not in seen and key not in failed_keys
+                            and stats["downloaded"] < max_files):
+                        target = (el, row, key)
+                if target is not None:
+                    el, row, key = target
+                    stats["new"] += 1
+                    try:
+                        d = _download(pg, el, row, left_x)
+                        if d is None:
+                            raise RuntimeError("no Download item in the row menu")
+                        folder = FEISHU_ROOT / datetime.now().strftime("%Y-%m")
+                        folder.mkdir(parents=True, exist_ok=True)
+                        dest = unique_dest(folder, d.suggested_filename)
+                        d.save_as(str(dest))
+                        seen.add(key)
+                        _save_seen(seen)
+                        stats["downloaded"] += 1
+                        logger.info("feishu: downloaded %s", dest.name)
+                    except Exception as ex:
+                        stats["failed"] += 1
+                        failed_keys.add(key)
+                        logger.warning("feishu: download failed for [%s]: %s", key[:80], ex)
+                        try:
+                            pg.screenshot(path=str(logs / f"fail_{stamp}_{stats['failed']}.png"))
+                        except Exception:
+                            pass
+                    pg.keyboard.press("Escape")
+                    time.sleep(1.0)
                     continue
-                stats["new"] += 1
-                try:
-                    d = _download(pg, el, row if row.count() else el)
-                    if d is None:
-                        raise RuntimeError("no download control found")
-                    folder = FEISHU_ROOT / datetime.now().strftime("%Y-%m")
-                    folder.mkdir(parents=True, exist_ok=True)
-                    dest = unique_dest(folder, d.suggested_filename)
-                    d.save_as(str(dest))
-                    seen.add(key)
-                    _save_seen(seen)
-                    stats["downloaded"] += 1
-                    logger.info("feishu: downloaded %s", dest.name)
-                except Exception as ex:
-                    stats["failed"] += 1
-                    logger.warning("feishu: download failed for [%s]: %s", key[:80], ex)
+                quiet = quiet + 1 if len(listed) == before else 0
+                if quiet >= 2:
+                    break
+                pg.mouse.move(left_x + 150, 600)
+                pg.mouse.wheel(0, 400)
+                time.sleep(1.5)
+            stats["listed"] = len(listed)
+            pg.screenshot(path=str(logs / f"files_{stamp}.png"))
             if stats["listed"] == 0 or stats["failed"]:
                 (logs / f"panel_{stamp}.html").write_text(pg.content())
             ctx.storage_state(path=str(SESSION))  # keep refreshed cookies
