@@ -523,6 +523,15 @@ class HermesAgent:
                     reply="",
                 )
 
+        # Review fast-path: 「记住 12 15」 / 「忘记 13」 from the weekly learning digest
+        try:
+            from services.hermes.learning_digest import apply_review
+            _review = apply_review(os.environ.get("PGURL", ""), msg.text)
+            if _review:
+                return Action(action="REPLY", params={}, reply=_review)
+        except Exception as _re_err:
+            logger.warning("learning review command failed: %s", _re_err)
+
         # Confirm fast-path: 「确认」 flips pending record_fact drafts to confirmed
         if _text_lower in ("确认", "确认入库", "confirm"):
             try:
@@ -563,6 +572,15 @@ class HermesAgent:
             )
         else:
             system = date_header + SYSTEM_PROMPT
+
+        # Reviewed long-term memory (owner-approved via the weekly digest)
+        try:
+            from services.hermes.learning_digest import approved_memory_context
+            _approved = approved_memory_context()
+            if _approved:
+                system += f"\n\n--- REVIEWED LONG-TERM MEMORY (owner-approved) ---\n{_approved}\n--- END REVIEWED MEMORY ---"
+        except Exception:
+            pass
 
         # Inject relevant long-term insights from memory
         mem = self._get_memory()

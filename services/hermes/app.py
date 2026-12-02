@@ -1116,6 +1116,21 @@ def create_app() -> FastAPI:
 
     scheduler.add_job(_auto_stop_on_demand_job, "cron", hour=18, minute=0)
 
+    # Weekly "what I learned" digest: Sunday 20:00 Beijing (12:00 UTC). Owner replies
+    # 「记住 …」/「忘记 …」 (handled in agent.process) to curate long-term memory.
+    def _weekly_learning_digest_job():
+        try:
+            from services.hermes.learning_digest import weekly_digest_text
+            _oid = os.environ.get("FEISHU_OWNER_OPEN_ID", "")
+            text = weekly_digest_text(os.environ.get("PGURL", ""))
+            if feishu and _oid:
+                feishu.send_text(_oid, text)
+            logger.info("weekly learning digest sent (%d chars)", len(text))
+        except Exception as exc:
+            logger.error("weekly learning digest failed: %s", exc)
+
+    scheduler.add_job(_weekly_learning_digest_job, "cron", day_of_week="sun", hour=12, minute=0)
+
     # Email digest: 9:00 AM Beijing (01:00 UTC) — only if Outlook is configured
     if outlook:
         scheduler.add_job(
