@@ -43,3 +43,30 @@ def test_num_handles_nan():
     assert pd._num(float("nan")) == "—"
     assert pd._num(None) == "—"
     assert pd._num(1234.56) == "1,234.6"
+
+
+def test_dossier_updated_parses_frontmatter():
+    assert pd._dossier_updated("---\nnote_type: province_dossier\nupdated: 2026-12-03\n---\n# x") == "2026-12-03"
+    assert pd._dossier_updated("# no frontmatter") is None
+
+
+def test_refresh_skips_when_no_new_kb_docs(monkeypatch):
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": "---\nupdated: 2026-12-03\n---\n")
+    monkeypatch.setattr(pd, "new_kb_docs_since", lambda p, d, u: 0)
+    monkeypatch.setattr(pd, "build_dossier", lambda *a: (_ for _ in ()).throw(AssertionError("must not build")))
+    assert "跳过" in pd.refresh("甘肃", "pg", "k", only_if_new=True)
+
+
+def test_refresh_builds_draft_when_new_docs(monkeypatch):
+    written = {}
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": "---\nupdated: 2026-12-03\n---\n")
+    monkeypatch.setattr(pd, "new_kb_docs_since", lambda p, d, u: 4)
+    monkeypatch.setattr(pd, "build_dossier", lambda *a: "NEW")
+    monkeypatch.setattr(pd, "write_note", lambda path, text: written.setdefault(path, text) or True)
+    out = pd.refresh("甘肃", "pg", "k", only_if_new=True)
+    assert "新草稿" in out and "4" in out
+    assert any(k.startswith("provinces/_drafts/甘肃-") for k in written)
+
+
+def test_covered_provinces():
+    assert len(pd.DOSSIER_PROVINCES) == 27 and {"蒙西", "蒙东", "河北南网"} <= set(pd.DOSSIER_PROVINCES)

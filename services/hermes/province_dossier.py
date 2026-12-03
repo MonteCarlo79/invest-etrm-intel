@@ -1,4 +1,4 @@
-"""Province market dossiers — one living markdown note per power market (pilot: 蒙西, 甘肃, 山东).
+"""Province market dossiers — one living markdown note per power market (all 27 spot markets).
 
 Vault (OneDrive, also an Obsidian vault): knowledge/provinces/<省>.md, owned by the owner.
 - First build writes the dossier directly. Weekly rebuilds go to provinces/_drafts/<省>-<date>.md and
@@ -18,7 +18,12 @@ from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
-PILOT = ["蒙西", "甘肃", "山东"]
+# Every market with a spot price series (spot_prices_hourly). Weekly rebuild only when the KB has
+# new documents for the province since the dossier's `updated` date (keeps Sonnet calls near zero).
+DOSSIER_PROVINCES = [
+    "山西", "河北南网", "山东", "蒙西", "辽宁", "吉林", "黑龙江", "蒙东", "甘肃", "宁夏", "青海", "陕西", "新疆",
+    "江苏", "浙江", "安徽", "福建", "河南", "湖北", "湖南", "江西", "四川", "广东", "广西", "云南", "贵州", "海南",
+]
 AREA = "provinces"
 _CST = timezone(timedelta(hours=8))
 _CACHE: dict[str, tuple[float, str]] = {}
@@ -160,18 +165,45 @@ def write_note(path: str, text: str) -> bool:
     return _upload(folder, name, text) is not None
 
 
-def refresh(province: str, pg_url: str, api_key: str) -> str:
-    """Build the dossier; first build goes live, later builds become a draft. Returns a status line."""
+def _dossier_updated(text: str) -> str | None:
+    m = re.search(r"^updated:\s*(\d{4}-\d{2}-\d{2})\s*$", text or "", re.M)
+    return m.group(1) if m else None
+
+
+def new_kb_docs_since(province: str, since: str, pg_url: str) -> int:
+    """Active KB documents about `province` created after `since` (YYYY-MM-DD)."""
+    import psycopg2
+    like = f"%{province}%"
+    with psycopg2.connect(pg_url, options="-c statement_timeout=20000") as c, c.cursor() as cur:
+        cur.execute("""SELECT count(*) FROM staging.spot_knowledge_docs
+                       WHERE active AND created_at > %s::date + 1
+                         AND (province = %s OR title ILIKE %s OR file_name ILIKE %s OR source_name ILIKE %s)""",
+                    (since, province, like, like, like))
+        return cur.fetchone()[0]
+
+
+def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False) -> str:
+    """Build the dossier; first build goes live, later builds become a draft. Returns a status line.
+    only_if_new: skip (no LLM call) when the KB has no new documents since the dossier's `updated` date."""
+    current = read_dossier(province)
+    n_new = None
+    if current and only_if_new:
+        since = _dossier_updated(current)
+        if since:
+            n_new = new_kb_docs_since(province, since, pg_url)
+            if n_new == 0:
+                return f"{province}：自 {since} 无新资料，跳过"
     text = build_dossier(province, pg_url, api_key)
     stamp = datetime.now(_CST).strftime("%Y-%m-%d")
-    if not read_dossier(province):
+    if not current:
         if not write_note(f"{AREA}/{province}.md", text):
             return f"{province}：⚠️ 写入失败（OneDrive 不可用）"
         _CACHE.pop(province, None)
         return f"{province}：首版档案已写入 knowledge/{AREA}/{province}.md"
     if not write_note(f"{AREA}/_drafts/{province}-{stamp}.md", text):
         return f"{province}：⚠️ 草稿写入失败（OneDrive 不可用）"
-    return f"{province}：新草稿 knowledge/{AREA}/_drafts/{province}-{stamp}.md（回复「采纳 {province}」生效）"
+    extra = f"，新增资料 {n_new} 篇" if n_new else ""
+    return f"{province}：新草稿 knowledge/{AREA}/_drafts/{province}-{stamp}.md{extra}（回复「采纳 {province}」生效）"
 
 
 def adopt(text: str) -> str | None:

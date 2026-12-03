@@ -1131,19 +1131,24 @@ def create_app() -> FastAPI:
 
     scheduler.add_job(_weekly_learning_digest_job, "cron", day_of_week="sun", hour=12, minute=0)
 
-    # Weekly province dossier drafts (pilot): Sunday 19:00 Beijing (11:00 UTC). Owner replies 「采纳 <省>」.
+    # Weekly province dossier drafts (all spot markets, only where the KB has new docs): Sunday 19:00 Beijing (11:00 UTC). Owner replies 「采纳 <省>」.
     def _weekly_dossier_job():
         try:
-            from services.hermes.province_dossier import PILOT, refresh
+            from services.hermes.province_dossier import DOSSIER_PROVINCES, refresh
             lines = []
-            for prov in PILOT:
+            for prov in DOSSIER_PROVINCES:
                 try:
-                    lines.append(refresh(prov, os.environ.get("PGURL", ""), os.environ.get("ANTHROPIC_API_KEY", "")))
+                    lines.append(refresh(prov, os.environ.get("PGURL", ""), os.environ.get("ANTHROPIC_API_KEY", ""),
+                                         only_if_new=True))
                 except Exception as exc:
                     lines.append(f"{prov}：⚠️ 生成失败 {exc}")
             _oid = os.environ.get("FEISHU_OWNER_OPEN_ID", "")
+            skipped = [l.split("：", 1)[0] for l in lines if l.endswith("跳过")]
+            shown = [l for l in lines if not l.endswith("跳过")]
+            if skipped:
+                shown.append(f"无新资料、未重建（{len(skipped)}）：" + "、".join(skipped))
             if feishu and _oid:
-                feishu.send_text(_oid, "📁 省份市场档案周更\n" + "\n".join(lines))
+                feishu.send_text(_oid, "📁 省份市场档案周更\n" + "\n".join(shown))
             logger.info("weekly dossier drafts: %s", lines)
         except Exception as exc:
             logger.error("weekly dossier job failed: %s", exc)
