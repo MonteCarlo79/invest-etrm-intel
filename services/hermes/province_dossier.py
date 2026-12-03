@@ -55,21 +55,26 @@ def data_snapshot(province: str, pg_url: str) -> str:
         if r and r[0]:
             rows.append(("现货价格（近30天）", f"实时均价 {_num(r[1])} / 日前均价 {_num(r[2])} 元/MWh；"
                          f"实时日内峰谷差均值 {_num(r[3])} 元/MWh（{r[4]} 天）", f"spot_prices_hourly，截至 {r[0]}"))
-        r = one("""SELECT max(date), avg(theoretical_profit_per_mwh_day),
-                          avg(capture_rate) FILTER (WHERE capture_rate = capture_rate)
+        # Pooled capture = Σrealized / Σtheoretical (as bess-map Province Ranking). A mean of daily
+        # ratios is dominated by flat-price days (蒙西 2026-11: −0.32 vs pooled +0.32). NaN must be
+        # excluded with <> 'NaN' — in Postgres NaN = NaN is TRUE, so x = x does not filter it.
+        r = one("""SELECT max(date), avg(theoretical_profit_per_mwh_day) FILTER (WHERE theoretical_profit_per_mwh_day <> 'NaN'),
+                          sum(CASE WHEN realized_profit_per_mwh_day <> 'NaN' THEN realized_profit_per_mwh_day ELSE 0 END)
+                            / NULLIF(sum(theoretical_profit_per_mwh_day) FILTER (WHERE theoretical_profit_per_mwh_day <> 'NaN'), 0),
+                          count(*)
                    FROM marketdata.bess_capture_daily
                    WHERE province = %s AND duration_h = 4 AND model = 'ols_fundamentals_v1'
                      AND date > current_date - 30""", (province,))
         if r and r[0]:
             rows.append(("4h储能套利（近30天）", f"理论收益 {_num(r[1])} 元/MWh/天；捕获率 {_num(r[2], 2)}"
-                         "（ols_fundamentals_v1）", f"bess_capture_daily，截至 {r[0]}"))
+                         f"（Σ实现/Σ理论，ols_fundamentals_v1，{r[3]} 天）", f"bess_capture_daily，截至 {r[0]}"))
         r = one("""SELECT effective_date, cap_comp_yuan_kw, peak_duration_hours, status, notes
                    FROM marketdata.province_cap_comp
                    WHERE (province = %s OR province LIKE %s) AND cap_comp_yuan_kw IS NOT NULL
                    ORDER BY effective_date DESC, notes IS NULL LIMIT 1""", (province, f"%（{province}）"))
         if r:
             rows.append(("容量补偿", f"{_num(r[1], 4)}（单位见来源：元/kW·年 或 元/kWh 放电补偿）"
-                         + (f"；{r[4][:60]}" if r[4] else ""), f"province_cap_comp，生效 {r[0]}，{r[3]}"))
+                         + (f"；{r[4]}" if r[4] else ""), f"province_cap_comp，生效 {r[0]}，{r[3]}"))
         r = one("""SELECT effective_date, fr_price_yuan_kw_h, fr_pool_billion_yuan, status
                    FROM marketdata.province_fr_market WHERE province = %s
                    ORDER BY effective_date DESC LIMIT 1""", (province,))
