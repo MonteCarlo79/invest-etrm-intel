@@ -57,6 +57,27 @@ def test_progress_update_advances_last_ts():
         def commit(self): pass
 
     rap.update_province_progress(Conn(), "广东", 0.0, pd.Timestamp("2026-11-29", tz="Asia/Shanghai"))
-    sql = " ".join(executed[0].split()).upper()
+    sql = next(" ".join(q.split()).upper() for q in executed if "INSERT" in q.upper())
     assert "DO NOTHING" not in sql
     assert "DO UPDATE" in sql and "GREATEST" in sql
+
+
+def test_update_claims_legacy_null_duration_row():
+    """Live table: PK on province alone + 29 legacy rows with duration_h NULL. Inserting
+    (province, 0.0) hit province_progress_pkey (UniqueViolation) after every successful upsert.
+    The legacy row must be claimed (NULL -> duration) before the upsert."""
+    executed = []
+
+    class Cur:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql, params=None): executed.append((" ".join(sql.split()).upper(), params))
+
+    class Conn:
+        def cursor(self): return Cur()
+        def commit(self): pass
+
+    rap.update_province_progress(Conn(), "宁夏", 0.0, pd.Timestamp("2026-11-30", tz="Asia/Shanghai"))
+    assert executed[0][0].startswith("UPDATE AUDIT.PROVINCE_PROGRESS SET DURATION_H")
+    assert "DURATION_H IS NULL" in executed[0][0] and executed[0][1] == (0.0, "宁夏")
+    assert executed[1][0].startswith("INSERT INTO AUDIT.PROVINCE_PROGRESS")

@@ -212,6 +212,11 @@ def get_province_progress(conn):
 
 def update_province_progress(conn, province, duration_h, last_ts):
     with conn.cursor() as cur:
+        # The live table predates the (province, duration_h) key: its PK is province alone and
+        # legacy rows have duration_h NULL, so inserting (province, 0.0) raised UniqueViolation.
+        # Claim the legacy row first; the upsert below then updates it.
+        cur.execute("UPDATE audit.province_progress SET duration_h = %s "
+                    "WHERE province = %s AND duration_h IS NULL", (duration_h, province))
         cur.execute("""
             INSERT INTO audit.province_progress (province, duration_h, last_ts)
             VALUES (%s, %s, %s)
