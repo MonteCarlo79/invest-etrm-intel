@@ -544,6 +544,15 @@ class HermesAgent:
         except Exception as _re_err:
             logger.warning("learning review command failed: %s", _re_err)
 
+        # Dossier adopt fast-path: 「采纳 蒙西」 applies the newest weekly draft
+        try:
+            from services.hermes.province_dossier import adopt as _adopt
+            _adopted = _adopt(msg.text)
+            if _adopted:
+                return Action(action="REPLY", params={}, reply=_adopted)
+        except Exception as _ad_err:
+            logger.warning("dossier adopt failed: %s", _ad_err)
+
         # Confirm fast-path: 「确认」 flips pending record_fact drafts to confirmed
         if _text_lower in ("确认", "确认入库", "confirm"):
             try:
@@ -593,6 +602,16 @@ class HermesAgent:
             )
         else:
             system = date_header + SYSTEM_PROMPT
+
+        # Province market dossier (owner-reviewed vault note) when the message names a pilot province
+        try:
+            from services.hermes.province_dossier import dossier_context
+            _dossier = dossier_context(msg.text)
+            if _dossier:
+                system += ("\n\n" + _dossier + "\n档案中的事实视为已知（A档），调研问题应针对档案的空白与「开放问题」，"
+                           "不要重复询问档案已覆盖的内容。")
+        except Exception as _dc_err:
+            logger.warning("dossier context failed: %s", _dc_err)
 
         # Reviewed long-term memory (owner-approved via the weekly digest)
         try:

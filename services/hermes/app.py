@@ -1131,6 +1131,25 @@ def create_app() -> FastAPI:
 
     scheduler.add_job(_weekly_learning_digest_job, "cron", day_of_week="sun", hour=12, minute=0)
 
+    # Weekly province dossier drafts (pilot): Sunday 19:00 Beijing (11:00 UTC). Owner replies 「采纳 <省>」.
+    def _weekly_dossier_job():
+        try:
+            from services.hermes.province_dossier import PILOT, refresh
+            lines = []
+            for prov in PILOT:
+                try:
+                    lines.append(refresh(prov, os.environ.get("PGURL", ""), os.environ.get("ANTHROPIC_API_KEY", "")))
+                except Exception as exc:
+                    lines.append(f"{prov}：⚠️ 生成失败 {exc}")
+            _oid = os.environ.get("FEISHU_OWNER_OPEN_ID", "")
+            if feishu and _oid:
+                feishu.send_text(_oid, "📁 省份市场档案周更\n" + "\n".join(lines))
+            logger.info("weekly dossier drafts: %s", lines)
+        except Exception as exc:
+            logger.error("weekly dossier job failed: %s", exc)
+
+    scheduler.add_job(_weekly_dossier_job, "cron", day_of_week="sun", hour=11, minute=0)
+
     # Email digest: 9:00 AM Beijing (01:00 UTC) — only if Outlook is configured
     if outlook:
         scheduler.add_job(

@@ -110,3 +110,8 @@ professor/
 assets/operating/复盘/**/*.pptx
 models/*.pdf
 models/*.docx
+
+# Obsidian vault config (knowledge/ is opened as an Obsidian vault; per-device settings)
+.obsidian/
+knowledge/provinces/_drafts/
+knowledge/provinces/_archive/
