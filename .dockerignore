@@ -113,6 +113,8 @@ apps/bess-inner-mongolia/
 !services/market_fundamentals/
 # interconnector tab reads knowledge/interconnectors/mlt_contract_requirements.md
 !knowledge/interconnectors/
+# reviewed agent memory notes injected into agent prompts (shared/agent_notes.py)
+!knowledge/agents/
 
 # bess-map image exceptions
 !auth/

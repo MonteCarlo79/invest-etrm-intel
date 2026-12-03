@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir \
 COPY libs/ ./libs/
 COPY services/ ./services/
 COPY shared/ ./shared/
+COPY knowledge/agents/ ./knowledge/agents/
 COPY apps/mengxi-dashboard/ ./apps/mengxi-dashboard/
 # bess_context imports apps.trading.bess.mengxi.pnl_attribution.calc (ASSET_ALIAS_MAP)
 COPY apps/trading/ ./apps/trading/

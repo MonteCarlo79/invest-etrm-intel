@@ -4729,13 +4729,17 @@ with tab_agent:
     # ── build system prompt: base + injected memories ─────────────────────────
     def _build_system() -> str:
         _lang_hint = "\n\nRespond in Simplified Chinese for all answers." if st.session_state.get("lang_radio") == "中文" else ""
+        from shared.agent_notes import reviewed_notes
+        reviewed, exported_ids = reviewed_notes("quant")  # knowledge/agents/quant.md
         mem_df = load_memories(_ENG_KEY)
+        if not mem_df.empty:
+            mem_df = mem_df[~mem_df["id"].isin(exported_ids)]  # exported rows live in the reviewed note
         if mem_df.empty:
             mem_block = ""
         else:
             lines = [f"[{r.category}] {r.subject}: {r.content}" for r in mem_df.itertuples()]
             mem_block = "\n\n## Your memory from prior sessions (treat as established context):\n" + "\n".join(lines)
-        return _AGENT_BASE_SYSTEM + mem_block + _lang_hint
+        return _AGENT_BASE_SYSTEM + (f"\n\n{reviewed}" if reviewed else "") + mem_block + _lang_hint
 
     # ── agent tools ───────────────────────────────────────────────────────────
     _TOOLS = [

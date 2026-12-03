@@ -30,6 +30,7 @@ COPY services/ancillary_revenue/       ./services/ancillary_revenue/
 COPY services/market_fundamentals/     ./services/market_fundamentals/
 COPY libs/interconnector_pricing/      ./libs/interconnector_pricing/
 COPY shared/                           ./shared/
+COPY knowledge/agents/ ./knowledge/agents/
 COPY auth/                             ./auth/
 
 ENV PYTHONPATH=/app

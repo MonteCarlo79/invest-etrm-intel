@@ -1594,7 +1594,11 @@ with tab_trader:
 
     def _build_trader_system() -> str:
         from datetime import date as _date_cls
+        from shared.agent_notes import reviewed_notes
+        reviewed, exported_ids = reviewed_notes("trader")  # knowledge/agents/trader.md
         mem_df = _load_trader_memories()
+        if not mem_df.empty:
+            mem_df = mem_df[~mem_df["id"].isin(exported_ids)]
         if mem_df.empty:
             mem_block = ""
         else:
@@ -1603,7 +1607,7 @@ with tab_trader:
             mem_block = "\n\n## Memory from prior sessions:\n" + "\n".join(lines)
         return (f"今天是 {_date_cls.today().isoformat()}。涉及日期/时期的问题一律以该日期为基准,"
                 "使用最新可得数据——模型的内部日期感可能滞后于真实当前日期。\n\n"
-                + _TRADER_BASE_SYSTEM + mem_block)
+                + _TRADER_BASE_SYSTEM + (f"\n\n{reviewed}" if reviewed else "") + mem_block)
 
     # ── tools ─────────────────────────────────────────────────────────────────
     _TRADER_TOOLS = [

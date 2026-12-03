@@ -53,6 +53,7 @@ COPY libs/curves/                       ./libs/curves/
 COPY libs/positions/                    ./libs/positions/
 COPY assets/geo/                        ./assets/geo/
 COPY knowledge/interconnectors/         ./knowledge/interconnectors/
+COPY knowledge/agents/ ./knowledge/agents/
 COPY apps/spot-watcher/                 ./apps/spot-watcher/
 # data/market-fundamentals/ omitted — ECS reads from S3, not local folder
 
