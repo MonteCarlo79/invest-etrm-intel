@@ -115,3 +115,7 @@ models/*.docx
 .obsidian/
 knowledge/provinces/_drafts/
 knowledge/provinces/_archive/
+# KB-derived notes quote confidential internal documents — vault (OneDrive) only, never GitHub (owner 2026-12-04)
+knowledge/provinces/
+knowledge/playbooks/
+knowledge/hermes/memory/

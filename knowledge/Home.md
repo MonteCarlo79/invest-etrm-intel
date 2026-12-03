@@ -1,0 +1,50 @@
+---
+note_type: home
+tags: [home]
+---
+
+# 第二大脑 · Home
+
+投资—交易—资产智能系统的长期知识库。原则：**LLM 起草，主人审核，审核过的才算知识**。Hermes 和各 Agent 读取这里的笔记作答。
+
+## 市场档案（按省）
+- [[provinces/_index|省份档案总览]] — 每省一份活档案：数据快照 + Q1–Q16 主题事实 + 开放问题
+- [[provinces/省份档案.base|档案表格视图]] — 按省份、更新日期排序
+- 周日 19:00 Hermes 生成草稿 → `provinces/_drafts/`；飞书回复「采纳 <省>」生效，旧版进 `provinces/_archive/`
+
+## 操作手册（草稿，待审核）
+- [[playbooks/数据口径与陷阱|数据口径与陷阱]] — 单位、时区、空值、坏源、结算符号：写分析前必读
+- [[playbooks/储能投资评估框架|储能投资评估框架]] — 收益口径、预测模型、收入叠加、门槛与筛选
+- [[playbooks/蒙西资产运营手册|蒙西资产运营手册]] — 名册、每日节奏、交通灯、结算与归因
+
+## 方法与框架
+- [[research/province_research_framework|省份调研主线框架（Q1–Q16）]]
+- [[research/anhui_2026-10_pack|安徽调研资料包 2026-10]]
+- [[knowledge_intelligence_architecture|知识智能架构]]
+
+## 资产与交易（蒙西）
+- [[mengxi/bess_node_registry|蒙西储能节点登记]] · [[mengxi/bess_asset_registry_draft|资产登记草稿]]
+- [[mengxi/cap_payment_list|容量补偿名单]] · [[mengxi/substation_capacity|变电站容量]]
+- [[mengxi/zerocarbon46_settlement_model|零碳46结算模型]] · [[mengxi_trading_ops|蒙西交易运营]]
+
+## 跨区通道
+- 见 `interconnectors/` 文件夹
+
+## 现货日报（交易所日报自动生成）
+- [[spot_market/04_indices/index|日报索引]] — 860 篇，`spot_market/01_daily_reports/`
+- 主题笔记：`spot_market/03_concepts/`
+
+## Agent 长期记忆（审核后随应用生效）
+- [[agents/strategist|Strategist 策略分析师]] · [[agents/quant|Quant 量化分析师]] · [[agents/trader|Trader 蒙西交易员]]
+- 修改/删除/新增条目 → 提交到仓库 → 下次部署后 Agent 使用；删除的条目不再从数据库注入
+
+## Hermes
+- 长期记忆（主人审核）：[[hermes/memory/approved_insights|approved_insights]] — 周日 20:00 学习摘要，回复「记住 12 15」/「忘记 13」
+- 积压待审：[[hermes/memory/待审要点_积压|154 条从未审核的要点]] — 同样用「记住 / 忘记 + 编号」处理
+- 每日简报：`hermes/briefings/`
+- 待审收件箱：`hermes/inbox/`（未审核，Agent 不读取）
+
+## 使用方式
+- ⌘O 按名称打开；⌘⇧F 全库搜索（试试 `⚠️待核实`、`知识库未覆盖`）
+- 在任意笔记里直接修改即可，OneDrive 同步，Hermes 15 分钟内读到新版
+- 开发交接记录（handoff_*）在库根目录，仅作历史参考
