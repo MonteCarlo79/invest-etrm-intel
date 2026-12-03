@@ -485,12 +485,24 @@ class HermesAgent:
                 pass
         return self._memory
 
+    # Conversational filler stripped before KB search: the CJK search anchors on the first
+    # characters of the longest phrase, so "帮我准备一份…" anchored on 帮我准备, found nothing
+    # and fell back to a full scan of 2.9M chunks that timed out (Hermes then answered blind).
+    _KB_FILLER_RE = re.compile(
+        r"帮我|帮忙|麻烦|请你|请|给我|我想|想要|需要|能不能|能否|可以|可否|一下|一份|一个|一些|"
+        r"准备|整理|列一下|列个|列出|告诉我|看看|问题清单|问题列表|清单|列表|提纲|吗|呢|吧|呀|啊|的|了")
+
+    @classmethod
+    def _kb_query(cls, text: str) -> str:
+        cleaned = re.sub(r"\s+", " ", cls._KB_FILLER_RE.sub(" ", text or "")).strip()
+        return cleaned if len(cleaned) >= 2 else (text or "")
+
     def _retrieve_kb_context(self, query: str) -> str:
         """Lightweight DB-only knowledge base retrieval (no HyDE/rerank API calls)."""
         try:
             from services.knowledge_pool.advanced_retrieval import retrieve_for_agent
             ctx = retrieve_for_agent(
-                query=query,
+                query=self._kb_query(query),
                 api_key=self._api_key,
                 app="strategist",
                 use_hyde=False,
@@ -501,7 +513,7 @@ class HermesAgent:
             if ctx and "No relevant knowledge" not in ctx:
                 return ctx
         except Exception as exc:
-            logger.debug("KB retrieval skipped: %s", exc)
+            logger.warning("KB retrieval failed (answering without KB context): %s", exc)
         return ""
 
     # Keywords that unambiguously mean "search the internet"
@@ -553,8 +565,17 @@ class HermesAgent:
             f"({_weekdays[_bj.weekday()]})\n\n"
         )
 
-        # Inject KB context when available
-        kb_ctx = self._retrieve_kb_context(msg.text)
+        # Inject KB context when available. 调研 question lists naming a province get the
+        # topic-organised context (16-topic framework, gaps listed) instead of the generic top-5.
+        kb_ctx = ""
+        if _RESEARCH_PREP_RE.search(msg.text):
+            try:
+                from services.hermes.research_prep import research_prep_context
+                kb_ctx = research_prep_context(msg.text, os.environ.get("PGURL", ""))
+            except Exception as _rp_err:
+                logger.warning("research-prep context failed: %s", _rp_err)
+        if not kb_ctx:
+            kb_ctx = self._retrieve_kb_context(msg.text)
         try:
             from services.knowledge_pool import vault_reader
             vault_ctx = vault_reader.retrieve_vault_context(msg.text)
