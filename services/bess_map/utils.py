@@ -59,7 +59,9 @@ def parse_datetime_from_date_timepoint(date_series: pd.Series, timepoint_series:
 
     说明：0015 表示 00:00-00:15 这段，因此需要整体回退 15 分钟。
     """
-    d = pd.to_datetime(date_series)
+    # coerce: LingFeng exports can contain "Invalid Date" rows (蒙东 2026-10/11); they become NaT
+    # and are dropped by the caller instead of aborting the whole file.
+    d = pd.to_datetime(date_series, errors="coerce")
 
     tp = pd.to_numeric(timepoint_series, errors="coerce").fillna(0).astype(int)
     hour = tp // 100
