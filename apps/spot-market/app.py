@@ -3070,8 +3070,16 @@ It returns daily P&L and dispatch metrics across all 5 strategy scenarios.
                 except Exception:
                     pass
 
+        # Owner-reviewed memory note (knowledge/agents/strategist.md); its exported ids are not re-injected
+        from shared.agent_notes import reviewed_notes
+        _reviewed, _exported_ids = reviewed_notes("strategist")
+        if _reviewed:
+            base += f"\n\n{_reviewed}"
+
         # Inject flat analyst preferences from agent_memory
         mems = _load_spot_memories(_SPOT_MEM_KEY)
+        if not mems.empty:
+            mems = mems[~mems["id"].isin(_exported_ids)]
         if not mems.empty:
             mem_lines = "\n".join(
                 f"- [{r.category}] {r.subject}: {r.content}"
