@@ -976,3 +976,27 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - 15-min trigger backfills (lingfeng entrypoint.py) don't compute ols_fundamentals_v1 — only the 20:00 UTC nightly does.
 - Still missing: 山东 DA 2026-01..04 + 08 (no source; 景融 has DA only for 59 h), 福建 after 2026-09-15 (LingFeng source all zeros). 山东 May–Jun DB DA looks real, kept.
 - `public.spot_daily` alignment: 广东/福建 RT of day D appears on report_date D+1; 山东/青海 same-day.
+
+## Session Summary, 2026-12-02 → 2026-12-04 (Hermes learning, province dossiers, Oct–Nov price backfill, Obsidian second brain)
+**Worked on:** Make Hermes actually learn, turn the KB into reviewed per-province knowledge, repair the Oct–Nov spot price gap, and stand up the Obsidian second brain (Stage 4).
+**Completed:**
+- **Hermes learning fixes** (td:215): news screener parses Sogou's new result cards (no article since 06-28), spaced queries + stop on captcha; insight recall by term overlap; weekly 本周学习摘要 + 「记住/忘记」 review loop → vault `hermes/memory/approved_insights.md`; 3 web news sources added.
+- **调研 question lists** (td:216): topic-organised KB context per province (16-topic framework), chat filler stripped before KB search (was a 60 s timeout → no KB context).
+- **Province dossiers:** `services/hermes/province_dossier.py` — DB snapshot + Sonnet Q1–Q16 from the province's own KB docs, sourced, gaps, 开放问题; injected into Hermes when a message names the province; 「采纳 <省>」 adopts weekly drafts. All 27 spot markets written (hermes td:218; Sunday 11:00 UTC rebuild only when new KB docs arrived).
+- **Capture-rate investigation:** 蒙西 −0.32 = mean of daily ratios dominated by flat days (pooled Σrealized/Σtheoretical = +0.32) plus 12 missing price days; 山东 "—" = `NaN = NaN` is TRUE in Postgres. Dossier snapshot switched to pooled + `<> 'NaN'`.
+- **Oct–Nov spot backfill (24 provinces):** LingFeng page-rebuild gap 10-11→~11-10 never backfilled. Backfilled 10-01→11-30 + forced capture recompute; most provinces now 0–2 missing days. lingfeng v20/td:22: 蒙东 "Invalid Date" rows no longer abort the file (59 days lost), province_progress legacy-NULL PK fix (false UniqueViolation every run). 甘肃 re-run (transient dropdown miss). 蒙西 30-day capture now 0.45 (27 days), 甘肃 0.83, 山东 0.64.
+- **浙江 2026-01→08 filled from 景融** `浙江边界` CSV (5,832 h, fill-only, validated vs public.spot_daily median 0.8%).
+- **Obsidian second brain:** installed Obsidian, vault = OneDrive `ETRM/bess-platform/knowledge`; Home + province index + Bases table; 25 old province stubs → pointers; agent memory exported to `knowledge/agents/{strategist,quant,trader}.md` and injected into all three agents (exported ids skip DB injection) — spot-markets v65/td:166, bess-map v89/td:128, mengxi v75/td:90; 3 playbook drafts (数据口径与陷阱, 储能投资评估框架, 蒙西资产运营手册); 154-item Hermes insight backlog for review.
+**In progress:**
+- 福建 2026-09-16→11-30 and 浙江 2026-09→11: LingFeng only placeholders — waiting for newer 景融 exports from owner. 云南 2026-11 RT constant at LingFeng — needs another source.
+- Owner review: playbooks, dossier spot-checks (some numeric facts lack a citation line), 154-item Hermes backlog via 记住/忘记.
+**Decisions made:**
+- KB-derived notes (provinces/, playbooks/, hermes/memory/) are **vault only**, gitignored — they quote confidential Envision Feishu docs (git push was blocked as sensitive); Home + stub pointers + agent notes are in git.
+- Agent notes ship inside app images (repo `knowledge/agents/`), not read from OneDrive — works locally and on AWS without creds.
+- Capture rate is always pooled (Σrealized/Σtheoretical), never a mean of daily ratios.
+- Weekly dossier rebuild only when the KB has new docs for the province (keeps Sonnet cost near zero).
+**Next session:**
+- Not built yet: (1) placeholder-day retry in LingFeng (all-zero days are dropped, logged success, never re-requested — 蒙西 lost 11-20/11-27 this way); (2) `strategy_experiments.py` champion ranking still uses mean of daily capture ratios — switch to pooled (cross-pillar P2/P3, may change champions); (3) `run_all_provinces.py` prints the full RDS DSN incl. password to CloudWatch — remove + rotate.
+- The privacy guard blocks the agent from reading the Strategist app source — spot-markets builds need an owner-run build script (pattern: /tmp/spot_build.sh).
+- Calling `run_capture_pipeline.py` directly needs `cd /app; PYTHONPATH=/app`. LingFeng td has no task role (no S3) — pass scripts inline.
+- First Sunday run 2026-12-06: dossier drafts 19:00, learning digest 20:00, Feishu weekly sync 01:30 — check they land.
