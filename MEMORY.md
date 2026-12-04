@@ -1000,3 +1000,24 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - The privacy guard blocks the agent from reading the Strategist app source — spot-markets builds need an owner-run build script (pattern: /tmp/spot_build.sh).
 - Calling `run_capture_pipeline.py` directly needs `cd /app; PYTHONPATH=/app`. LingFeng td has no task role (no S3) — pass scripts inline.
 - First Sunday run 2026-12-06: dossier drafts 19:00, learning digest 20:00, Feishu weekly sync 01:30 — check they land.
+
+## Session Summary, 2026-12-04 → 2026-12-05 (second brain layer 2, 四川/云南 capture anomalies)
+**Worked on:** Deepen the Obsidian second brain (cross-province layer, field intel, links, daily prices), owner review, and root-cause the 四川/云南 capture anomalies the new data overview exposed.
+**Completed:**
+- **Topic notes:** 16 cross-province notes `topics/Qn <label>.md` (services/hermes/topic_notes.py, one Sonnet call per topic from the 27 dossiers) + `topics/数据总览.md` (27-province DB table, no LLM) + `topics/_index.md`. Vault only (gitignored).
+- **Field intel:** 「记一下」 now appends to the province dossier's `## 现场情报（主人记录，未核实）` section; survives weekly rebuild and 采纳 (live section wins); 8 historical fund-pool items backfilled. Hermes td:219.
+- **Links:** every dossier has a `## 相关` footer (topics, overview, playbooks, framework; 蒙西 + ops manual/node registry); builder adds it.
+- **Daily notes:** per-province price table (spot_prices_hourly) in 701/860 notes via scripts/enrich_daily_notes.py; spot-watcher generator adds it for new notes. `01_daily_reports` untracked from git (vault only).
+- **Owner reviewed the vault** — playbooks marked `status: reviewed`.
+- **Capture anomalies:** 云南's capture was DA-based (missing RT filled with DA — removed, realized only on complete-RT days; b5c1a002, lingfeng v21/td:23 + bess-map v90/td:129). 四川's −0.27 is genuine (RT 300–410, theo ≈36) → rule "theo < 50 元/MWh/day ⇒ 无实质套利空间" (ba3133c6, hermes v20261204c/td:220). Prod data fixes with backups: 2,304 placeholder-zero RT hours nulled, 4,834 四川 DA-copied hours nulled, 2,884 capture rows on incomplete-RT days deleted. 27 dossier snapshots + overview refreshed; playbook got the two rules.
+**In progress:**
+- 福建 2026-09-16→11-30 and 浙江 2026-09→11 still need newer 景融 exports; 云南 2026-11 RT has no source.
+**Decisions made:**
+- Owner reversed the 2026-11-09 DA-fallback decision: capture uses real RT only; days without a full RT series have no capture.
+- Capture ratios are not shown when 4h theoretical < 50 元/MWh/day.
+- Generated vault content (topics/, daily notes) stays out of git, like dossiers/playbooks.
+**Next session:**
+- Before the OneDrive tree next pulls from GitHub: `git rm -r --cached knowledge/spot_market/01_daily_reports` there first (else ff-merge refuses).
+- Topic notes don't refresh automatically — rebuild via ECS one-off (topic_notes.build_all, ~$2) after dossier adoptions.
+- Still open: LingFeng placeholder-day retry; `strategy_experiments.py` mean-of-ratios → pooled; RDS DSN with password printed to CloudWatch (remove + rotate).
+- Check Sunday 2026-12-06: dossier drafts 19:00 (only provinces with new KB docs), learning digest 20:00, Feishu sync 01:30.
