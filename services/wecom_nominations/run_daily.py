@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -233,6 +236,25 @@ print('DONE', n, flush=True)
     _launch_writer(writer)
 
 
+NETWORK_PROBE = ("s3.ap-southeast-1.amazonaws.com", 443)
+
+
+def wait_for_network(max_wait_s: int = 1200, poll_s: int = 30) -> bool:
+    """launchd fires missed jobs at the next wake — often a DarkWake with no network
+    (2026-12-02/04: Feishu ERR_INTERNET_DISCONNECTED, then every S3 ship crawled through
+    3 retries for ~25 min and failed). Wait for the network up front, give up early."""
+    waited = 0
+    while True:
+        try:
+            socket.create_connection(NETWORK_PROBE, timeout=5).close()
+            return True
+        except OSError:
+            if waited >= max_wait_s:
+                return False
+            time.sleep(poll_s)
+            waited += poll_s
+
+
 def fetch_feishu() -> None:
     """Pull new files from the Feishu group (from 2026-12-01) into the drop
     folder collect() scans. Never fatal: WeCom still carries November's files,
@@ -247,7 +269,21 @@ def fetch_feishu() -> None:
         logger.error("feishu: fetch failed: %s", ex)
 
 
+def _stay_awake() -> None:
+    """Keep the Mac from idle-sleeping until this process exits. Started from inside the
+    job (not as the launchd program) so Full Disk Access stays attributed to python."""
+    try:
+        subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())])
+    except Exception as ex:  # never block the run on this
+        logger.warning("caffeinate not started: %s", ex)
+
+
 def main() -> None:
+    _stay_awake()
+    if not wait_for_network(max_wait_s=1200, poll_s=30):
+        logger.error("no network after 20 min (Mac asleep / DarkWake?) — skipping this run; "
+                     "a later scheduled run picks it up")
+        raise SystemExit(2)
     fetch_feishu()
     stats = collect()
     logger.info("collect: %s", stats)
