@@ -77,6 +77,7 @@ _MIN_SLOTS = 92            # same completeness bar as the batch's price check
 _EXISTING_SQL = text("""
     SELECT scenario_name, source_system FROM reports.bess_asset_daily_scenario_pnl
     WHERE asset_code = :ac AND trade_date = :td AND total_pnl IS NOT NULL
+      AND total_pnl::text <> 'NaN'   -- a NaN rung (incomplete prices) is recomputed
       AND scenario_name IN ('perfect_foresight_grid_feasible',
                             'tt_forecast_optimal', 'tt_strategy')
 """)
@@ -117,12 +118,22 @@ def value_curve(day: date, curve_mw: List[float], price_records: List[dict],
                 compensation_yuan_per_mwh: float,
                 energy_capacity_mwh: Optional[float] = None) -> Optional[dict]:
     """P&L of a 96-slot MW curve at actual prices, or None when the curve has
-    too few finite slots. Same convention as the nominated/actual rungs."""
+    too few finite slots — or when any slot that trades lacks a finite actual
+    price (a NaN poisoned the whole day's market and a missing one counted as
+    0 ¥; 2026-11-29..12-01 rungs were stored NaN at every station). None means
+    "not storable yet": the next catch-up retries once prices are complete.
+    Same convention as the nominated/actual rungs."""
     from libs.decision_models.workflows.strategy_comparison import _calc_15min_pnl
     recs = [{"time": slot_time(day, i), "dispatch_mw": float(mw) * 0.25}
             for i, mw in enumerate(curve_mw) if _finite(mw)]
     if len(recs) < _MIN_SLOTS:
         return None
+    prices = actual_price_series(day, price_records)
+    for i, mw in enumerate(curve_mw):
+        if _finite(mw) and abs(float(mw)) > 1e-9:
+            p = prices[i]
+            if p is None or not math.isfinite(float(p)):
+                return None
     pnl = _calc_15min_pnl(recs, price_records, compensation_yuan_per_mwh)
     disch = sum(max(r["dispatch_mw"], 0.0) for r in recs)
     chrg = sum(max(-r["dispatch_mw"], 0.0) for r in recs)

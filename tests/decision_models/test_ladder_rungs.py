@@ -199,3 +199,22 @@ def test_restricted_day_solves_once_then_only_when_zones_change(monkeypatch):
     eng3 = _FakeEngine({lr.SCENARIO_GRID_PF: "lp_actual_zones:free"}, None)
     lr.write_ladder_rungs("suyou", D, engine=eng3)
     assert len(calls) == 2 and len(eng3.upserts) == 1
+
+
+def test_value_curve_refuses_a_traded_slot_without_a_finite_price():
+    # 2026-11-29..12-01: rungs computed while the filled day had null prices stored
+    # market = NaN at every station, and "already stored" kept them forever.
+    curve = [0.0] * 96
+    curve[40:44] = [100.0] * 4
+    nan_at_41 = _prices(lambda i: float("nan") if i == 41 else 300.0)
+    assert lr.value_curve(D, curve, nan_at_41, 350.0) is None
+    missing_42 = [r for r in _prices(lambda i: 300.0) if r["time"] != pd.Timestamp(lr.slot_time(D, 42))]
+    assert lr.value_curve(D, curve, missing_42, 350.0) is None
+    # an idle slot without a price is fine
+    idle_gap = [r for r in _prices(lambda i: 300.0) if r["time"] != pd.Timestamp(lr.slot_time(D, 10))]
+    assert lr.value_curve(D, curve, idle_gap, 350.0)["market"] == pytest.approx(400.0 * 300.0 * 0.25 * 4 / 4)
+
+
+def test_existing_rows_query_ignores_nan_totals():
+    sql = str(lr._EXISTING_SQL)
+    assert "NaN" in sql
