@@ -114,3 +114,8 @@ def test_related_footer_idempotent_and_mengxi_extras():
     assert pd.with_related(t, "甘肃") == t
     assert "蒙西资产运营手册" in pd.with_related(BASE, "蒙西") and "蒙西资产运营手册" not in t
     assert "[[topics/Q7 储能价差与调频收益|" in t
+
+
+def test_capture_text_low_theoretical():
+    assert "无实质套利空间" in pd.capture_text(36.0, -0.27, 27) and "-0.27" not in pd.capture_text(36.0, -0.27, 27)
+    assert "捕获率 0.83" in pd.capture_text(236.0, 0.83, 28)

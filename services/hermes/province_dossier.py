@@ -38,6 +38,20 @@ def _num(v, nd=1):
         return "—"
 
 
+MIN_THEO_FOR_CAPTURE = 50.0  # 元/MWh/天 — below this the capture ratio is noise (四川 2026-11: 36 → −0.27)
+
+
+def capture_text(theo, cap, days) -> str:
+    base = f"理论收益 {_num(theo)} 元/MWh/天；"
+    try:
+        low = float(theo) < MIN_THEO_FOR_CAPTURE
+    except (TypeError, ValueError):
+        low = False
+    if low:
+        return base + f"理论收益低于 {MIN_THEO_FOR_CAPTURE:.0f}，无实质套利空间，捕获率不具意义（{days} 天）"
+    return base + f"捕获率 {_num(cap, 2)}（Σ实现/Σ理论，ols_fundamentals_v1，{days} 天）"
+
+
 def data_snapshot(province: str, pg_url: str) -> str:
     """Deterministic database facts (no LLM)."""
     import psycopg2
@@ -56,10 +70,10 @@ def data_snapshot(province: str, pg_url: str) -> str:
                                      max(rt_price) - min(rt_price) spread
                               FROM marketdata.spot_prices_hourly
                               WHERE province = %s AND datetime > now() - interval '30 days' GROUP BY 1)
-                   SELECT max(d_day), avg(rt), avg(da), avg(spread), count(*) FROM d""", (province,))
+                   SELECT max(d_day), avg(rt), avg(da), avg(spread), count(rt) FROM d""", (province,))
         if r and r[0]:
             rows.append(("现货价格（近30天）", f"实时均价 {_num(r[1])} / 日前均价 {_num(r[2])} 元/MWh；"
-                         f"实时日内峰谷差均值 {_num(r[3])} 元/MWh（{r[4]} 天）", f"spot_prices_hourly，截至 {r[0]}"))
+                         f"实时日内峰谷差均值 {_num(r[3])} 元/MWh（实时价 {r[4]} 天）", f"spot_prices_hourly，截至 {r[0]}"))
         # Pooled capture = Σrealized / Σtheoretical (as bess-map Province Ranking). A mean of daily
         # ratios is dominated by flat-price days (蒙西 2026-11: −0.32 vs pooled +0.32). NaN must be
         # excluded with <> 'NaN' — in Postgres NaN = NaN is TRUE, so x = x does not filter it.
@@ -71,8 +85,7 @@ def data_snapshot(province: str, pg_url: str) -> str:
                    WHERE province = %s AND duration_h = 4 AND model = 'ols_fundamentals_v1'
                      AND date > current_date - 30""", (province,))
         if r and r[0]:
-            rows.append(("4h储能套利（近30天）", f"理论收益 {_num(r[1])} 元/MWh/天；捕获率 {_num(r[2], 2)}"
-                         f"（Σ实现/Σ理论，ols_fundamentals_v1，{r[3]} 天）", f"bess_capture_daily，截至 {r[0]}"))
+            rows.append(("4h储能套利（近30天）", capture_text(r[1], r[2], r[3]), f"bess_capture_daily，截至 {r[0]}"))
         r = one("""SELECT effective_date, cap_comp_yuan_kw, peak_duration_hours, status, notes
                    FROM marketdata.province_cap_comp
                    WHERE (province = %s OR province LIKE %s) AND cap_comp_yuan_kw IS NOT NULL
