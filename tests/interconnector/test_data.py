@@ -383,3 +383,13 @@ class TestBenchmarkPerChannel:
                      is_subtotal=False, volume_100m_kwh=2.0, landing_price=300.0)]
         out = data.benchmark_per_channel(snap, [], 2400.0, 900.0)
         assert out[0]["channel"] == "祁韶直流" and out[0]["spot_2026_gwh"] == 0.0
+
+
+def test_backtest_rows_null_month_end_is_single_month():
+    # pre-existing crash: `m <= None` in the S4 coverage test (found 2026-12-01)
+    from datetime import date
+    from services.interconnector.data import backtest_rows
+    t = [dict(send_anchor="甘肃", recv_province="上海", month_start=date(2026, 5, 1), month_end=None,
+              land_price=400.0, vol_post_mwh=1000.0, channel_fee=60.0)]
+    rows = backtest_rows([("甘肃", "上海")], [date(2026, 5, 1), date(2026, 6, 1)], {}, {}, t)
+    assert rows[0]["landing"] == 400.0 and rows[1]["landing"] is None

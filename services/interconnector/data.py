@@ -133,6 +133,14 @@ def _pair_vwap(trades, send, recv, price_key):
             num += r[price_key] * r["vol_post_mwh"]; den += r["vol_post_mwh"]
     return num/den if den else None
 
+def _covers(r, m) -> bool:
+    """Trade delivers in month m. NULL/NaN or inverted month_end = single month
+    (same rule as monthly.spread_months)."""
+    start, end = r["month_start"], r.get("month_end")
+    if end is None or pd.isna(end) or end < start:
+        end = start
+    return start <= m <= end
+
 def backtest_rows(pairs, delivery_months, month_ahead, spot_monthly, trades):
     out = []
     for send, recv in pairs:
@@ -140,7 +148,7 @@ def backtest_rows(pairs, delivery_months, month_ahead, spot_monthly, trades):
         for m in delivery_months:
             covering = [r for r in trades if r["send_anchor"] == send
                         and r["recv_province"] == recv
-                        and r["month_start"] <= m <= r["month_end"]]
+                        and _covers(r, m)]
             land = _pair_vwap(covering, send, recv, "land_price") if covering else None
             ss, rs = spot_monthly.get((send, m)), spot_monthly.get((recv, m))
             out.append(dict(send=send, recv=recv, month=m,
