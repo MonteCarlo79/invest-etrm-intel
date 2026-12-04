@@ -245,11 +245,27 @@ def fetch_hourly_prices(engine, schema: str, province: str) -> pd.DataFrame:
     df = df.drop_duplicates(subset=["datetime"]).sort_values("datetime").set_index("datetime")
     df["rt_price"] = pd.to_numeric(df["rt_price"], errors="coerce")
     df["da_price"] = pd.to_numeric(df["da_price"], errors="coerce")
-    # Fall back to DA price only where RT is missing (e.g. DA-only settlement).
-    # A 0 RT is a real price (东北 floor is 0) — placeholder zeros are nulled at
-    # ingest (db.drop_placeholder_zero_days) and were nulled historically 2026-11-09.
-    df["rt_price"] = df["rt_price"].fillna(df["da_price"])
+    # No DA fallback for missing RT (removed 2026-12-04, owner): it silently turned whole
+    # months of missing RT into DA-based "RT capture" (云南 2026-11, 湖南, 福建, 江苏…) and no
+    # province is DA-only settled. Days without a full RT series are skipped by the LP.
+    # A 0 RT is a real price (东北 floor is 0) — placeholder zeros are nulled at ingest.
     return df
+
+
+def realized_by_day(cap_dispatch: pd.DataFrame, rt_actual: pd.Series, hours: int = 24) -> pd.Series:
+    """Daily realized profit (¥) of a forecast dispatch valued at actual RT — only for days with a
+    complete RT series. A partial day would sum a few hours against a skipped theoretical and
+    distort Σrealized/Σtheoretical (2026-12-04)."""
+    if cap_dispatch.empty:
+        return pd.Series(dtype=float)
+    rt = rt_actual.dropna()
+    full = rt.groupby(rt.index.date).count()
+    full_days = set(full[full >= hours].index)
+    aligned = cap_dispatch.join(rt.rename("rt_actual"), how="inner").dropna()
+    # rt_actual is in ¥/MWh; energy per hour = dispatch_grid_mw MWh → profit in ¥.
+    aligned["pnl"] = aligned["rt_actual"] * aligned["dispatch_grid_mw"]
+    by_day = aligned["pnl"].groupby(aligned.index.date).sum()
+    return by_day[[d in full_days for d in by_day.index]]
 
 
 def fetch_fundamentals(engine, schema: str, province: str) -> pd.DataFrame:
@@ -673,14 +689,8 @@ def main():
         )
         upsert_dispatch_rt_forecast(engine, args.schema, p, args.model, args.duration_h, args.power_mw, args.roundtrip_eff, cap_dispatch)
 
-        # realized profit: apply captured dispatch to actual RT
-        if cap_dispatch.empty:
-            realized_profit_by_day = pd.Series(dtype=float)
-        else:
-            aligned = cap_dispatch.join(hourly["rt_price"].rename("rt_actual"), how="inner").dropna()
-            # rt_actual is in ¥/MWh; energy per hour = dispatch_grid_mw MWh → profit in ¥.
-            aligned["pnl"] = aligned["rt_actual"] * aligned["dispatch_grid_mw"]
-            realized_profit_by_day = aligned["pnl"].groupby(aligned.index.date).sum()
+        # realized profit: apply captured dispatch to actual RT (complete RT days only)
+        realized_profit_by_day = realized_by_day(cap_dispatch, hourly["rt_price"])
 
         # ---------------- CAPTURE DAILY ----------------
         upsert_capture_daily(
