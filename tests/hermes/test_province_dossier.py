@@ -70,3 +70,47 @@ def test_refresh_builds_draft_when_new_docs(monkeypatch):
 
 def test_covered_provinces():
     assert len(pd.DOSSIER_PROVINCES) == 27 and {"蒙西", "蒙东", "河北南网"} <= set(pd.DOSSIER_PROVINCES)
+
+
+BASE = "---\nupdated: 2026-12-03\n---\n# 甘肃\n\n## Q16 x\n- a\n\n## 开放问题\n1. q\n"
+
+
+def test_add_field_intel_creates_section_before_open_questions():
+    out = pd.add_field_intel(BASE, "2026-12-04", "fr_pool", "记一下：甘肃调频池 2 亿")
+    assert out.index(pd.FIELD_INTEL_HEAD) < out.index("## 开放问题")
+    assert "- 2026-12-04 [fr_pool] 记一下：甘肃调频池 2 亿 ⚠️未核实" in out
+
+
+def test_add_field_intel_appends_and_dedupes():
+    once = pd.add_field_intel(BASE, "2026-12-04", "fr_pool", "A")
+    twice = pd.add_field_intel(once, "2026-12-05", "other", "B")
+    assert twice.count(pd.FIELD_INTEL_HEAD) == 1 and twice.index("A") < twice.index("B")
+    assert pd.add_field_intel(twice, "2026-12-06", "other", "B") == twice
+
+
+def test_carry_field_intel_into_rebuilt_dossier():
+    old = pd.add_field_intel(BASE, "2026-12-04", "fr_pool", "A")
+    new = "---\nupdated: 2026-12-10\n---\n# 甘肃\n\n## Q16 y\n- b\n\n## 开放问题\n1. z\n"
+    merged = pd.carry_field_intel(old, new)
+    assert "- 2026-12-04 [fr_pool] A ⚠️未核实" in merged and merged.index(pd.FIELD_INTEL_HEAD) < merged.index("## 开放问题")
+    assert pd.carry_field_intel(BASE, new) == new
+
+
+def test_dossier_name_aliases():
+    assert pd.dossier_name("河北") == "河北南网" and pd.dossier_name("内蒙古（蒙西）") == "蒙西"
+    assert pd.dossier_name("甘肃") == "甘肃" and pd.dossier_name(None) is None and pd.dossier_name("上海") is None
+
+
+def test_carry_prefers_live_section_over_draft():
+    draft = pd.add_field_intel(BASE, "2026-12-04", "x", "A")
+    live = pd.add_field_intel(draft, "2026-12-08", "x", "B")
+    merged = pd.carry_field_intel(live, draft)
+    assert "] A ⚠️" in merged and "] B ⚠️" in merged and merged.count(pd.FIELD_INTEL_HEAD) == 1
+
+
+def test_related_footer_idempotent_and_mengxi_extras():
+    t = pd.with_related(BASE, "甘肃")
+    assert t.rstrip().endswith("[[provinces/_index|省份档案总览]]") and pd.RELATED_HEAD in t
+    assert pd.with_related(t, "甘肃") == t
+    assert "蒙西资产运营手册" in pd.with_related(BASE, "蒙西") and "蒙西资产运营手册" not in t
+    assert "[[topics/Q7 储能价差与调频收益|" in t

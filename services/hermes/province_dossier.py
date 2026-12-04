@@ -137,10 +137,11 @@ def _draft_sections(province: str, pg_url: str, api_key: str) -> str:
 def build_dossier(province: str, pg_url: str, api_key: str) -> str:
     now = datetime.now(_CST)
     body = _draft_sections(province, pg_url, api_key)
-    return (f"---\nnote_type: province_dossier\nprovince: {province}\nupdated: {now:%Y-%m-%d}\n"
+    text = (f"---\nnote_type: province_dossier\nprovince: {province}\nupdated: {now:%Y-%m-%d}\n"
             f"tags: [province, {province}]\n---\n\n# {province} 电力市场档案\n\n"
             f"> 自动起草于 {now:%Y-%m-%d %H:%M}；事实均来自知识库与平台数据库。主人审核后生效，可直接在 Obsidian 中编辑。\n\n"
             f"## 数据快照\n\n{data_snapshot(province, pg_url)}\n\n{body}\n")
+    return with_related(text, province)
 
 
 def _vault():
@@ -163,6 +164,92 @@ def write_note(path: str, text: str) -> bool:
     from services.knowledge_pool.vault_writer import _upload
     folder, name = path.rsplit("/", 1)
     return _upload(folder, name, text) is not None
+
+
+FIELD_INTEL_HEAD = "## 现场情报（主人记录，未核实）"
+_ALIASES = {"河北": "河北南网", "冀南": "河北南网", "内蒙古（蒙西）": "蒙西", "内蒙古（蒙东）": "蒙东"}
+
+
+def dossier_name(province: str | None) -> str | None:
+    """Map an extractor/DB province label to a dossier name (None when there is no dossier)."""
+    if not province:
+        return None
+    name = _ALIASES.get(province, province)
+    return name if name in DOSSIER_PROVINCES else None
+
+
+def _field_section(text: str) -> tuple[int, int] | None:
+    i = text.find(FIELD_INTEL_HEAD)
+    if i < 0:
+        return None
+    nxt = text.find("\n## ", i + len(FIELD_INTEL_HEAD))
+    return i, (nxt + 1 if nxt >= 0 else len(text))
+
+
+def add_field_intel(text: str, day: str, fact_type: str, note: str) -> str:
+    """Append a dated, unverified field-intel line (owner's 「记一下」) to the dossier text."""
+    note = " ".join((note or "").split())
+    line = f"- {day} [{fact_type or 'other'}] {note} ⚠️未核实\n"
+    sec = _field_section(text)
+    if sec:
+        start, end = sec
+        if f"] {note} ⚠️未核实" in text[start:end]:
+            return text
+        body = text[start:end].rstrip("\n") + "\n" + line + "\n"
+        return text[:start] + body + text[end:]
+    block = f"{FIELD_INTEL_HEAD}\n\n{line}\n"
+    j = text.find("## 开放问题")
+    return text[:j] + block + text[j:] if j >= 0 else text.rstrip("\n") + "\n\n" + block
+
+
+def carry_field_intel(old: str, new: str) -> str:
+    """Keep the owner's field-intel section when a dossier is rebuilt or a draft is adopted.
+    The live dossier's section is the most complete, so it replaces the one in `new`."""
+    sec = _field_section(old or "")
+    if not sec:
+        return new
+    block = old[sec[0]:sec[1]].rstrip("\n") + "\n\n"
+    nsec = _field_section(new)
+    if nsec:
+        return new[:nsec[0]] + block + new[nsec[1]:]
+    j = new.find("## 开放问题")
+    return new[:j] + block + new[j:] if j >= 0 else new.rstrip("\n") + "\n\n" + block
+
+
+def record_field_intel(province: str | None, day: str, fact_type: str, note: str) -> str | None:
+    """Write field intel into the live dossier. Returns the dossier name on success, else None."""
+    name = dossier_name(province)
+    if not name:
+        return None
+    current = read_dossier(name)
+    if not current:
+        return None
+    if not write_note(f"{AREA}/{name}.md", add_field_intel(current, day, fact_type, note)):
+        return None
+    _CACHE.pop(name, None)
+    return name
+
+
+RELATED_HEAD = "## 相关"
+_RELATED_TOPICS = ["Q2", "Q3", "Q7", "Q8", "Q11", "Q12"]
+
+
+def with_related(text: str, province: str) -> str:
+    """Dossier text with a (re)built '## 相关' footer linking topic notes, playbooks and the index."""
+    from services.hermes.research_prep import TOPICS
+    from services.hermes.topic_notes import note_path
+    labels = {q: lbl for q, lbl, _ in TOPICS}
+    i = text.find("\n" + RELATED_HEAD + "\n")
+    base = (text[:i] if i >= 0 else text).rstrip("\n")
+    topics = " · ".join(f"[[{note_path(q, labels[q])[:-3]}|{q} {labels[q]}]]" for q in _RELATED_TOPICS)
+    lines = [RELATED_HEAD, "",
+             f"- 跨省主题：{topics} · [[topics/_index|全部主题]] · [[topics/数据总览|27 省数据总览]]",
+             "- 方法：[[research/province_research_framework|调研框架 Q1–Q16]] · [[playbooks/储能投资评估框架|投资评估框架]]"
+             " · [[playbooks/数据口径与陷阱|数据口径与陷阱]]"]
+    if province == "蒙西":
+        lines.append("- 资产：[[playbooks/蒙西资产运营手册|蒙西资产运营手册]] · [[mengxi/bess_node_registry|储能节点登记]]")
+    lines.append("- [[provinces/_index|省份档案总览]]")
+    return base + "\n\n" + "\n".join(lines) + "\n"
 
 
 def _dossier_updated(text: str) -> str | None:
@@ -193,7 +280,7 @@ def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False)
             n_new = new_kb_docs_since(province, since, pg_url)
             if n_new == 0:
                 return f"{province}：自 {since} 无新资料，跳过"
-    text = build_dossier(province, pg_url, api_key)
+    text = carry_field_intel(current, build_dossier(province, pg_url, api_key))
     stamp = datetime.now(_CST).strftime("%Y-%m-%d")
     if not current:
         if not write_note(f"{AREA}/{province}.md", text):
@@ -229,7 +316,7 @@ def adopt(text: str) -> str | None:
     old = read_dossier(prov)
     if old:
         write_note(f"{AREA}/_archive/{prov}-{stamp}.md", old)
-    new = read_dossier(prov, f"{AREA}/_drafts/{drafts[-1]}")
+    new = carry_field_intel(old, read_dossier(prov, f"{AREA}/_drafts/{drafts[-1]}"))
     if not new or not write_note(f"{AREA}/{prov}.md", new):
         return f"⚠️ 读取或写入草稿 {drafts[-1]} 失败，档案未改动。"
     _CACHE.pop(prov, None)

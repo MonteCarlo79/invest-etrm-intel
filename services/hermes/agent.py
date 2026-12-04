@@ -880,12 +880,21 @@ class HermesAgent:
             except Exception as exc:
                 logger.warning("record_fact memory write failed: %s", exc)
 
+        dossier = None
+        try:
+            from services.hermes.province_dossier import record_field_intel
+            dossier = record_field_intel(fact.get("province"), today, fact.get("fact_type") or "other", text)
+        except Exception as exc:
+            logger.warning("record_fact dossier write failed: %s", exc)
+
         lines = [f"📝 已记下:{fact.get('kb_title') or fact.get('province') or '未指明省份'}"]
         if fact.get("note"):
             lines.append(f"备注:{fact['note']}")
         for w in writes:
             lines.append(f"• 结构化写入(draft):{w}")
         lines.append(f"• {kb_msg}")
+        if dossier:
+            lines.append(f"• 已写入 {dossier} 档案「现场情报」(标注未核实)")
         if writes:
             lines.append("回复「确认」将草稿标记为 confirmed(bess-map 只读 confirmed)。")
         return "\n".join(lines)

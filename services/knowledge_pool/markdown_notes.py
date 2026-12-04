@@ -24,6 +24,54 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _VAULT_ROOT = _REPO_ROOT / "knowledge" / "spot_market"
 
 
+# ── Per-province daily prices from the platform price table (2026-12-04) ─────────
+# The spot_daily bridge covers ~11% of report dates; marketdata.spot_prices_hourly covers nearly
+# all of them, so every daily note gets this table (between markers, so re-runs replace it).
+
+PRICE_START = "<!-- prices:start -->"
+PRICE_END = "<!-- prices:end -->"
+
+
+def fetch_daily_prices(cur, day) -> list[tuple]:
+    """(province, rt_avg, da_avg, rt_spread, rt_hours) for one CST day; zeros (LingFeng placeholders) excluded."""
+    cur.execute(
+        """SELECT province,
+                  avg(rt_price) FILTER (WHERE rt_price <> 0), avg(da_price) FILTER (WHERE da_price <> 0),
+                  max(rt_price) FILTER (WHERE rt_price <> 0) - min(rt_price) FILTER (WHERE rt_price <> 0),
+                  count(rt_price) FILTER (WHERE rt_price <> 0)
+           FROM marketdata.spot_prices_hourly
+           WHERE datetime >= %s::date AND datetime < %s::date + 1
+           GROUP BY province""", (day, day))
+    return cur.fetchall()
+
+
+def render_price_section(rows: list[tuple]) -> list[str]:
+    def f(v):
+        return "—" if v is None else f"{float(v):,.0f}"
+    real = [r for r in rows if r[1] is not None or r[2] is not None]
+    real.sort(key=lambda r: -(float(r[3]) if r[3] is not None else -1))
+    out = [PRICE_START, "### 各省日均价（平台价格库 spot_prices_hourly，元/MWh，按实时峰谷差降序）", ""]
+    if real:
+        out += ["| 省份 | 实时均价 | 日前均价 | 实时峰谷差 | 实时小时数 |", "|---|---|---|---|---|"]
+        out += [f"| {p} | {f(rt)} | {f(da)} | {f(sp)} | {n} |" for p, rt, da, sp, n in real]
+    else:
+        out.append("_平台价格库无该日数据。_")
+    return out + [PRICE_END]
+
+
+def insert_price_section(note: str, section: list[str]) -> str:
+    block = "\n".join(section)
+    i, j = note.find(PRICE_START), note.find(PRICE_END)
+    if i >= 0 and j > i:
+        return note[:i] + block + note[j + len(PRICE_END):]
+    head = "## Source-backed Summary\n"
+    k = note.find(head)
+    if k < 0:
+        return note.rstrip("\n") + "\n\n" + block + "\n"
+    k += len(head)
+    return note[:k] + "\n" + block + "\n" + note[k:]
+
+
 # ── Common helpers ─────────────────────────────────────────────────────────────
 
 def _frontmatter(**kwargs) -> str:
@@ -278,8 +326,15 @@ def generate_daily_report_note(
     if not any([not price_rows, not driver_rows, not prov_lines]):
         sections.append("_None recorded._")
 
+    text = "\n".join(sections)
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            text = insert_price_section(text, render_price_section(fetch_daily_prices(cur, report_date)))
+    except Exception:  # the price table is an enrichment; never block the note
+        pass
+
     note_path.parent.mkdir(parents=True, exist_ok=True)
-    note_path.write_text("\n".join(sections), encoding="utf-8")
+    note_path.write_text(text, encoding="utf-8")
 
     _register_note(
         "daily_report", str(report_date), note_path,
