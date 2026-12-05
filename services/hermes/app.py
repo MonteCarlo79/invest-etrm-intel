@@ -1232,6 +1232,32 @@ def create_app() -> FastAPI:
 
     scheduler.add_job(_weekly_dossier_job, "cron", day_of_week="sun", hour=11, minute=0)
 
+    # Weekly 认知 draft: Sunday 20:30 Beijing (12:30 UTC), after the learning digest.
+    @_with_usage_tag("beliefs")
+    def _weekly_beliefs_job():
+        try:
+            from datetime import timezone
+            from services.knowledge_pool import beliefs
+            res = beliefs.build_weekly_draft(os.environ.get("PGURL", ""),
+                                             os.environ.get("ANTHROPIC_API_KEY", ""))
+            week = beliefs.iso_week(datetime.now(timezone.utc))
+            if res.get("error"):
+                msg = f"🧠 本周认知草稿失败：{res['error']}"
+            elif res.get("skipped"):
+                msg = f"🧠 本周认知草稿：{res['skipped']}"
+            else:
+                msg = (f"🧠 本周认知草稿：{res['items']} 条 → knowledge/认知/_drafts/{week}.md"
+                       "（在 Obsidian 勾选并把 review_status 改为 reviewed，次日凌晨合并）")
+            _oid = os.environ.get("FEISHU_OWNER_OPEN_ID", "")
+            if feishu and _oid:
+                feishu.send_text(_oid, msg)
+            logger.info("weekly beliefs draft: %s", res)
+        except Exception as exc:
+            logger.error("weekly beliefs job failed: %s", exc)
+
+    scheduler.add_job(_weekly_beliefs_job, "cron", day_of_week="sun", hour=12, minute=30,
+                      id="beliefs_weekly", max_instances=1, misfire_grace_time=3600)
+
     # Email digest: 9:00 AM Beijing (01:00 UTC) — only if Outlook is configured
     if outlook:
         scheduler.add_job(
