@@ -128,8 +128,26 @@ def run_sweep(eng, sweep: str, client=None, provinces: list[str] | None = None,
         out["scans_ran"] += 1
         print(f"[{sweep}] scan {name} -> {len(candidates)} candidate(s)",
               flush=True)
-        for cand in candidates:
-            _process(eng, cand, client, sweep, name, kwargs, run_date, out)
+        res = process_candidates(eng, sweep, name, candidates, kwargs,
+                                 client=client, scan_date=run_date)
+        for k in ("saved", "carried", "skipped"):
+            out[k] += res[k]
+        out["errors"].extend(res["errors"])
+    return out
+
+
+def process_candidates(eng, sweep: str, scan: str, candidates: list[dict],
+                       kwargs: dict, client=None, scan_date=None) -> dict:
+    """Run caller-computed candidates through the gate → thesis → validate →
+    save pipeline (the ``run_sweep`` inner loop, exposed).
+
+    Returns ``{saved, carried, skipped, errors, card_ids, carried_ids}``.
+    """
+    out = {"saved": 0, "carried": 0, "skipped": 0, "errors": [],
+           "card_ids": [], "carried_ids": []}
+    run_date = scan_date or date.today()
+    for cand in candidates:
+        _process(eng, cand, client, sweep, scan, kwargs, run_date, out)
     return out
 
 
@@ -154,6 +172,7 @@ def _process(eng, cand: dict, client, sweep: str, scan_name: str,
         if not draft:
             store.mark_carried(eng, prior["id"])
             out["carried"] += 1
+            out.setdefault("carried_ids", []).append(prior["id"])
             return
         # scan_params records EXACTLY what ran (final-review ruling):
         # provinces provenance comes from the scan's own kwargs — scans
@@ -171,8 +190,9 @@ def _process(eng, cand: dict, client, sweep: str, scan_name: str,
         verdict, detail = validate_candidate(eng, cand)
         card["validation"] = verdict
         card["validation_detail"] = detail
-        store.save_card(eng, card)
+        card_id = store.save_card(eng, card)
         out["saved"] += 1
+        out.setdefault("card_ids", []).append(card_id)
     except Exception as exc:
         where = sig if sig is not None else repr(cand)[:80]
         log.warning("candidate %s failed: %s", where, exc)

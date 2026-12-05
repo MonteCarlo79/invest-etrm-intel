@@ -116,3 +116,22 @@ def test_sweep_candidate_exception_is_contained(monkeypatch):
     out = scout.run_sweep(None, "trading", client=None)
     assert out["saved"] == 1 and out["skipped"] == 1 and len(out["errors"]) == 1
     assert saved[0]["province"] == "山西"
+
+
+def test_process_candidates_returns_ids(monkeypatch):
+    cands = [
+        {"kind": "signal", "province": "山东", "asset_type": "market",
+         "scan_key": "price_level_rt", "evidence": {"percentile": 95}},
+        {"kind": "signal", "province": "广东", "asset_type": "market",
+         "scan_key": "price_level_rt", "evidence": {"percentile": 5}},
+    ]
+    def prior(eng, sig, *a, **k):
+        return {"id": 42, "evidence_json": {"percentile": 5}} if "广东" in sig else None
+    monkeypatch.setattr(scout.store, "recent_same_signature", prior)
+    monkeypatch.setattr(scout.store, "mark_carried", lambda eng, cid: None)
+    monkeypatch.setattr(scout.store, "save_card", lambda eng, card: 7)
+    monkeypatch.setattr(scout, "validate_candidate", lambda eng, c: ("no_evidence", {}))
+    out = scout.process_candidates(None, "signals", "price_level_rt", cands, {})
+    assert out["saved"] == 1 and out["card_ids"] == [7]
+    assert out["carried"] == 1 and out["carried_ids"] == [42]
+    assert out["errors"] == [] and out["skipped"] == 0
