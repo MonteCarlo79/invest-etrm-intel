@@ -198,6 +198,9 @@ def test_dockerfile_copies_ddl():
     assert ("COPY db/ddl/marketdata/option_opportunity_cards.sql "
             "./db/ddl/marketdata/option_opportunity_cards.sql") in df
     assert "COPY db/ddl/reports/weekly_brief.sql ./db/ddl/reports/weekly_brief.sql" in df
+    ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "!db/ddl/marketdata/option_opportunity_cards.sql" in ignore
+    assert "!db/ddl/reports/weekly_brief.sql" in ignore      # db/ is excluded from the context
 
 
 def test_run_sweep_returns_card_and_carried_ids(monkeypatch):

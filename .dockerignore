@@ -139,6 +139,7 @@ apps/bess-inner-mongolia/
 !services/option_engine/
 !db/ddl/marketdata/option_value_snapshot.sql
 !db/ddl/marketdata/option_opportunity_cards.sql
+!db/ddl/reports/weekly_brief.sql
 
 # mengxi-dashboard attribution revival (batch + daily attribution)
 !services/decision_models/
