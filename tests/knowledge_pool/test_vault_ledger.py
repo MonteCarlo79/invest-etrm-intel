@@ -14,6 +14,10 @@ class FakeCursor:
         if s.startswith("SELECT value FROM hermes_settings"):
             k = params[0]
             self._rows = [(self.conn.settings[k],)] if k in self.conn.settings else []
+        elif s.startswith("INSERT INTO hermes_settings") and "RETURNING" in s:
+            n = int(self.conn.settings.get("vault_write_failures") or 0) + 1
+            self.conn.settings["vault_write_failures"] = str(n)
+            self._rows = [(str(n),)]
         elif s.startswith("INSERT INTO hermes_settings"):
             self.conn.settings[params[0]] = params[1]
         elif s.startswith("SELECT doc_id FROM staging.vault_notes"):
@@ -107,6 +111,29 @@ def test_bump_failure_increments_and_stores_error(fake_conn):
     assert len(fake_conn.settings["vault_write_last_error"]) == 300
     vl.clear_failures(fake_conn)
     assert vl.failure_state(fake_conn) == {"count": 0, "last_error": None}
+
+
+def test_ddl_file_mirrors_constant():
+    from pathlib import Path
+    f = Path(vl.__file__).resolve().parents[2] / "db" / "ddl" / "staging" / "vault_notes.sql"
+    assert " ".join(f.read_text().split()) == " ".join(vl.DDL.split())
+
+
+def test_reads_end_the_transaction(fake_conn):
+    for call in (lambda: vl.get_setting(fake_conn, "k"),
+                 lambda: vl.noted_doc_ids(fake_conn, [1]),
+                 lambda: vl.pending_summaries(fake_conn, 3),
+                 lambda: vl.failure_state(fake_conn)):
+        before = fake_conn.rollbacks
+        call()
+        assert fake_conn.rollbacks > before
+
+
+def test_bump_failure_is_one_atomic_commit(fake_conn):
+    vl.bump_failure(fake_conn, "e")
+    assert fake_conn.commits == 1
+    assert "RETURNING value" in fake_conn.calls[0][0]
+    assert len(fake_conn.calls) == 2
 
 
 def test_ensure_table_executes_ddl(fake_conn):

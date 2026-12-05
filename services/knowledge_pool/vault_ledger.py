@@ -4,17 +4,37 @@ All functions take a psycopg2 connection, commit their own writes, roll back on
 error, log, and return a safe default - they never raise.
 """
 import logging
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-_DDL_PATH = Path(__file__).resolve().parents[2] / "db" / "ddl" / "staging" / "vault_notes.sql"
+# Embedded (the Hermes image does not ship db/); db/ddl/staging/vault_notes.sql mirrors it.
+DDL = """
+CREATE TABLE IF NOT EXISTS staging.vault_notes (
+    path          TEXT PRIMARY KEY,
+    doc_id        BIGINT NULL,
+    channel       TEXT,
+    origin        TEXT,
+    sender        TEXT,
+    etag          TEXT,
+    summary_state TEXT CHECK (summary_state IN ('done','pending')),
+    written_at    TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_vault_notes_doc_id ON staging.vault_notes (doc_id);
+"""
 _FAIL_COUNT_KEY = "vault_write_failures"
 _FAIL_ERR_KEY = "vault_write_last_error"
 
 _UPSERT_SETTING = (
     "INSERT INTO hermes_settings (key, value, updated_at) VALUES (%s,%s,NOW()) "
     "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()"
+)
+
+
+_BUMP_SQL = (
+    "INSERT INTO hermes_settings (key, value, updated_at) VALUES ('vault_write_failures','1',NOW()) "
+    "ON CONFLICT (key) DO UPDATE SET "
+    "value=(COALESCE(NULLIF(hermes_settings.value,''),'0')::int+1)::text, updated_at=NOW() "
+    "RETURNING value"
 )
 
 
@@ -37,12 +57,14 @@ def _exec(conn, sql, params=None, fetch=False, write=False):
             pass
     if write:
         conn.commit()
+    elif fetch:
+        _rollback(conn)  # end the read transaction: no idle-in-transaction sessions
     return rows
 
 
 def ensure_table(conn) -> None:
     try:
-        _exec(conn, _DDL_PATH.read_text(encoding="utf-8"), write=True)
+        _exec(conn, DDL, write=True)
     except Exception as e:
         logger.warning("vault_ledger.ensure_table failed: %s", e)
         _rollback(conn)
@@ -121,11 +143,18 @@ def _count(conn) -> int:
 
 def bump_failure(conn, error: str) -> int:
     try:
-        n = _count(conn) + 1
-        _exec(conn, _UPSERT_SETTING, (_FAIL_COUNT_KEY, str(n)))
-        _exec(conn, _UPSERT_SETTING, (_FAIL_ERR_KEY, (error or "")[:300]))
+        cur = conn.cursor()
+        try:
+            cur.execute(_BUMP_SQL)
+            row = cur.fetchone()
+            cur.execute(_UPSERT_SETTING, (_FAIL_ERR_KEY, (error or "")[:300]))
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
         conn.commit()
-        return n
+        return int(row[0])
     except Exception as e:
         logger.warning("vault_ledger.bump_failure failed: %s", e)
         _rollback(conn)
