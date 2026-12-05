@@ -8,6 +8,7 @@ All functions return None on any failure — never break the chat/scheduler loop
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import unicodedata
@@ -52,18 +53,25 @@ def _frontmatter(**fields) -> str:
     return "\n".join(lines)
 
 
-def _upload(area: str, filename: str, text: str) -> Optional[str]:
+def _upload_item(area: str, filename: str, text: str) -> Optional[dict]:
+    """Upload and return {"path", "etag"}; None on any failure."""
     client = _client()
     if client is None:
         logger.debug("vault write skipped (%s/%s) — OneDrive not configured", area, filename)
         return None
     folder = f"{VAULT_ROOT}/{area}"
     try:
-        client.upload_file(folder, filename, text.encode("utf-8"), conflict_behavior="replace")
+        resp = client.upload_file(folder, filename, text.encode("utf-8"), conflict_behavior="replace")
     except Exception as exc:
         logger.warning("vault note upload failed (%s/%s): %s", area, filename, exc)
         return None
-    return f"{area}/{filename}"
+    etag = resp.get("eTag") if isinstance(resp, dict) else None
+    return {"path": f"{area}/{filename}", "etag": etag}
+
+
+def _upload(area: str, filename: str, text: str) -> Optional[str]:
+    item = _upload_item(area, filename, text)
+    return item["path"] if item else None
 
 
 def write_briefing_note(kind: str, content: str, note_date: str = "") -> Optional[str]:
@@ -104,3 +112,107 @@ def write_insight_note(
     )
     body = fm + f"\n\n# {category}: {_slug(content, 48)}\n\n{content.strip()}\n"
     return _upload(INBOX_AREA, f"{date_str}-{now.strftime('%H%M%S')}-{slug}.md", body)
+
+
+# ── Source notes (one per knowledge-base document) ───────────────────────────
+
+def derive_channel(doc: dict) -> tuple[str, str]:
+    """(channel, origin) from source_name / category / file_name."""
+    source = doc.get("source_name")
+    file_name = doc.get("file_name") or ""
+    if source and source.startswith("feishu:"):
+        return "feishu_doc", source[len("feishu:"):]
+    if doc.get("category") == "futures_weekly":
+        return "citic", source or ""
+    if file_name.startswith("field_note_"):
+        return "field_note", source or ""
+    if source:
+        origin = f"{source} · {file_name}" if file_name.startswith("http") else source
+        return "news", origin
+    return "other", ""
+
+
+def _created_cst(doc: dict) -> datetime:
+    dt = doc.get("created_at")
+    if not isinstance(dt, datetime):
+        return datetime.now(tz=_CST)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_CST)
+
+
+def source_note_path(doc: dict) -> tuple[str, str]:
+    """(area, filename): sources/YYYY/MM, <CST date>-<slug>-<doc_id>.md."""
+    dt = _created_cst(doc)
+    slug = _slug(doc.get("title") or "", 24)
+    return f"sources/{dt:%Y/%m}", f"{dt:%Y-%m-%d}-{slug}-{doc['id']}.md"
+
+
+def _yq(value) -> str:
+    """Single-line YAML scalar: plain when trivially safe, else JSON-quoted."""
+    s = str(value)
+    if re.fullmatch(r"[\w./\-]+", s):
+        return s
+    return json.dumps(s, ensure_ascii=False)
+
+
+def render_source_note(doc: dict, summary: Optional[str], channel: str, origin: str,
+                       sender: str = "") -> str:
+    province = doc.get("province") or doc.get("region_province") or ""
+    created = _created_cst(doc)
+    published = doc.get("published_at")
+    if hasattr(published, "strftime"):
+        published = published.strftime("%Y-%m-%d")
+    fields = [
+        ("note_type", "source"),
+        ("doc_id", doc["id"]),
+        ("channel", channel),
+        ("title", doc.get("title") or ""),
+        ("province", province),
+        ("category", doc.get("category") or ""),
+        ("published", published or ""),
+        ("origin", origin or ""),
+        ("sender", sender or "未知"),
+        ("created", created.isoformat(timespec="seconds")),
+        ("review_status", "draft"),
+    ]
+    if not summary:
+        fields.append(("summary", "pending"))
+    lines = ["---"]
+    for k, v in fields:
+        if v is None or v == "":
+            continue
+        lines.append(f"{k}: {_yq(v)}")
+    lines.append("---")
+    title = " ".join((doc.get("title") or "").split()) or f"文档 {doc['id']}"
+    body = [
+        "\n".join(lines), "", f"# {title}", "",
+        "## 摘要", "", (summary or "").strip() or "（摘要待生成）", "",
+        "## 来源", "",
+        f"- 渠道: {channel}",
+        f"- 出处: {origin or '—'}",
+        f"- 发送人: {sender or '未知'}",
+        f"- 入库时间: {created.strftime('%Y-%m-%d %H:%M')} CST", "",
+        "## 关联", "",
+    ]
+    if province:
+        body.append(f"- [[provinces/{province}]]")
+    if doc.get("category"):
+        body.append(f"- #{doc['category']}")
+    return "\n".join(body).rstrip() + "\n"
+
+
+def write_source_note(doc: dict, summary: Optional[str], channel: Optional[str] = None,
+                      origin: Optional[str] = None, sender: str = "") -> Optional[dict]:
+    """Render and upload a source note. {"path", "etag"} or None on failure."""
+    try:
+        if channel is None:
+            channel, derived = derive_channel(doc)
+            if origin is None:
+                origin = derived
+        area, filename = source_note_path(doc)
+        text = render_source_note(doc, summary, channel, origin or "", sender)
+        return _upload_item(area, filename, text)
+    except Exception as exc:
+        logger.warning("source note write failed (doc %s): %s", doc.get("id"), exc)
+        return None
