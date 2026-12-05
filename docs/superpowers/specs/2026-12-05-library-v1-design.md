@@ -159,6 +159,12 @@ category is known, and the origin link. No full text (it stays in the knowledge 
   moves the draft to `认知/_archive/`. Nothing is merged before `reviewed`.
 - **Read-back:** `vault_reader` gains an area `认知`; Hermes and the app agents load the relevant
   approved pages (same 15-minute cache). This replaces nothing — agent memory notes keep working.
+- *(Plan ruling 2026-12-05)* App agents cannot reach OneDrive, so merged items are mirrored into
+  `marketdata.agent_memory` (`category=approved_belief`, `source=认知:<id>`), which the Strategist, Quant
+  and Trader already inject; deleting a belief from its page deactivates the row. No app image change.
+- *(Plan ruling 2026-12-05)* Owner-tunable parameters (caps, belief confidence floor, item cap) live in
+  `守则.md` frontmatter. Re-filing/re-tagging by chat is not built — the owner edits the note in Obsidian.
+  Re-render of docs updated in place is dropped: the docs table has no `updated_at` (schema change).
 
 ### Stage 3 — Feishu group chats
 
