@@ -1,3 +1,5 @@
+import pytest
+import yaml
 from datetime import datetime, timezone
 from services.knowledge_pool import vault_writer as vw
 
@@ -30,7 +32,7 @@ def test_render_frontmatter_and_links():
     text = vw.render_source_note(DOC, "摘要一句话。", "feishu_doc", "官方/山东/政策")
     head = text.split("---")[1]
     assert "note_type: source" in head and "doc_id: 4711" in head and "review_status: draft" in head
-    assert "sender: 未知" in head and "channel: feishu_doc" in head
+    assert 'sender: "未知"' in head and "channel: feishu_doc" in head
     assert "[[provinces/山东]]" in text and "摘要一句话。" in text
 
 
@@ -54,3 +56,13 @@ def test_write_returns_path_and_etag(monkeypatch):
     monkeypatch.setattr(vw, "_client", lambda: C())
     r = vw.write_source_note(DOC, "s")
     assert r["etag"] == '"abc,1"' and r["path"].startswith("sources/2026/12/")
+
+
+@pytest.mark.parametrize("title", ["2026", "null", "true", "-", "~", "a\nb: c", "x: # y", "1e3", "0x1F", ".nan", "yes"])
+def test_frontmatter_roundtrips_with_yaml(title):
+    text = vw.render_source_note(dict(DOC, title=title), "s", "other", title, sender=title)
+    fm = yaml.safe_load(text.split("---")[1])
+    assert fm["title"] == title and fm["origin"] == title and fm["sender"] == title
+    assert fm["doc_id"] == 4711 and fm["province"] == "山东"
+    fm2 = yaml.safe_load(vw.render_source_note(DOC, "s", "other", "").split("---")[1])
+    assert fm2["sender"] == "未知"

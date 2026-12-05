@@ -148,12 +148,14 @@ def source_note_path(doc: dict) -> tuple[str, str]:
     return f"sources/{dt:%Y/%m}", f"{dt:%Y-%m-%d}-{slug}-{doc['id']}.md"
 
 
-def _yq(value) -> str:
-    """Single-line YAML scalar: plain when trivially safe, else JSON-quoted."""
-    s = str(value)
-    if re.fullmatch(r"[\w./\-]+", s):
-        return s
-    return json.dumps(s, ensure_ascii=False)
+_FREE_TEXT = {"title", "origin", "sender", "province", "category"}
+
+
+def _yq(key: str, value) -> str:
+    """Free-text fields are always JSON-quoted (valid single-line YAML, no type coercion)."""
+    if key in _FREE_TEXT:
+        return json.dumps(str(value), ensure_ascii=False)
+    return str(value)
 
 
 def render_source_note(doc: dict, summary: Optional[str], channel: str, origin: str,
@@ -182,7 +184,7 @@ def render_source_note(doc: dict, summary: Optional[str], channel: str, origin: 
     for k, v in fields:
         if v is None or v == "":
             continue
-        lines.append(f"{k}: {_yq(v)}")
+        lines.append(f"{k}: {_yq(k, v)}")
     lines.append("---")
     title = " ".join((doc.get("title") or "").split()) or f"文档 {doc['id']}"
     body = [
