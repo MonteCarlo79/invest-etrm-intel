@@ -1292,6 +1292,20 @@ def create_app() -> FastAPI:
     scheduler.add_job(_weekly_beliefs_job, "cron", day_of_week="sun", hour=12, minute=30,
                       id="beliefs_weekly", max_instances=1, misfire_grace_time=3600)
 
+    # Weekly market & opportunity brief: Monday 08:20 Beijing (00:20 UTC).
+    @_with_usage_tag("weekly_brief")
+    def _weekly_brief_job():
+        try:
+            from services.hermes import weekly_brief
+            res = weekly_brief.send_weekly_brief(
+                os.environ.get("PGURL", ""), feishu, os.environ.get("FEISHU_OWNER_OPEN_ID", ""))
+            logger.info("weekly brief: %s", res)
+        except Exception as exc:
+            logger.error("weekly brief job failed: %s", exc)
+
+    scheduler.add_job(_weekly_brief_job, "cron", day_of_week="mon", hour=0, minute=20,
+                      id="weekly_brief", max_instances=1, misfire_grace_time=3600)
+
     # Email digest: 9:00 AM Beijing (01:00 UTC) — only if Outlook is configured
     if outlook:
         scheduler.add_job(

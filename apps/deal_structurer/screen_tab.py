@@ -341,7 +341,40 @@ _VERDICT_BADGES = {
     "pending": "⚪ pending",
 }
 
-_KIND_BADGES = {"permit": "🟦 许可", "mna": "🟨 并购", "trading": "🟩 交易"}
+_KIND_BADGES = {"permit": "🟦 许可", "mna": "🟨 并购", "trading": "🟩 交易",
+                "signal": "🟪 信号"}
+
+
+def review_queue_cards(eng) -> list[dict]:
+    """New cards for the review queue. Signals are read-only context (shown in their own
+    expander), so they are filtered out here; the wider fetch keeps a burst of signal
+    cards from starving the queue."""
+    from services.option_engine.scout import store as scout_store
+    cards = scout_store.list_cards(eng, status="new", limit=200)
+    return [c for c in cards if c.get("kind") != "signal"][:50]
+
+
+def recent_signal_cards(eng, today=None) -> list[dict]:
+    """Signal cards (status new/carried) from the last 14 days, newest first, max 30."""
+    from datetime import date, datetime, timedelta
+    from services.option_engine.scout import store as scout_store
+    cutoff = (today or date.today()) - timedelta(days=14)
+    out = []
+    for c in scout_store.list_cards(eng, kind="signal", limit=200):
+        if c.get("status") not in ("new", "carried"):
+            continue
+        d = c.get("scan_date")
+        if isinstance(d, datetime):
+            d = d.date()
+        elif isinstance(d, str):
+            try:
+                d = date.fromisoformat(d[:10])
+            except ValueError:
+                d = None
+        if d is None or d < cutoff:
+            continue
+        out.append(c)
+    return out[:30]
 
 # DealBrief.asset_type Literal vocabulary — a card's asset_type outside it
 # (e.g. trading cards) falls back to 'bess' with an explicit note.
@@ -478,10 +511,23 @@ def render() -> None:
         st.caption("⚠️ 侦察审查队列不可用（数据库未连接）— 本节隐藏。")
     else:
         try:
-            from services.option_engine.scout import store as scout_store
-            queue = scout_store.list_cards(eng, status="new", limit=50)
+            queue = review_queue_cards(eng)
         except Exception:
             queue = None
+        try:
+            signals = recent_signal_cards(eng)
+        except Exception:
+            signals = []
+        if signals:
+            with st.expander(f"本周市场信号 · {len(signals)}", expanded=False):
+                st.caption("只读：信号用于参考，不进入审批 / 生成交易要素。")
+                st.dataframe(pd.DataFrame([{
+                    "id": c["id"],
+                    "省份": c.get("province"),
+                    "状态": c.get("status"),
+                    "scan_date": None if c.get("scan_date") is None else str(c.get("scan_date")),
+                    "thesis": (c.get("thesis") or "")[:80] or "（无命题）",
+                } for c in signals]), use_container_width=True, hide_index=True)
         if queue is None:
             st.caption("⚠️ 侦察审查队列不可用（option_opportunity_cards 表缺失或读取失败）"
                        "— 本节隐藏，下方筛选表不受影响。")

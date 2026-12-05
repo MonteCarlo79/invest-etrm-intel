@@ -1,0 +1,297 @@
+"""Monday delivery of the weekly market & opportunity brief (Feishu card + vault note).
+
+Reads the `reports.weekly_brief` row written by services/option_engine/run_weekly_brief.py
+as plain JSON — no option-engine imports. Never raises.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+logger = logging.getLogger(__name__)
+
+_CST = timezone(timedelta(hours=8))
+_COLS = "iso_week, generated_at, week_start, week_end, stages, content, sent_at"
+_KEYS = ("iso_week", "generated_at", "week_start", "week_end", "stages", "content", "sent_at")
+_CAP = 8
+_QUEUE_URL = "https://www.pjh-etrm.ai/deal-structurer/"
+_START_CMD = "svc.sh start deal-structurer"
+_NOTE_AREA = "briefs"
+
+
+def _connect(pg_url: str):
+    import psycopg2
+    return psycopg2.connect(pg_url.replace("postgresql+psycopg2://", "postgresql://", 1),
+                            connect_timeout=5)
+
+
+def _as_json(v):
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except Exception:
+            return {}
+    return v or {}
+
+
+def _to_row(t) -> dict:
+    row = dict(zip(_KEYS, t))
+    row["stages"] = _as_json(row["stages"])
+    row["content"] = _as_json(row["content"])
+    return row
+
+
+def latest_brief(conn) -> dict | None:
+    """Newest row with week_end >= today_cst - 10 days, else None."""
+    cutoff = (datetime.now(_CST) - timedelta(days=10)).date()
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT {_COLS} FROM reports.weekly_brief WHERE week_end >= %s "
+                    "ORDER BY week_end DESC LIMIT 1", (cutoff,))
+        t = cur.fetchone()
+    return _to_row(t) if t else None
+
+
+def _newest_brief(conn) -> dict | None:
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT {_COLS} FROM reports.weekly_brief ORDER BY week_end DESC LIMIT 1")
+        t = cur.fetchone()
+    return _to_row(t) if t else None
+
+
+# ── formatting ───────────────────────────────────────────────────────────────
+
+def _num(v) -> str:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return f"{f:.0f}" if abs(f) >= 100 else f"{f:.2f}".rstrip("0").rstrip(".")
+
+
+def _ev(evidence: dict, n: int = 4) -> str:
+    return " ".join(f"{k}={_num(v)}" for k, v in list((evidence or {}).items())[:n])
+
+
+def _card_line(c: dict, link=lambda p: p) -> str:
+    parts = [f"{link(c.get('province') or '—')} · {c.get('scan_key') or ''}"]
+    if c.get("advice"):
+        parts.append(f"建议 {c['advice']}")
+    ev = _ev(c.get("evidence"))
+    if ev:
+        parts.append(ev)
+    if c.get("thesis"):
+        parts.append(str(c["thesis"]))
+    line = " ｜ ".join(parts)
+    return line + ("（沿用）" if c.get("status") == "carried" else "")
+
+
+def _inv_line(e: dict, link=lambda p: p, with_prev: bool = True) -> str:
+    irr = f"{float(e['irr']) * 100:.1f}%" if e.get("irr") is not None else "—"
+    line = (f"{e.get('rank', '·')}. {link(e.get('province') or '—')} {e.get('asset_type')} "
+            f"{_num(e.get('duration_h'))}h IRR {irr}")
+    if e.get("hurdle") is not None:
+        line += f"（门槛 {float(e['hurdle']) * 100:.1f}%）"
+    if with_prev and e.get("irr_change_pp") is not None:
+        line += f" 周环比 {float(e['irr_change_pp']):+.1f}pp"
+    return line
+
+
+def _dropped_line(e: dict, link=lambda p: p) -> str:
+    prev = f"{float(e['irr_prev']) * 100:.1f}%" if e.get("irr_prev") is not None else "—"
+    now = f"{float(e['irr']) * 100:.1f}%" if e.get("irr") is not None else "无回收"
+    return f"{link(e.get('province') or '—')} {e.get('asset_type')} {_num(e.get('duration_h'))}h IRR {prev} → {now}"
+
+
+def _failed(stages: dict, name: str) -> str | None:
+    s = (stages or {}).get(name) or {}
+    if s.get("status") == "failed":
+        return f"⚠️ {name}：{s.get('reason') or '未知原因'}"
+    return None
+
+
+def _capped(lines: list[str], cap: int | None) -> list[str]:
+    if cap is None or len(lines) <= cap:
+        return lines
+    return lines[:cap] + [f"另 {len(lines) - cap} 条见笔记"]
+
+
+def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
+    c, st = row.get("content") or {}, row.get("stages") or {}
+    out: list[tuple[str, list[str]]] = []
+
+    def listed(stage, items, fmt, empty):
+        f = _failed(st, stage)
+        if f:
+            return [f]
+        return _capped([fmt(i) for i in items], cap) or [empty]
+
+    out.append(("本周信号", listed("signals", c.get("signals") or [],
+                                   lambda x: _card_line(x, link), "本周无新信号")))
+    out.append(("交易机会", listed("trading", c.get("trading") or [],
+                                   lambda x: _card_line(x, link), "本周无交易机会")))
+
+    inv = c.get("investment") or {}
+    f = _failed(st, "investment")
+    if f:
+        lines = [f]
+    else:
+        lines = _capped([_inv_line(e, link) for e in inv.get("top") or []], cap) or ["本周无达标投资机会"]
+        movers = [_inv_line(e, link) for e in inv.get("movers") or []]
+        if movers:
+            lines += ["周环比变动："] + _capped(movers, cap)
+        dropped = [_dropped_line(e, link) for e in inv.get("dropped") or []]
+        if dropped:
+            lines += ["本周跌出："] + _capped(dropped, cap)
+    out.append(("投资机会", lines))
+
+    a = c.get("assumptions") or {}
+    if a.get("source") == "vault":
+        src = f"假设来源：笔记（{a.get('note_asof') or '—'}）"
+    else:
+        src = "假设来源：默认值（未读取到笔记）"
+    d = a.get("defaults") or {}
+    lines = [src]
+    if d:
+        lines.append(" ".join(f"{k}={_num(v)}" for k, v in d.items()))
+    out.append(("投资假设", lines))
+
+    asof = c.get("asof") or {}
+    lines = [f"价格 {asof.get('prices') or '—'} ｜ 基本面 {asof.get('fundamentals') or '—'} "
+             f"｜ 期权快照 {asof.get('snapshot') or '—'}"]
+    lines += [f for f in (_failed(st, n) for n in st) if f]
+    out.append(("数据截至 / 失败阶段", lines))
+    return out
+
+
+def _title(row: dict) -> str:
+    c = row.get("content") or {}
+    w = c.get("week") or {}
+    return f"📊 市场与机会周报 {row['iso_week']}（{w.get('start') or row.get('week_start')}–{w.get('end') or row.get('week_end')}）"
+
+
+def build_card(row: dict, note_error: str | None = None) -> dict:
+    parts = []
+    for title, lines in _sections(row, _CAP, lambda p: p):
+        parts.append(f"**{title}**\n" + "\n".join(lines))
+    if note_error:
+        parts.append(f"⚠️ 笔记写入失败：{note_error}")
+    failed = any(_failed(row.get("stages"), n) for n in (row.get("stages") or {}))
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {"template": "orange" if failed else "blue",
+                   "title": {"content": _title(row), "tag": "plain_text"}},
+        "elements": [
+            {"tag": "div", "text": {"tag": "lark_md", "content": "\n\n".join(parts)}},
+            {"tag": "hr"},
+            {"tag": "div", "text": {"tag": "lark_md", "content":
+                f"审查队列：[{_QUEUE_URL}]({_QUEUE_URL})\n服务未启动时：`{_START_CMD}`"}},
+        ],
+    }
+
+
+def render_note(row: dict) -> str:
+    from services.hermes.province_dossier import DOSSIER_PROVINCES
+
+    def link(p):
+        return f"[[provinces/{p}]]" if p in DOSSIER_PROVINCES else str(p)
+
+    out = ["---", "note_type: weekly_brief", f"week: {row['iso_week']}",
+           "review_status: draft", "---", "", f"# {_title(row)}", ""]
+    for title, lines in _sections(row, None, link):
+        out.append(f"## {title}")
+        out += [(l if l.endswith("：") or l.startswith("⚠️") else f"- {l}") for l in lines]
+        out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
+# ── delivery ─────────────────────────────────────────────────────────────────
+
+def _missing_reason(conn) -> str:
+    try:
+        newest = _newest_brief(conn)
+    except Exception as exc:
+        conn.rollback()
+        logger.warning("[weekly_brief] newest-row read failed: %s", exc)
+        return "无记录"
+    if newest:
+        fails = [f"{n}：{(s or {}).get('reason') or '未知原因'}"
+                 for n, s in (newest.get("stages") or {}).items()
+                 if (s or {}).get("status") == "failed"]
+        if fails:
+            return f"{newest['iso_week']} " + "；".join(fails)
+    return "无记录"
+
+
+def _send(feishu, owner_open_id: str, card: dict, fallback_text: str) -> bool:
+    """True when the card, or its text fallback, was sent without an exception."""
+    try:
+        feishu.send_card(owner_open_id, card)
+        return True
+    except Exception as exc:
+        logger.warning("[weekly_brief] card send failed, text fallback: %s", exc)
+    try:
+        feishu.send_text(owner_open_id, fallback_text)
+        return True
+    except Exception as exc:
+        logger.error("[weekly_brief] text fallback failed: %s", exc)
+        return False
+
+
+def send_weekly_brief(pg_url: str, feishu, owner_open_id: str) -> str:
+    """Write the vault note, send the card, set sent_at. Returns a status string."""
+    conn = None
+    try:
+        conn = _connect(pg_url)
+        row = latest_brief(conn)
+        if row is None:
+            text = f"⚠️ 本周市场与机会周报未生成（{_missing_reason(conn)}）"
+            ok = _send_text(feishu, owner_open_id, text)
+            return text if ok else f"send failed: {text}"
+
+        from services.knowledge_pool import vault_writer as vw
+        note_error = None
+        try:
+            item = vw._upload_item(_NOTE_AREA, f"{row['iso_week']}-市场与机会周报.md", render_note(row))
+            if item is None:
+                note_error = getattr(vw, "last_error", None) or "unknown"
+        except Exception as exc:
+            note_error = f"{type(exc).__name__}: {exc}"[:300]
+
+        card = build_card(row, note_error)
+        fallback = "\n\n".join([_title(row)] + [f"{t}\n" + "\n".join(l) for t, l in _sections(row, _CAP, lambda p: p)]
+                               + ([f"⚠️ 笔记写入失败：{note_error}"] if note_error else []))
+        if not _send(feishu, owner_open_id, card, fallback):
+            return f"{row['iso_week']}: send failed"
+        try:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE reports.weekly_brief SET sent_at = NOW() WHERE iso_week = %s",
+                            (row["iso_week"],))
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            logger.error("[weekly_brief] sent_at update failed: %s", exc)
+        return f"{row['iso_week']}: sent" + (f" (note failed: {note_error})" if note_error else "")
+    except Exception as exc:
+        logger.error("[weekly_brief] failed: %s", exc)
+        try:
+            if conn:
+                conn.rollback()
+        except Exception:
+            pass
+        return f"failed: {type(exc).__name__}: {exc}"[:300]
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _send_text(feishu, owner_open_id: str, text: str) -> bool:
+    try:
+        feishu.send_text(owner_open_id, text)
+        return True
+    except Exception as exc:
+        logger.error("[weekly_brief] notice send failed: %s", exc)
+        return False

@@ -115,3 +115,41 @@ def test_promote_card_saves_unconfirmed_brief_and_sets_promoted(monkeypatch):
     sql, params = eng.c.calls[0]
     assert "UPDATE marketdata.option_opportunity_cards" in sql
     assert params == {"cid": 3, "status": "promoted", "note": "批准晋升"}
+
+
+# ── signals shown separately from the review queue ───────────────────────────
+
+def test_review_queue_excludes_signal_kind(monkeypatch):
+    from apps.deal_structurer import screen_tab
+    from services.option_engine.scout import store as scout_store
+    cards = [{"id": i, "kind": "signal", "status": "new", "scan_date": "2026-12-04"}
+             for i in range(200, 100, -1)]
+    cards += [{"id": i, "kind": "permit", "status": "new", "scan_date": "2026-12-03"}
+              for i in range(60)]
+    seen = {}
+
+    def _list(eng, status=None, kind=None, limit=100):
+        seen.update(status=status, kind=kind, limit=limit)
+        return cards[:limit]
+
+    monkeypatch.setattr(scout_store, "list_cards", _list)
+    q = screen_tab.review_queue_cards(object())
+    assert seen["status"] == "new" and seen["limit"] == 200
+    assert q and all(c["kind"] != "signal" for c in q) and len(q) == 50
+    assert screen_tab._KIND_BADGES["signal"] == "🟪 信号"
+
+
+def test_recent_signals_new_or_carried_14_days_max_30(monkeypatch):
+    from datetime import date, timedelta
+    from apps.deal_structurer import screen_tab
+    from services.option_engine.scout import store as scout_store
+    today = date(2026, 12, 7)
+    cards = [{"id": i, "kind": "signal", "status": "new" if i % 2 else "carried",
+              "scan_date": today - timedelta(days=1)} for i in range(40)]
+    cards += [{"id": 900, "kind": "signal", "status": "new", "scan_date": today - timedelta(days=15)},
+              {"id": 901, "kind": "signal", "status": "rejected", "scan_date": today}]
+    monkeypatch.setattr(scout_store, "list_cards",
+                        lambda eng, status=None, kind=None, limit=100: cards)
+    out = screen_tab.recent_signal_cards(object(), today=today)
+    assert len(out) == 30
+    assert all(c["id"] not in (900, 901) for c in out)
