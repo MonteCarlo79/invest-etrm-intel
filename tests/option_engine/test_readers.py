@@ -45,3 +45,84 @@ def test_normalize_units_mixed_days():
     assert out["da_price"].iloc[0] == 310.0     # da leg scaled independently
     assert meta["rt_price"]["days_scaled"] == 1 and meta["rt_price"]["days_total"] == 4
     assert meta["da_price"]["days_scaled"] == 1
+
+
+# --- capacity factor from installed capacity (renewable volume task 1) -----
+import contextlib
+import pytest
+from services.option_engine import readers
+
+
+class _Eng:
+    @contextlib.contextmanager
+    def connect(self):
+        yield None
+
+
+def _hourly(start, end, mw):
+    idx = pd.date_range(start, end, freq="h")
+    return pd.DataFrame({"datetime": idx, "mw": mw})
+
+
+def _patch(monkeypatch, out_df, installed):
+    monkeypatch.setattr(readers.pd, "read_sql", lambda *a, **k: out_df.copy())
+    monkeypatch.setattr(readers, "read_installed_capacity",
+                        lambda eng, p, k: installed)
+
+
+def _months(start, n, mw):
+    return pd.Series(float(mw), index=pd.date_range(start, periods=n, freq="MS"))
+
+
+def test_cf_divides_by_installed_capacity(monkeypatch):
+    out = _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+    out.loc[0, "mw"] = 600.0  # a peak hour must not rescale the profile
+    _patch(monkeypatch, out, _months("2025-01-01", 12, 1000))
+    prof = readers.read_cf_profile(_Eng(), "蒙西", "wind")
+    assert prof.shape == (12, 24)
+    assert prof[2, 5] == pytest.approx(0.3)
+
+
+def test_cf_uses_monthly_installed_with_ffill(monkeypatch):
+    out = _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+    inst = pd.concat([_months("2025-01-01", 6, 1000), _months("2025-07-01", 1, 2000)])
+    _patch(monkeypatch, out, inst)  # latest row Jul: ffill Aug-Oct only
+    prof = readers.read_cf_profile(_Eng(), "蒙西", "wind")
+    assert prof[1, 0] == pytest.approx(0.3)     # Jan
+    assert prof[7, 0] == pytest.approx(0.15)    # Jul, 2000 MW
+    assert prof[9, 0] == pytest.approx(0.15)    # Sep, ffilled
+    # Nov/Dec excluded (>3 months past latest row) -> cells filled from hour mean
+    assert prof[0, 0] == pytest.approx(np.mean([0.3] * 6 + [0.15] * 4))
+
+
+def test_cf_none_when_installed_missing(monkeypatch):
+    out = _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+    _patch(monkeypatch, out, pd.Series(dtype=float))
+    assert readers.read_cf_profile(_Eng(), "广东", "wind") is None
+
+
+def test_cf_none_when_fewer_than_6_months_covered(monkeypatch):
+    out = _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+    _patch(monkeypatch, out, _months("2025-01-01", 2, 1000))  # Jan-Feb + 3 ffill = 5
+    assert readers.read_cf_profile(_Eng(), "蒙西", "wind") is None
+
+
+def test_cf_none_when_cf_exceeds_one(monkeypatch):
+    out = _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+    _patch(monkeypatch, out, _months("2025-01-01", 12, 100))  # CF 3.0: unit error
+    assert readers.read_cf_profile(_Eng(), "蒙西", "wind") is None
+
+
+def test_installed_alias_mapping(monkeypatch):
+    seen = {}
+
+    def fake_read_sql(sql, conn, params=None):
+        seen.update(params or {})
+        return pd.DataFrame({"year_month": pd.to_datetime(["2025-01-01", "2025-02-01"]),
+                             "mw": [800.0, 900.0]})
+
+    monkeypatch.setattr(readers.pd, "read_sql", fake_read_sql)
+    s = readers.read_installed_capacity(_Eng(), "河北南网", "wind")
+    assert "冀南" in seen["names"] and "河北南网" in seen["names"]
+    assert list(s.values) == [800.0, 900.0]
+    assert s.index[0] == pd.Timestamp("2025-01-01")

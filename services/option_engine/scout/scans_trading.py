@@ -59,11 +59,7 @@ NODAL_PROVINCES = ["蒙西", "山西", "陕西", "湖南", "浙江", "云南", "
 # the capacity map (policy coverage of both sub-grids), which is NOT a name
 # equivalence — it passes through unmapped here rather than silently picking
 # a side. Both fullwidth and ASCII parens spellings are covered.
-_PROVINCE_NAME_MAP = {
-    "内蒙古（蒙西）": "蒙西", "内蒙古(蒙西)": "蒙西",
-    "内蒙古（蒙东）": "蒙东", "内蒙古(蒙东)": "蒙东",
-    "冀南": "河北南网",
-}
+_PROVINCE_NAME_MAP = readers.PROVINCE_NAME_MAP  # single mapping, lives in readers (no import cycle)
 
 
 def map_province(name):

@@ -432,23 +432,65 @@ def read_hist_pf_per_kw_yr(eng, province: str, duration_h: float,
 # Renewable CF profile + price-volume correlation
 # ---------------------------------------------------------------------------
 
-def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
-    """(12, 24) capacity-factor profile from spot_fundamentals_hourly.
+PROVINCE_NAME_MAP = {
+    "内蒙古（蒙西）": "蒙西", "内蒙古(蒙西)": "蒙西",
+    "内蒙古（蒙东）": "蒙东", "内蒙古(蒙东)": "蒙东",
+    "冀南": "河北南网",
+    "冀北电网": "冀北",
+}
 
-    Month-hour means of ``wind_mw``/``solar_mw``; row index is ``month % 12``
-    (row 0 = December — the curves/renewable_models convention). Normalized
-    by the GLOBAL max of the month-hour means so both the daily and the
-    seasonal shape are preserved (per-hour-column normalization would force
-    every hour to peak at 1.0 and erase the seasonal amplitude). Missing
-    cells are filled with the hour's mean over the months present; hours
-    never observed at all become 0.0.
+_INSTALLED_FFILL_MONTHS = 3
 
-    None when coverage is < 6 distinct calendar months, or when the series is
-    degenerate (max ≤ 0 / no positive output anywhere).
+
+def read_installed_capacity(eng, province: str, kind: str) -> pd.Series:
+    """Monthly installed MW (index month-start Timestamp); empty if none.
+
+    ``province_installed_monthly`` uses Excel names; every name that maps to
+    ``province`` through ``PROVINCE_NAME_MAP`` (plus ``province`` itself) is
+    read. Where several names carry the same month the maximum is used.
+    Units are NOT validated here — ``read_cf_profile`` rejects profiles whose
+    CF exceeds 1.0.
     """
     col = {"wind": "wind_mw", "solar": "solar_mw"}.get(kind)
     if col is None:
         raise ValueError(f"kind must be 'wind' or 'solar', got {kind!r}")
+    names = [province] + [k for k, v in PROVINCE_NAME_MAP.items() if v == province]
+    sql = text(f"""
+        SELECT year_month, {col} AS mw
+        FROM marketdata.province_installed_monthly
+        WHERE province = ANY(:names) AND {col} IS NOT NULL
+    """)
+    with eng.connect() as conn:
+        df = pd.read_sql(sql, conn, params={"names": names})
+    if df.empty:
+        return pd.Series(dtype=float)
+    df["year_month"] = pd.to_datetime(df["year_month"]).dt.to_period("M").dt.to_timestamp()
+    df["mw"] = pd.to_numeric(df["mw"], errors="coerce")
+    return df.dropna(subset=["mw"]).groupby("year_month")["mw"].max().sort_index()
+
+
+def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
+    """(12, 24) capacity-factor profile from spot_fundamentals_hourly.
+
+    CF per hour = ``wind_mw``/``solar_mw`` output ÷ installed MW of that
+    calendar month (``read_installed_capacity``; the latest installed value is
+    forward-filled for at most 3 months past the last row). Hours before the
+    first installed row, or beyond the 3-month fill, are excluded. Month-hour
+    means of CF; row index is ``month % 12`` (row 0 = December — the
+    curves/renewable_models convention). Missing cells are filled with the
+    hour's mean over the months present; hours never observed become 0.0.
+
+    None when installed capacity is missing/non-positive, when fewer than 6
+    distinct calendar months remain, or when any month-hour mean CF > 1.0
+    (unit error in installed data — the batch then falls back to its
+    parametric profile).
+    """
+    col = {"wind": "wind_mw", "solar": "solar_mw"}.get(kind)
+    if col is None:
+        raise ValueError(f"kind must be 'wind' or 'solar', got {kind!r}")
+    inst = read_installed_capacity(eng, province, kind)
+    if inst is None or inst.empty:
+        return None
     sql = text(f"""
         SELECT datetime, {col} AS mw
         FROM marketdata.spot_fundamentals_hourly
@@ -466,28 +508,40 @@ def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
     df = df.dropna(subset=["mw"])
     if df.empty:
         return None
-    if df["datetime"].dt.to_period("M").nunique() < 6:
+
+    inst = inst[inst > 0]
+    if inst.empty:
         return None
+    full = pd.date_range(inst.index.min(),
+                         inst.index.max() + pd.DateOffset(months=_INSTALLED_FFILL_MONTHS),
+                         freq="MS")
+    # forward-fill, but only up to 3 months past the latest row (interior
+    # gaps are filled too; out-of-range months are simply absent)
+    inst = inst.reindex(full.union(inst.index)).sort_index().ffill()
+    inst = inst.reindex(full)
+    df["installed"] = df["datetime"].dt.to_period("M").dt.to_timestamp().map(inst)
+    df = df.dropna(subset=["installed"])
+    if df.empty or df["datetime"].dt.to_period("M").nunique() < 6:
+        return None
+    df["cf"] = df["mw"] / df["installed"]
 
     df["month"] = df["datetime"].dt.month
     df["hour"] = df["datetime"].dt.hour
-    means = df.groupby(["month", "hour"])["mw"].mean()
+    means = df.groupby(["month", "hour"])["cf"].mean()
 
     prof = np.full((12, 24), np.nan)
     for (m, h), v in means.items():
         prof[int(m) % 12, int(h)] = float(v)
 
-    # Fill cells with no observation: the hour's mean over present months;
-    # an hour never observed anywhere falls back to 0.0.
+    mx = float(np.nanmax(prof))
+    if not np.isfinite(mx) or mx <= 0.0 or mx > 1.0:
+        return None
+
     hour_mean = np.nanmean(prof, axis=0)
     hour_mean = np.where(np.isnan(hour_mean), 0.0, hour_mean)
     rows, cols = np.where(np.isnan(prof))
     prof[rows, cols] = hour_mean[cols]
-
-    mx = float(np.max(prof))
-    if not np.isfinite(mx) or mx <= 0.0:
-        return None
-    return prof / mx
+    return prof
 
 
 def read_price_volume_corr(eng, province: str, kind: str) -> float | None:

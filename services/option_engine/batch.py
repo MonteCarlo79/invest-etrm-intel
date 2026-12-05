@@ -86,7 +86,7 @@ def _build_params(eng, province: str, asset_type: str, duration_h: float,
         shape = ("bell peaking hour 13, peak 0.85" if asset_type == "solar"
                  else "flat 0.35")
         fallback_notes.append(
-            f"cf_profile: no usable spot_fundamentals_hourly coverage for "
+            f"cf_profile: no usable CF profile (fundamentals / installed capacity) for "
             f"{province}/{asset_type} → parametric screen-grade fallback "
             f"({shape})"
         )
@@ -189,6 +189,12 @@ def run_one(eng, province: str, asset_type: str, duration_h: float,
                           if asset_type == "bess" else None),
         "lever_notes": levers.notes,
         "parametric_fallbacks": fallback_notes,
+        "cf_source": (None if asset_type == "bess" else
+                      "parametric" if any(n.startswith("cf_profile:")
+                                          for n in fallback_notes)
+                      else "installed_capacity"),
+        "full_load_hours": (None if asset_type == "bess"
+                            else float(stack.mean_volume_mwh_per_kw) * 1000.0),
         "git_sha": _git_sha(),
     }
 
