@@ -124,6 +124,8 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
         f = _failed(st, stage)
         if f:
             return [f]
+        if (st.get(stage) or {}).get("status") == "skipped":
+            return [f"⏭ {stage}：{(st.get(stage) or {}).get('reason') or '已跳过'}"]
         return _capped([fmt(i) for i in items], cap) or [empty]
 
     out.append(("本周信号", listed("signals", c.get("signals") or [],
@@ -160,6 +162,12 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
     lines = [f"价格 {asof.get('prices') or '—'} ｜ 基本面 {asof.get('fundamentals') or '—'} "
              f"｜ 期权快照 {asof.get('snapshot') or '—'}"]
     lines += [f for f in (_failed(st, n) for n in st) if f]
+    skips = c.get("skips") or []
+    if skips:
+        lines.append(f"跳过 {len(skips)} 个省份/指标")
+        if cap is None:
+            lines += [f"{link(k.get('province') or '—')} · {k.get('scan_key') or ''}：{k.get('reason') or ''}"
+                      for k in skips]
     out.append(("数据截至 / 失败阶段", lines))
     return out
 
@@ -223,10 +231,28 @@ def _missing_reason(conn) -> str:
     return "无记录"
 
 
+def _post_card(feishu, oid: str, card: dict) -> None:
+    """Send a card and raise on any HTTP or API-level rejection (FeishuClient.send_card
+    swallows both). Falls back to send_card for clients without the request helper."""
+    req = getattr(feishu, "_request_with_token_retry", None)
+    if req is None:
+        feishu.send_card(oid, card)
+        return
+    from services.hermes.feishu_client import _API
+    resp = req("POST", f"{_API}/im/v1/messages",
+               params={"receive_id_type": "open_id"},
+               json={"receive_id": oid, "msg_type": "interactive", "content": json.dumps(card)},
+               timeout=10)
+    resp.raise_for_status()
+    code = resp.json().get("code", 0)
+    if code != 0:
+        raise RuntimeError(f"Feishu card rejected: code {code}")
+
+
 def _send(feishu, owner_open_id: str, card: dict, fallback_text: str) -> bool:
     """True when the card, or its text fallback, was sent without an exception."""
     try:
-        feishu.send_card(owner_open_id, card)
+        _post_card(feishu, owner_open_id, card)
         return True
     except Exception as exc:
         logger.warning("[weekly_brief] card send failed, text fallback: %s", exc)
@@ -244,6 +270,7 @@ def send_weekly_brief(pg_url: str, feishu, owner_open_id: str) -> str:
     try:
         conn = _connect(pg_url)
         row = latest_brief(conn)
+        conn.rollback()  # no transaction left idle across the upload and the send
         if row is None:
             text = f"⚠️ 本周市场与机会周报未生成（{_missing_reason(conn)}）"
             ok = _send_text(feishu, owner_open_id, text)
@@ -279,7 +306,9 @@ def send_weekly_brief(pg_url: str, feishu, owner_open_id: str) -> str:
                 conn.rollback()
         except Exception:
             pass
-        return f"failed: {type(exc).__name__}: {exc}"[:300]
+        text = f"⚠️ 本周市场与机会周报未生成（{type(exc).__name__}: {exc}"[:200] + "）"
+        _send_text(feishu, owner_open_id, text)
+        return f"failed: {text}"[:300]
     finally:
         if conn is not None:
             try:

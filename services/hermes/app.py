@@ -1298,7 +1298,8 @@ def create_app() -> FastAPI:
         try:
             from services.hermes import weekly_brief
             res = weekly_brief.send_weekly_brief(
-                os.environ.get("PGURL", ""), feishu, os.environ.get("FEISHU_OWNER_OPEN_ID", ""))
+                os.environ.get("PGURL") or os.environ.get("HERMES_DB_URL", ""),
+                feishu, os.environ.get("FEISHU_OWNER_OPEN_ID", ""))
             logger.info("weekly brief: %s", res)
         except Exception as exc:
             logger.error("weekly brief job failed: %s", exc)

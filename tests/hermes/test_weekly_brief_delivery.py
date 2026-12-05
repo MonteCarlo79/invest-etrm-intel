@@ -216,3 +216,70 @@ def test_send_failure_leaves_sent_at_unset_and_never_raises(monkeypatch, env):
     res = wb.send_weekly_brief("postgresql://x", _Dead(fail_card=True), "ou_1")
     assert not any(c[0].startswith("UPDATE") for c in conn.calls)
     assert conn.closed and isinstance(res, str)
+
+
+class _Resp:
+    def __init__(self, status=200, body=None):
+        self.status, self.body = status, body or {"code": 0}
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
+    def json(self): return self.body
+
+
+class _RawFeishu(_Feishu):
+    def __init__(self, resp):
+        super().__init__()
+        self.resp, self.posts = resp, []
+    def _request_with_token_retry(self, method, url, **kw):
+        self.posts.append((method, url, kw))
+        return self.resp
+    def send_card(self, open_id, card):  # swallowing, like the real client
+        raise AssertionError("must use the raw request path")
+
+
+@pytest.mark.parametrize("resp", [_Resp(400), _Resp(200, {"code": 99991})])
+def test_rejected_card_falls_back_to_text_and_sets_sent_at(monkeypatch, env, resp):
+    conn = _Conn(window_row=_tuple(_row()))
+    _patch_conn(monkeypatch, conn)
+    fs = _RawFeishu(resp)
+    wb.send_weekly_brief("postgresql://x", fs, "ou_1")
+    assert fs.posts and fs.posts[0][2]["json"]["msg_type"] == "interactive"
+    assert len(fs.texts) == 1 and "2026-W49" in fs.texts[0][1]
+    assert any(c[0].startswith("UPDATE") for c in conn.calls)
+
+
+def test_accepted_card_via_raw_path_sends_no_text(monkeypatch, env):
+    conn = _Conn(window_row=_tuple(_row()))
+    _patch_conn(monkeypatch, conn)
+    fs = _RawFeishu(_Resp(200))
+    wb.send_weekly_brief("postgresql://x", fs, "ou_1")
+    assert fs.texts == [] and any(c[0].startswith("UPDATE") for c in conn.calls)
+
+
+def test_db_connect_failure_sends_notice(monkeypatch, env):
+    def _boom(*a, **k): raise RuntimeError("connection refused " + "x" * 400)
+    monkeypatch.setattr(psycopg2, "connect", _boom)
+    fs = _Feishu()
+    wb.send_weekly_brief("postgresql://x", fs, "ou_1")
+    t = fs.texts[0][1]
+    assert t.startswith("⚠️ 本周市场与机会周报未生成（") and "connection refused" in t
+    assert len(t) <= 215
+
+
+def test_idle_transaction_rolled_back_after_read(monkeypatch, env):
+    conn = _Conn(window_row=_tuple(_row()))
+    _patch_conn(monkeypatch, conn)
+    wb.send_weekly_brief("postgresql://x", _Feishu(), "ou_1")
+    assert conn.rollbacks >= 1
+
+
+def test_skipped_stage_and_skips_rendered():
+    row = _row(stages=_stages(signals={"status": "skipped", "reason": "not requested", "asof": None}))
+    row["content"]["skips"] = [{"province": "山东", "scan_key": "price_level_rt",
+                                "reason": "5/7 days of data in week"}]
+    body = wb.build_card(row)["elements"][0]["text"]["content"]
+    assert "⏭ signals：not requested" in body and "本周无新信号" not in body
+    assert "跳过 1 个省份/指标" in body and "5/7 days" not in body
+    note = wb.render_note(row)
+    assert "5/7 days of data in week" in note and "[[provinces/山东]]" in note
