@@ -41,7 +41,7 @@ def _num(raw):
 def parse_note(text) -> dict:
     defaults = dict(DEFAULTS)
     overrides: dict = {}
-    lines = (text or "").split("\n")
+    lines = (text or "").lstrip("\ufeff").split("\n")  # BOM would hide the frontmatter
     start = 0
     if lines and lines[0].startswith("---"):
         end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)

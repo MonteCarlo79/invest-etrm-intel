@@ -37,7 +37,7 @@ def _mirror_investment_assumptions(pg_url: str) -> dict:
     from services.knowledge_pool import vault_writer as vw
     try:
         try:
-            text = vw._client().read_file_by_path(f"{vw.VAULT_ROOT}/{ia.NOTE_PATH}").decode("utf-8")
+            text = vw._client().read_file_by_path(f"{vw.VAULT_ROOT}/{ia.NOTE_PATH}").decode("utf-8-sig")
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status != 404:

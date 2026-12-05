@@ -149,3 +149,18 @@ def test_parse_range_validation():
     out = ia.parse_note(text)
     assert out["defaults"] == ia.DEFAULTS
     assert out["overrides"] == {"山东": {"opex_pct_of_capex": 0.0}}
+
+
+def test_bom_note_parses_frontmatter(monkeypatch):
+    """Final review T1: a UTF-8 BOM (Windows editors) must not hide the frontmatter."""
+    text = "---\nhurdle_rate_pct: 9\n---\n- 山东.asset_life_years: 20\n"
+    assert ia.parse_note("﻿" + text)["defaults"]["hurdle_rate_pct"] == 9.0
+
+    class _BomGraph(_Graph):
+        def read_file_by_path(self, path):
+            return b"\xef\xbb\xbf" + text.encode("utf-8")
+    job, ups, sets = _setup(monkeypatch, _BomGraph())
+    job._mirror_investment_assumptions("postgresql://x")
+    d = json.loads(sets[0][1])
+    assert d["defaults"]["hurdle_rate_pct"] == 9.0
+    assert d["overrides"] == {"山东": {"asset_life_years": 20.0}}
