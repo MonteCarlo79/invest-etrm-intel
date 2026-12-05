@@ -340,11 +340,13 @@ _NOTE_DOC_SQL = (
 )
 
 
-def _write_vault_note(doc_id, summary, channel: str, origin: str, sender: str) -> str:
+def _write_vault_note(doc_id, summary, channel: str, origin: str, sender: str,
+                      alert=None) -> str:
     """Write the doc's vault source note + ledger row for an interactive ingest.
 
     Returns "\\n📒 笔记：<path>" on success, "" otherwise — never raises, so a
-    failed note never changes the rest of the reply. Upload failures are counted.
+    failed note never changes the rest of the reply. Upload failures are counted;
+    an auth failure alerts the owner once via alert(text) (see maybe_alert_auth).
     """
     pg_url = os.environ.get("PGURL") or os.environ.get("HERMES_DB_URL", "")
     if not pg_url:
@@ -353,7 +355,8 @@ def _write_vault_note(doc_id, summary, channel: str, origin: str, sender: str) -
     try:
         import psycopg2
         from services.knowledge_pool import vault_ledger, vault_writer
-        conn = psycopg2.connect(pg_url.replace("postgresql+psycopg2://", "postgresql://", 1))
+        conn = psycopg2.connect(pg_url.replace("postgresql+psycopg2://", "postgresql://", 1),
+                                connect_timeout=5)
         cur = conn.cursor()
         try:
             cur.execute(_NOTE_DOC_SQL, (doc_id,))
@@ -369,6 +372,7 @@ def _write_vault_note(doc_id, summary, channel: str, origin: str, sender: str) -
                                               origin=origin, sender=sender)
         if not item:
             vault_ledger.bump_failure(conn, vault_writer.last_error or "source note write failed")
+            vault_ledger.maybe_alert_auth(conn, alert)
             return ""
         vault_ledger.record(conn, item["path"], doc_id, channel, origin, sender,
                             item.get("etag"), "done" if summary else "pending")
@@ -385,6 +389,8 @@ def _write_vault_note(doc_id, summary, channel: str, origin: str, sender: str) -
 
 
 class HermesAgent:
+    vault_alert = None  # send(text) to the owner; set by app._make_clients when Feishu is configured
+
     def __init__(
         self,
         tasks: TasksClient,
@@ -1000,7 +1006,8 @@ class HermesAgent:
                     messages=[{"role": "user", "content": f"文章标题：{doc_title}\n\n请总结以下文章：\n\n{full_text}"}],
                 )
                 summary = resp.content[0].text.strip()
-                note = (_write_vault_note(doc_id, summary, "hermes_url", url, sender)
+                note = (_write_vault_note(doc_id, summary, "hermes_url", url, sender,
+                                          alert=self.vault_alert)
                         if is_new else "")
                 return f"{status}\n\n{summary}{note}"
         except Exception as exc:
@@ -1179,7 +1186,8 @@ class HermesAgent:
                 synthesize=True,
             )
             if is_new:
-                note = (_write_vault_note(doc_id, None, "hermes_file", note_origin, sender)
+                note = (_write_vault_note(doc_id, None, "hermes_file", note_origin, sender,
+                                          alert=self.vault_alert)
                         if note_origin else "")
                 return f"✅ 已添加到知识库：{filename}（分类：{detected_category}，doc_id={doc_id}）\n正在后台生成摘要和问答对…{note}"
             else:

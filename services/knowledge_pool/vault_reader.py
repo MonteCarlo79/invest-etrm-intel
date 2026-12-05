@@ -117,9 +117,20 @@ def search_notes(query: str = "", province: str = "", date: str = "", limit: int
     return hits[:limit]
 
 
+_OWNER_ONLY_SEGMENTS = {"inbox", "sources", "daily"}
+
+
+def _agent_readable(path: str) -> bool:
+    """Owner-only areas (path segments, not substrings): inbox/, sources/, daily/, 认知/_drafts/."""
+    segs = path.split("/")
+    if _OWNER_ONLY_SEGMENTS.intersection(segs):
+        return False
+    return not any(a == "认知" and b == "_drafts" for a, b in zip(segs, segs[1:]))
+
+
 def read_note(path: str, max_chars: int = 2000) -> str:
     """Read a vault-relative note. '' on failure."""
-    if ".." in path or path.startswith("/") or "inbox" in path.split("/"):
+    if ".." in path or path.startswith("/") or not _agent_readable(path):
         return ""
     client = _client()
     if client is None:

@@ -115,7 +115,6 @@ from shared.usage_meter import with_usage_tag as _with_usage_tag
 
 _AUTO_INGEST_EXTS = {"pdf", "docx", "doc", "pptx", "ppt", "txt", "md",
                      "png", "jpg", "jpeg", "webp"}
-_VAULT_AUTH_ALERT = "知识库写入失败（OneDrive 授权过期）— 运行 scripts/reauth_onedrive_hermes.py"
 
 
 def _should_auto_ingest(filename: str) -> bool:
@@ -125,12 +124,21 @@ def _should_auto_ingest(filename: str) -> bool:
     return filename.rsplit(".", 1)[-1].lower() in _AUTO_INGEST_EXTS
 
 
-def _vault_alert_needed(prev_count: int, state: dict) -> bool:
-    """Alert once: failures went 0 → >0 and the error looks like a Graph auth failure."""
-    if prev_count > 0 or int(state.get("count") or 0) <= 0:
+def _default_kb_ingest(filename: str, resource_type: str) -> bool:
+    """Default-branch rule in _handle_file_message: documents only, and not the files
+    whose own handlers already route them (daily/monthly spot PDFs, exchange reports)."""
+    if not _should_auto_ingest(filename):
         return False
-    err = (state.get("last_error") or "").lower()
-    return any(k in err for k in ("401", "invalid_grant", "token"))
+    if resource_type == "file" and (is_spot_pdf(filename) or is_spot_monthly_pdf(filename)):
+        return False
+    return not is_exchange_report(filename)
+
+
+def _vault_alert_sender(feishu, owner_open_id: str):
+    """send(text) → one Feishu text to the owner, or None when Feishu/owner is not set."""
+    if not (feishu and owner_open_id):
+        return None
+    return lambda text: feishu.send_text(open_id=owner_open_id, text=text)
 
 
 def _run_librarian_job(pg_url: str, api_key: str, feishu, owner_open_id: str) -> dict:
@@ -141,16 +149,6 @@ def _run_librarian_job(pg_url: str, api_key: str, feishu, owner_open_id: str) ->
     _log = logging.getLogger(__name__)
     dsn = pg_url.replace("postgresql+psycopg2://", "postgresql://", 1)
 
-    prev_count = None
-    try:
-        conn = psycopg2.connect(dsn)
-        try:
-            prev_count = vault_ledger.failure_state(conn)["count"]
-        finally:
-            conn.close()
-    except Exception as exc:
-        _log.warning("[librarian] failure state (before) unavailable: %s", exc)
-
     try:
         stats = librarian.run(pg_url, api_key)
     except Exception as exc:  # librarian.run catches its own errors; belt and braces
@@ -160,14 +158,11 @@ def _run_librarian_job(pg_url: str, api_key: str, feishu, owner_open_id: str) ->
     try:
         conn = psycopg2.connect(dsn)
         try:
-            state = vault_ledger.failure_state(conn)
             vault_ledger.set_setting(conn, "librarian_last_run",
                                      _json.dumps(stats, ensure_ascii=False, default=str))
+            vault_ledger.maybe_alert_auth(conn, _vault_alert_sender(feishu, owner_open_id))
         finally:
             conn.close()
-        if (prev_count is not None and feishu and owner_open_id
-                and _vault_alert_needed(prev_count, state)):
-            feishu.send_text(open_id=owner_open_id, text=_VAULT_AUTH_ALERT)
     except Exception as exc:
         _log.error("[librarian] post-run bookkeeping failed: %s", exc)
     return stats
@@ -795,6 +790,8 @@ def _make_clients():
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
         onedrive=onedrive,
     )
+    # Interactive vault-note failures alert the owner (once per OneDrive auth outage)
+    agent.vault_alert = _vault_alert_sender(feishu, os.environ.get("FEISHU_OWNER_OPEN_ID", ""))
     thinking_agent = ThinkingAgent(
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
         pg_url=os.environ.get("PGURL") or os.environ.get("HERMES_DB_URL", ""),
@@ -2720,10 +2717,8 @@ def _handle_file_message(
             logger.error("Survey KB ingest failed: %s", exc)
 
     # Default: documents/images go to the KB (spreadsheets keep rule-based routing).
-    # Spot monthly + exchange reports are skipped — their own handlers below ingest them.
-    elif (_should_auto_ingest(filename)
-          and not (is_spot_monthly_pdf(filename) and resource_type == "file")
-          and not is_exchange_report(filename)):
+    # Daily/monthly spot PDFs + exchange reports are skipped — their own handlers route them.
+    elif _default_kb_ingest(filename, resource_type):
         try:
             kb_reply = agent.ingest_file_to_kb(filename, file_bytes,
                                                note_origin=_note_origin, sender=sender_id)

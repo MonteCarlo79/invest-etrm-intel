@@ -23,6 +23,9 @@ CREATE INDEX IF NOT EXISTS idx_vault_notes_doc_id ON staging.vault_notes (doc_id
 """
 _FAIL_COUNT_KEY = "vault_write_failures"
 _FAIL_ERR_KEY = "vault_write_last_error"
+_AUTH_FLAG_KEY = "vault_auth_alerted"
+_AUTH_MARKERS = ("401", "invalid_grant", "token")
+AUTH_ALERT_TEXT = "知识库写入失败（OneDrive 授权过期）— 运行 scripts/reauth_onedrive_hermes.py"
 
 _UPSERT_SETTING = (
     "INSERT INTO hermes_settings (key, value, updated_at) VALUES (%s,%s,NOW()) "
@@ -168,6 +171,7 @@ def clear_failures(conn) -> None:
     try:
         _exec(conn, _UPSERT_SETTING, (_FAIL_COUNT_KEY, "0"))
         _exec(conn, _UPSERT_SETTING, (_FAIL_ERR_KEY, ""))
+        _exec(conn, _UPSERT_SETTING, (_AUTH_FLAG_KEY, ""))  # re-arm the auth alert
         conn.commit()
     except Exception as e:
         logger.warning("vault_ledger.clear_failures failed: %s", e)
@@ -177,3 +181,29 @@ def clear_failures(conn) -> None:
 def failure_state(conn) -> dict:
     last = get_setting(conn, _FAIL_ERR_KEY)
     return {"count": _count(conn), "last_error": last or None}
+
+
+def is_auth_error(error) -> bool:
+    err = (error or "").lower()
+    return any(m in err for m in _AUTH_MARKERS)
+
+
+def maybe_alert_auth(conn, send) -> bool:
+    """Send AUTH_ALERT_TEXT via send(text) once per outage: failures > 0, the last
+    error looks like a Graph auth failure, and the `vault_auth_alerted` flag is unset.
+    Sets the flag after a successful send; clear_failures re-arms it. Never raises."""
+    if send is None:
+        return False
+    try:
+        state = failure_state(conn)
+        if state["count"] <= 0 or not is_auth_error(state["last_error"]):
+            return False
+        if get_setting(conn, _AUTH_FLAG_KEY):
+            return False
+        send(AUTH_ALERT_TEXT)
+        set_setting(conn, _AUTH_FLAG_KEY, "1")
+        return True
+    except Exception as e:
+        logger.warning("vault_ledger.maybe_alert_auth failed: %s", e)
+        _rollback(conn)
+        return False

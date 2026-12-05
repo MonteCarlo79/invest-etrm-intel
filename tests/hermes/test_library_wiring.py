@@ -201,9 +201,72 @@ def test_document_extensions_default_to_kb_ingest_and_spreadsheets_do_not():
         assert not _should_auto_ingest(name), name
 
 
-# ── 4. Reader inbox rule ─────────────────────────────────────────────────────
+_DAILY_SPOT = "电力现货市场价格与运行日报（2026年12月4日）.pdf"
+_MONTHLY_SPOT = "电力现货市场价格与运行月报（2026年10月）.pdf"
+_EXCHANGE = "山东电力交易中心月报（2026年10月）.pdf"
+_ROUTING = [  # (filename, ingested by the default branch?)
+    (_DAILY_SPOT, False), (_MONTHLY_SPOT, False), (_EXCHANGE, False),
+    ("负荷预测.xlsx", False), ("储能研究.pdf", True),
+]
 
-def test_reader_blocks_inbox_segment_but_not_inbox_in_a_title(monkeypatch):
+
+def test_default_kb_ingest_rule_excludes_routed_files():
+    from services.hermes.app import _default_kb_ingest
+    for name, expected in _ROUTING:
+        assert _default_kb_ingest(name, "file") is expected, name
+
+
+@pytest.mark.parametrize("filename,expected", _ROUTING)
+def test_file_handler_default_branch_routing(monkeypatch, filename, expected):
+    """Drive _handle_file_message end to end with every external call faked."""
+    from services.hermes import app as happ
+
+    def _stub(*a, **k):
+        raise RuntimeError("stubbed ETL")
+    for fn in ("ingest_pdf_bytes", "ingest_monthly_report", "_ingest_exchange_report",
+               "upsert_capacity", "_capacity_from_file", "upsert_sysopfee",
+               "_upsert_daili_file", "_capcomp_from_file", "classify_to_market_fundamentals"):
+        monkeypatch.setattr(happ, fn, _stub)
+    monkeypatch.setitem(happ._pending_folders, "ou_x", ("Hermes Uploads", 1))
+
+    ingested = []
+
+    class _OD:
+        def upload_file(self, folder_path, filename, content):
+            return {"name": filename, "webUrl": ""}
+
+    class _Tasks:
+        def get_file_rules(self):
+            return []
+
+    class _Agent:
+        onedrive = _OD()
+        tasks = _Tasks()
+
+        def ingest_file_to_kb(self, filename, file_bytes, category="", note_origin="", sender=""):
+            ingested.append((filename, note_origin, sender))
+            return "ok"
+
+    class _Feishu:
+        def download_resource(self, *a):
+            return b"%PDF-stub"
+
+        def send_text(self, open_id, text):
+            pass
+
+        def send_card(self, open_id, card):
+            pass
+
+    happ._handle_file_message("ou_x", "mid_1", "fk", filename, "file", _Agent(), _Feishu())
+    if expected:
+        assert ingested == [(filename, "OneDrive/Hermes Uploads", "ou_x")]
+    else:
+        assert ingested == []
+
+
+# ── 4. Reader: owner-only areas are path segments ────────────────────────────
+
+def test_reader_refuses_owner_only_segments_not_words_in_a_title(monkeypatch):
     from services.knowledge_pool import vault_reader
 
     class _Client:
@@ -211,41 +274,93 @@ def test_reader_blocks_inbox_segment_but_not_inbox_in_a_title(monkeypatch):
             return b"note body"
 
     monkeypatch.setattr(vault_reader, "_client", lambda: _Client())
-    assert vault_reader.read_note("sources/2026/12/2026-12-05-inbox-zero-7.md") == "note body"
-    assert vault_reader.read_note("hermes/inbox/x.md") == ""
-    assert vault_reader.read_note("inbox/x.md") == ""
+    assert vault_reader.read_note("认知/2026-12-05-inbox-zero.md") == "note body"
+    assert vault_reader.read_note("spot_market/02_provinces/daily-sources.md") == "note body"
+    for refused in ("hermes/inbox/x.md", "inbox/x.md",
+                    "sources/2026/12/2026-12-05-a-7.md", "daily/2026-12-05-入库.md",
+                    "认知/_drafts/2026-W49.md"):
+        assert vault_reader.read_note(refused) == "", refused
 
 
-# ── 5. Librarian job + auth alert ────────────────────────────────────────────
+# ── 5. Auth alert: once per outage, shared by the interactive path and the job ──
 
-def test_vault_alert_needed_rule():
-    from services.hermes.app import _vault_alert_needed
-    assert _vault_alert_needed(0, {"count": 3, "last_error": "HTTPError: 400 invalid_grant"})
-    assert _vault_alert_needed(0, {"count": 1, "last_error": "401 Unauthorized"})
-    assert _vault_alert_needed(0, {"count": 1, "last_error": "Access TOKEN expired"})
-    assert not _vault_alert_needed(3, {"count": 5, "last_error": "invalid_grant"})
-    assert not _vault_alert_needed(0, {"count": 0, "last_error": "invalid_grant"})
-    assert not _vault_alert_needed(0, {"count": 2, "last_error": "timeout talking to graph"})
-    assert not _vault_alert_needed(0, {"count": 2, "last_error": None})
+class _SettingsDB:
+    """In-memory hermes_settings + doc row; real vault_ledger SQL runs against it."""
+
+    def __init__(self):
+        self.settings = {}
+
+    def connect(self, *a, **k):
+        return _SettingsConn(self)
 
 
-def test_auth_failure_alert_sent_once(monkeypatch):
+class _SettingsCur:
+    def __init__(self, db):
+        self.db, self._rows, self.description = db, [], None
+
+    def execute(self, sql, params=None):
+        s = " ".join(sql.split())
+        st = self.db.settings
+        if s.startswith("SELECT id, title"):
+            self.description = [(c,) for c in _DOC_COLS]
+            self._rows = [_ROW]
+        elif s.startswith("SELECT value FROM hermes_settings"):
+            self._rows = [(st[params[0]],)] if params[0] in st else []
+        elif s.startswith("INSERT INTO hermes_settings") and "RETURNING" in s:
+            st["vault_write_failures"] = str(int(st.get("vault_write_failures") or 0) + 1)
+            self._rows = [(st["vault_write_failures"],)]
+        elif s.startswith("INSERT INTO hermes_settings"):
+            st[params[0]] = params[1]
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        pass
+
+
+class _SettingsConn:
+    def __init__(self, db):
+        self.db = db
+
+    def cursor(self):
+        return _SettingsCur(self.db)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+_ALERT = "知识库写入失败（OneDrive 授权过期）— 运行 scripts/reauth_onedrive_hermes.py"
+
+
+@pytest.fixture
+def auth_env(monkeypatch):
     import psycopg2
-    from services.hermes import app as happ
-    from services.knowledge_pool import librarian, vault_ledger
+    from services.knowledge_pool import librarian, vault_writer
+    db = _SettingsDB()
+    monkeypatch.setenv("PGURL", "postgresql://fake")
+    monkeypatch.setattr(psycopg2, "connect", db.connect)
 
-    states = iter([
-        {"count": 0, "last_error": None},                    # run 1 before
-        {"count": 3, "last_error": "HTTPError 400: invalid_grant"},  # run 1 after
-        {"count": 3, "last_error": "HTTPError 400: invalid_grant"},  # run 2 before
-        {"count": 5, "last_error": "HTTPError 400: invalid_grant"},  # run 2 after
-    ])
-    settings = {}
-    monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: _Conn(None))
-    monkeypatch.setattr(vault_ledger, "failure_state", lambda conn: next(states))
-    monkeypatch.setattr(vault_ledger, "set_setting",
-                        lambda conn, k, v: settings.__setitem__(k, v))
-    monkeypatch.setattr(librarian, "run", lambda pg, key: {"written": 0, "failed": 3})
+    def _fail(doc, summary, channel=None, origin=None, sender=""):
+        vault_writer.last_error = "HTTPError 400: invalid_grant (refresh token expired)"
+        return None
+    monkeypatch.setattr(vault_writer, "write_source_note", _fail)
+
+    def _run(pg, key):  # the nightly run hits the same dead token
+        from services.knowledge_pool import vault_ledger
+        vault_ledger.bump_failure(db.connect(), "HTTPError 400: invalid_grant")
+        return {"written": 0, "failed": 1}
+    monkeypatch.setattr(librarian, "run", _run)
+    _patch_file_ingest(monkeypatch)
 
     sent = []
 
@@ -253,11 +368,49 @@ def test_auth_failure_alert_sent_once(monkeypatch):
         def send_text(self, open_id, text):
             sent.append((open_id, text))
 
-    happ._run_librarian_job("postgresql://fake", "k", _Feishu(), "ou_owner")
-    happ._run_librarian_job("postgresql://fake", "k", _Feishu(), "ou_owner")
-    assert sent == [("ou_owner",
-                     "知识库写入失败（OneDrive 授权过期）— 运行 scripts/reauth_onedrive_hermes.py")]
-    assert json.loads(settings["librarian_last_run"]) == {"written": 0, "failed": 3}
+    agent = _agent()
+    from services.hermes import app as happ
+    agent.vault_alert = happ._vault_alert_sender(_Feishu(), "ou_owner")
+    return dict(db=db, sent=sent, agent=agent, feishu=_Feishu(), app=happ)
+
+
+def test_auth_alert_once_interactive_then_nightly_then_rearmed(auth_env):
+    from services.knowledge_pool import vault_ledger
+    e = auth_env
+    # (a) interactive failure first: count 0 -> 1 with invalid_grant -> exactly one alert
+    reply = e["agent"].ingest_file_to_kb("a.pdf", b"x", note_origin="OneDrive/x", sender="ou_9")
+    assert "📒" not in reply
+    assert e["db"].settings["vault_write_failures"] == "1"
+    assert e["sent"] == [("ou_owner", _ALERT)]
+    # (b) nightly job afterwards (count 1 -> 2, still auth) -> no second alert
+    stats = e["app"]._run_librarian_job("postgresql://fake", "k", e["feishu"], "ou_owner")
+    assert stats == {"written": 0, "failed": 1}
+    assert json.loads(e["db"].settings["librarian_last_run"]) == stats
+    assert e["sent"] == [("ou_owner", _ALERT)]
+    # a second interactive failure in the same outage -> still one alert
+    e["agent"].ingest_file_to_kb("b.pdf", b"y", note_origin="OneDrive/x")
+    assert len(e["sent"]) == 1
+    # (c) re-auth clears failures (and the flag) -> the next auth failure alerts again
+    vault_ledger.clear_failures(e["db"].connect())
+    assert e["db"].settings["vault_auth_alerted"] == ""
+    e["agent"].ingest_file_to_kb("c.pdf", b"z", note_origin="OneDrive/x")
+    assert e["sent"] == [("ou_owner", _ALERT), ("ou_owner", _ALERT)]
+
+
+def test_nightly_job_alerts_when_only_it_sees_the_auth_failure(auth_env):
+    e = auth_env
+    e["app"]._run_librarian_job("postgresql://fake", "k", e["feishu"], "ou_owner")
+    e["app"]._run_librarian_job("postgresql://fake", "k", e["feishu"], "ou_owner")
+    assert e["sent"] == [("ou_owner", _ALERT)]
+
+
+def test_no_alert_for_non_auth_failures(auth_env):
+    from services.knowledge_pool import vault_ledger
+    conn = auth_env["db"].connect()
+    vault_ledger.bump_failure(conn, "ReadTimeout talking to graph")
+    assert vault_ledger.maybe_alert_auth(conn, lambda t: auth_env["sent"].append(t)) is False
+    assert vault_ledger.maybe_alert_auth(conn, None) is False
+    assert auth_env["sent"] == []
 
 
 def test_librarian_job_never_raises(monkeypatch):
