@@ -4,7 +4,8 @@
     python -m services.option_engine.run_weekly_brief [--date 2026-12-07]
 
 One pass, stages in order: extract (Stage 2, skipped) → snapshot
-(batch.run_screen) → signals (deterministic weekly signal cards) → trading
+(batch.run_screen in a run_option_batch --screen child process) → signals
+(deterministic weekly signal cards) → trading
 (signal-driven action cards + the existing trading sweep) → investment
 (investment sweep + IRR ranking table) → score (Stage 4, skipped) → brief
 (upsert ``reports.weekly_brief`` by iso_week).
@@ -25,15 +26,17 @@ import argparse
 import json
 import logging
 import os
+import re
+import subprocess
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from sqlalchemy import text  # noqa: E402
 
-from services.option_engine import batch  # noqa: E402
 from services.option_engine.scout import (  # noqa: E402
     scans_investment, scans_signals, scout, store,
 )
@@ -42,8 +45,15 @@ from shared.investment_assumptions import load_from_db  # noqa: E402
 
 log = logging.getLogger(__name__)
 
-_DDL_PATH = (Path(__file__).resolve().parents[2]
-             / "db" / "ddl" / "reports" / "weekly_brief.sql")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DDL_PATH = _REPO_ROOT / "db" / "ddl" / "reports" / "weekly_brief.sql"
+
+# Snapshot screen runs as a child process (OOM / hang isolation).
+SCREEN_TIMEOUT_S = 5400
+SCREEN_CMD = [sys.executable, "-m", "services.option_engine.run_option_batch",
+              "--screen", "--paths", "200"]
+_SCREEN_DONE_RE = re.compile(r"screen done: (\d+) valued, (\d+) skipped")
+_SNAPSHOT_ASOF_SQL = "SELECT max(asof_date) FROM marketdata.option_value_snapshot"
 
 DEFAULT_STAGES = ("snapshot", "signals", "trading", "investment")
 STAGE_ORDER = ("extract", "snapshot", "signals", "trading", "investment",
@@ -133,8 +143,7 @@ def _asof(eng) -> dict:
         "fundamentals": _scalar(
             eng, "SELECT (max(datetime) AT TIME ZONE 'Asia/Shanghai')::date "
                  "FROM marketdata.spot_fundamentals_hourly"),
-        "snapshot": _scalar(
-            eng, "SELECT max(asof_date) FROM marketdata.option_value_snapshot"),
+        "snapshot": _scalar(eng, _SNAPSHOT_ASOF_SQL),
     }
 
 
@@ -185,12 +194,19 @@ def _entries(eng, saved_ids: list, carried_ids: list) -> list[dict]:
 
 # ── stages ───────────────────────────────────────────────────────────────────
 
+class StageFailed(Exception):
+    """A stage's own verdict; its message is the stage reason verbatim."""
+
+
 def _run_stage(stages: dict, name: str, fn) -> None:
     """Record ``{"status","reason","asof"}``; catches everything, never re-raises."""
     try:
         res = fn() or {}
         stages[name] = {"status": "ok", "reason": res.get("reason"),
                         "asof": res.get("asof")}
+    except StageFailed as exc:
+        log.warning("stage %s failed: %s", name, exc)
+        stages[name] = {"status": "failed", "reason": str(exc), "asof": None}
     except Exception as exc:     # MemoryError is an Exception subclass too
         log.warning("stage %s failed: %s", name, exc)
         stages[name] = {"status": "failed",
@@ -206,14 +222,46 @@ def _add_ids(ctx: dict, key: str, res: dict) -> None:
     ctx[key + "_carried"].extend(res.get("carried_ids") or [])
 
 
+def _last_line(s: str | None) -> str:
+    lines = [ln.strip() for ln in (s or "").splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
 def _stage_snapshot(eng, ctx):
-    rows = batch.run_screen(eng, n_paths=200)
-    ok = sum(1 for r in rows if "skipped" not in r)
-    skipped = len(rows) - ok
-    if rows and ok == 0:
-        raise RuntimeError(f"0 cells written, {skipped} skipped")
-    return {"reason": f"cells ok={ok} skipped={skipped}",
-            "asof": ctx["run_date"].isoformat()}
+    """batch.run_screen in a CHILD process (the existing run_option_batch
+    --screen CLI): an OOM SIGKILL or a hang kills only the child, so the
+    later stages still run and the brief row is still written."""
+    before = _scalar(eng, _SNAPSHOT_ASOF_SQL)
+    try:
+        proc = subprocess.run(SCREEN_CMD, cwd=str(_REPO_ROOT),
+                              timeout=SCREEN_TIMEOUT_S,
+                              capture_output=True, text=True)
+    except subprocess.TimeoutExpired:
+        raise StageFailed(f"timeout after {SCREEN_TIMEOUT_S} s") from None
+    snap_asof = _scalar(eng, _SNAPSHOT_ASOF_SQL)
+    if proc.returncode != 0:
+        oom = " (OOM?)" if proc.returncode in (-9, 137) else ""
+        tail = _last_line(proc.stderr)
+        raise StageFailed(f"exit {proc.returncode}{oom}"
+                           + (f": {tail}" if tail else ""))
+    m = _SCREEN_DONE_RE.search(proc.stdout or "")
+    if m:
+        ok, skipped = int(m.group(1)), int(m.group(2))
+        if ok == 0:
+            raise StageFailed(f"0 cells written, {skipped} skipped")
+        reason = f"cells ok={ok} skipped={skipped}"
+    else:
+        reason = None
+        # No counts in the output: fall back to "did the snapshot advance".
+        # batch stamps asof_date = date.today() in the container (UTC), which
+        # is a day behind the CST run date at the Sunday 20:00 UTC run — so
+        # compare with the pre-run max and the process-local today, not run_date.
+        today = date.today().isoformat()
+        if snap_asof is None or not (snap_asof >= today
+                                     or (before is not None and snap_asof > before)):
+            raise StageFailed(f"snapshot asof {snap_asof} did not advance "
+                               f"(before {before}, today {today})")
+    return {"reason": reason, "asof": snap_asof}
 
 
 def _stage_signals(eng, ctx):
@@ -284,7 +332,7 @@ def run(eng, run_date: date | None = None, client=None,
         stages=DEFAULT_STAGES) -> dict:
     """Run the requested stages and upsert the brief row; returns the row as
     written (``stages["brief"]`` is ``failed`` when the write raised)."""
-    run_date = run_date or date.today()
+    run_date = run_date or datetime.now(ZoneInfo("Asia/Shanghai")).date()
     ws, we, iso = scans_signals.brief_week(run_date)
     if client is None and is_llm_available():
         try:

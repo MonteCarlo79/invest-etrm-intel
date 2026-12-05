@@ -46,6 +46,7 @@ COPY services/deal_structurer/ ./services/deal_structurer/
 COPY db/ddl/marketdata/deal_committee.sql ./db/ddl/marketdata/deal_committee.sql
 COPY db/ddl/marketdata/option_value_snapshot.sql ./db/ddl/marketdata/option_value_snapshot.sql
 COPY db/ddl/marketdata/option_opportunity_cards.sql ./db/ddl/marketdata/option_opportunity_cards.sql
+COPY db/ddl/marketdata/option_opportunity_cards_kind_migration.sql ./db/ddl/marketdata/option_opportunity_cards_kind_migration.sql
 COPY db/ddl/reports/weekly_brief.sql ./db/ddl/reports/weekly_brief.sql
 COPY services/knowledge_pool/  ./services/knowledge_pool/
 # headless agents dispatched via services.hermes.market_agent_bridge

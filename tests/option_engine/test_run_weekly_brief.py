@@ -2,6 +2,8 @@
 from datetime import date
 from pathlib import Path
 
+import subprocess
+
 import pytest
 
 from services.option_engine import run_weekly_brief as wb
@@ -37,8 +39,14 @@ CARD_ROWS = {
 @pytest.fixture
 def stubs(monkeypatch):
     calls = {"written": [], "process": [], "sweeps": []}
-    monkeypatch.setattr(wb.batch, "run_screen",
-                        lambda eng, **k: [{"province": "山东"}, {"skipped": "x", "reason": "r"}])
+    calls["screen"] = []
+
+    def screen(cmd, **k):
+        calls["screen"].append((cmd, k))
+        return subprocess.CompletedProcess(cmd, 0, stdout="  OK ...\nscreen done: 80 valued, 36 skipped\n",
+                                           stderr="")
+    monkeypatch.setattr(wb.subprocess, "run", screen)
+    monkeypatch.setattr(wb, "_scalar", lambda eng, sql: "2026-12-06")
     monkeypatch.setattr(wb.scans_signals, "scan_signals",
                         lambda eng, d: ([dict(SIG)], [{"province": "河北", "scan_key": "price_level_rt",
                                                         "reason": "5/7 days of data in week"}]))
@@ -87,15 +95,62 @@ def stubs(monkeypatch):
 
 
 def test_failed_stage_does_not_stop_later_stages(stubs, monkeypatch):
-    def boom(eng, **k):
-        raise MemoryError("OOM in screen")
-    monkeypatch.setattr(wb.batch, "run_screen", boom)
+    monkeypatch.setattr(wb.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, -9, stdout="", stderr="loading\nKilled\n"))
     row = wb.run(None, RUN_DATE, client=None)
     st = row["stages"]
-    assert st["snapshot"]["status"] == "failed" and "OOM" in st["snapshot"]["reason"]
+    assert st["snapshot"]["status"] == "failed"
+    assert st["snapshot"]["reason"] == "exit -9 (OOM?): Killed"
     assert st["signals"]["status"] == "ok" and st["trading"]["status"] == "ok"
+    assert st["investment"]["status"] == "ok"
+    assert row["content"]["investment"]["top"]
     assert st["brief"]["status"] == "ok"
     assert len(stubs["written"]) == 1 and stubs["written"][0]["iso_week"] == "2026-W49"
+
+
+def test_snapshot_exit_137_flagged_oom(stubs, monkeypatch):
+    monkeypatch.setattr(wb.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 137, stdout="", stderr=""))
+    row = wb.run(None, RUN_DATE, client=None)
+    assert row["stages"]["snapshot"]["reason"] == "exit 137 (OOM?)"
+
+
+def test_snapshot_success_runs_child_with_counts(stubs):
+    row = wb.run(None, RUN_DATE, client=None)
+    snap = row["stages"]["snapshot"]
+    assert snap == {"status": "ok", "reason": "cells ok=80 skipped=36", "asof": "2026-12-06"}
+    cmd, kw = stubs["screen"][0]
+    assert cmd[1:] == ["-m", "services.option_engine.run_option_batch", "--screen",
+                       "--paths", "200"]
+    assert kw["timeout"] == 5400 and kw["capture_output"] is True
+
+
+def test_snapshot_zero_cells_written_fails(stubs, monkeypatch):
+    monkeypatch.setattr(wb.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 0, stdout="screen done: 0 valued, 116 skipped\n", stderr=""))
+    row = wb.run(None, RUN_DATE, client=None)
+    assert row["stages"]["snapshot"] == {"status": "failed",
+                                         "reason": "0 cells written, 116 skipped", "asof": None}
+
+
+def test_snapshot_no_counts_and_asof_not_advanced_fails(stubs, monkeypatch):
+    monkeypatch.setattr(wb.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 0, stdout="", stderr=""))
+    monkeypatch.setattr(wb, "_scalar", lambda eng, sql: "2020-01-01")   # same before and after
+    row = wb.run(None, RUN_DATE, client=None)
+    assert row["stages"]["snapshot"]["status"] == "failed"
+    assert "did not advance" in row["stages"]["snapshot"]["reason"]
+
+
+def test_card_read_failure_downgrades_stage(stubs, monkeypatch):
+    def boom(eng, ids):
+        raise RuntimeError("db gone")
+    monkeypatch.setattr(wb, "_read_cards", boom)
+    row = wb.run(None, RUN_DATE, client=None)
+    st = row["stages"]
+    assert st["signals"]["status"] == "failed" and st["signals"]["reason"].startswith("card read:")
+    assert st["trading"]["status"] == "failed" and "db gone" in st["trading"]["reason"]
+    assert row["content"]["signals"] == [] and st["brief"]["status"] == "ok"
 
 
 def test_brief_includes_carried_cards(stubs):
@@ -141,11 +196,28 @@ def test_content_has_asof_and_assumptions(stubs):
 
 
 def test_snapshot_failed_investment_still_reports(stubs, monkeypatch):
-    monkeypatch.setattr(wb.batch, "run_screen",
-                        lambda eng, **k: (_ for _ in ()).throw(TimeoutError("timeout")))
+    def hang(cmd, **k):
+        raise subprocess.TimeoutExpired(cmd, k["timeout"])
+    monkeypatch.setattr(wb.subprocess, "run", hang)
     row = wb.run(None, RUN_DATE, client=None)
-    assert row["stages"]["snapshot"]["status"] == "failed"
-    assert row["stages"]["snapshot"]["asof"] is None
+    assert row["stages"]["snapshot"] == {"status": "failed",
+                                         "reason": "timeout after 5400 s", "asof": None}
+    assert row["stages"]["investment"]["status"] == "ok"
+    assert [r["province"] for r in row["content"]["investment"]["top"]] == ["山东"]
+
+
+def test_default_run_date_is_cst(stubs, monkeypatch):
+    from datetime import datetime as real_dt
+
+    class FakeDT(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            # Fri 2026-12-11 20:00 UTC = Sat 2026-12-12 04:00 CST: the CST date
+            # closes week W50 (ends Fri 12-11); a UTC date would give W49.
+            return real_dt(2026, 12, 11, 20, 0, tzinfo=wb.timezone.utc).astimezone(tz)
+    monkeypatch.setattr(wb, "datetime", FakeDT)
+    row = wb.run(None, None, client=None)
+    assert row["iso_week"] == "2026-W50" and row["content"]["week"]["end"] == "2026-12-11"
 
 
 def test_main_exit_1_when_row_not_written(stubs, monkeypatch):
@@ -188,9 +260,21 @@ def test_write_brief_upsert_keeps_sent_at(monkeypatch):
 
 
 def test_kind_migration_sql_present():
-    sql = (ROOT / "db/ddl/marketdata/option_opportunity_cards.sql").read_text(encoding="utf-8")
+    sql = (ROOT / "db/ddl/marketdata/option_opportunity_cards_kind_migration.sql").read_text(
+        encoding="utf-8")
+    assert "SET lock_timeout = '5s';" in sql
+    assert sql.index("lock_timeout") < sql.index("ALTER TABLE")
     assert "DROP CONSTRAINT IF EXISTS option_opportunity_cards_kind_check" in sql
+    assert "ADD CONSTRAINT option_opportunity_cards_kind_check" in sql
     assert "'signal'" in sql
+
+
+def test_cards_ddl_has_no_alter_but_inline_signal():
+    """store.ensure_table runs this file before every save — no ALTER (lock
+    churn); fresh tables still get 'signal' via the inline CHECK."""
+    sql = (ROOT / "db/ddl/marketdata/option_opportunity_cards.sql").read_text(encoding="utf-8")
+    assert "ALTER" not in sql.upper()
+    assert "kind IN ('permit','mna','trading','signal')" in sql
 
 
 def test_dockerfile_copies_ddl():
@@ -198,9 +282,12 @@ def test_dockerfile_copies_ddl():
     assert ("COPY db/ddl/marketdata/option_opportunity_cards.sql "
             "./db/ddl/marketdata/option_opportunity_cards.sql") in df
     assert "COPY db/ddl/reports/weekly_brief.sql ./db/ddl/reports/weekly_brief.sql" in df
+    assert ("COPY db/ddl/marketdata/option_opportunity_cards_kind_migration.sql "
+            "./db/ddl/marketdata/option_opportunity_cards_kind_migration.sql") in df
     ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "!db/ddl/marketdata/option_opportunity_cards.sql" in ignore
     assert "!db/ddl/reports/weekly_brief.sql" in ignore      # db/ is excluded from the context
+    assert "!db/ddl/marketdata/option_opportunity_cards_kind_migration.sql" in ignore
 
 
 def test_run_sweep_returns_card_and_carried_ids(monkeypatch):
