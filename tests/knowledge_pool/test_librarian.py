@@ -1,0 +1,301 @@
+"""Librarian run: source notes for new KB docs + daily 入库 digest (fake DB, fake uploads)."""
+import random
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from services.knowledge_pool import librarian as lib
+from services.knowledge_pool import vault_writer as vw
+
+UTC = timezone.utc
+NOW = datetime(2026, 12, 5, 18, 40, tzinfo=UTC)  # 02:40 CST 12-06
+
+
+# ── Fakes ────────────────────────────────────────────────────────────────────
+
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self._rows = []
+
+    def execute(self, sql, params=None):
+        c = self.conn
+        if c.broken:
+            raise RuntimeError("db down")
+        s = " ".join(sql.split())
+        c.calls.append(s)
+        if s.startswith("SELECT to_regclass"):
+            self._rows = [("staging.vault_notes" if c.ledger_ready else None,)]
+        elif s.startswith("SELECT id, created_at FROM staging.spot_knowledge_docs"):
+            start = params[0]
+            self._rows = [(d["id"], d["created_at"]) for d in c.docs
+                          if d["created_at"] > start and d.get("active") is not False]
+        elif s.startswith("SELECT id, file_name"):
+            ids = set(params[0])
+            self._rows = [tuple(d.get(k) for k in lib._DOC_COLS) for d in c.docs if d["id"] in ids]
+        elif s.startswith("SELECT summary_text FROM staging.kp_doc_summaries"):
+            t = c.kp.get(params[0])
+            self._rows = [(t,)] if t else []
+        elif s.startswith("SELECT chunk_text FROM staging.spot_knowledge_chunks"):
+            self._rows = [(t,) for t in c.chunks.get(params[0], [])[:8]]
+        elif s.startswith("SELECT path, doc_id, channel"):
+            self._rows = [(p, r["doc_id"], r["channel"], r["origin"], r["sender"], r["etag"])
+                          for p, r in c.ledger.items() if p in params[0]]
+        elif s.startswith("SELECT v.path"):
+            lo, hi = params
+            out = []
+            for p, r in sorted(c.ledger.items(), key=lambda kv: kv[1]["written_at"]):
+                if r["doc_id"] is None or not (lo <= r["written_at"] < hi):
+                    continue
+                d = next((x for x in c.docs if x["id"] == r["doc_id"]), {})
+                out.append((p, r["doc_id"], r["channel"], r["summary_state"], d.get("title"),
+                            d.get("province") or d.get("region_province"), d.get("category"),
+                            d.get("active")))
+            self._rows = out
+        # ledger (vault_ledger SQL)
+        elif s.startswith("INSERT INTO staging.vault_notes"):
+            path, doc_id, channel, origin, sender, etag, state = params
+            c.ledger[path] = dict(doc_id=doc_id, channel=channel, origin=origin, sender=sender,
+                                  etag=etag, summary_state=state, written_at=c.clock)
+            c.records += 1
+        elif s.startswith("SELECT doc_id FROM staging.vault_notes"):
+            noted = {r["doc_id"] for r in c.ledger.values()}
+            self._rows = [(d,) for d in params[0] if d in noted]
+        elif s.startswith("SELECT path, doc_id FROM staging.vault_notes"):
+            rows = [(p, r["doc_id"]) for p, r in c.ledger.items()
+                    if r["summary_state"] == "pending" and r["doc_id"] is not None]
+            self._rows = rows[: params[0]]
+        elif s.startswith("SELECT value FROM hermes_settings"):
+            k = params[0]
+            self._rows = [(c.settings[k],)] if k in c.settings else []
+        elif s.startswith("INSERT INTO hermes_settings") and "RETURNING" in s:
+            n = int(c.settings.get("vault_write_failures") or 0) + 1
+            c.settings["vault_write_failures"] = str(n)
+            self._rows = [(str(n),)]
+        elif s.startswith("INSERT INTO hermes_settings"):
+            c.settings[params[0]] = params[1]
+        else:
+            raise AssertionError(f"unexpected SQL: {s[:80]}")
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        pass
+
+
+class FakeConn:
+    def __init__(self):
+        self.docs, self.kp, self.chunks = [], {}, {}
+        self.ledger, self.settings, self.calls = {}, {}, []
+        self.clock = NOW
+        self.ledger_ready = True
+        self.broken = False
+        self.records = 0
+        self.closed = False
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+class FakeLLM:
+    def __init__(self, text="核心观点：测试。关键数据：1 GW。"):
+        self.calls = []
+        self.messages = SimpleNamespace(create=self._create)
+        self._text = text
+
+    def _create(self, **kw):
+        self.calls.append(kw)
+        return SimpleNamespace(content=[SimpleNamespace(text=self._text)])
+
+
+def _doc(i, created_at, **kw):
+    d = dict(id=i, file_name=f"f{i}.pdf", category="policy", title=f"文档{i}",
+             created_at=created_at, source_name=None, province="", region_province=None,
+             published_at=None, ai_summary=None, active=True)
+    d.update(kw)
+    return d
+
+
+@pytest.fixture
+def env(monkeypatch):
+    conn = FakeConn()
+    notes, uploads = [], []
+
+    def fake_write(doc, summary, channel=None, origin=None, sender=""):
+        notes.append(dict(doc_id=doc["id"], summary=summary, channel=channel, origin=origin))
+        if env.upload_ok:
+            area, fn = vw.source_note_path(doc)
+            return {"path": f"{area}/{fn}", "etag": f"e{doc['id']}"}
+        return None
+
+    def fake_upload(area, filename, text):
+        uploads.append(dict(path=f"{area}/{filename}", text=text))
+        return {"path": f"{area}/{filename}", "etag": "d1"} if env.upload_ok else None
+
+    monkeypatch.setattr(vw, "write_source_note", fake_write)
+    monkeypatch.setattr(vw, "_upload_item", fake_upload)
+    monkeypatch.setattr(lib, "_connect", lambda pg_url: conn)
+    env = SimpleNamespace(conn=conn, notes=notes, uploads=uploads, upload_ok=True)
+    return env
+
+
+def _run(env, client=None, now=NOW):
+    return lib.run("postgresql://fake", "", now=now, client=client)
+
+
+# ── Tests ────────────────────────────────────────────────────────────────────
+
+def test_first_run_sets_start_and_ignores_older_docs(env):
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=30), ai_summary="旧"),
+                     _doc(2, NOW - timedelta(hours=2), ai_summary="新")]
+    out = _run(env)
+    assert env.conn.settings[lib.START_KEY] == (NOW - timedelta(hours=24)).isoformat()
+    assert out["written"] == 1 and out["overflow"] == 0
+    assert [n["doc_id"] for n in env.notes] == [2]
+    assert env.conn.closed
+
+
+def test_summary_order_prefers_kp_summary_then_ai_summary_then_own(env):
+    c = env.conn
+    c.kp = {1: "KP摘要"}
+    c.chunks = {1: ["x"], 2: ["y"], 3: ["正文一", "正文二"]}
+    llm, budget = FakeLLM("OWN"), {"own": 5}
+    assert lib.resolve_summary(c, _doc(1, NOW, ai_summary="AI摘要"), llm, budget) == "KP摘要"
+    assert lib.resolve_summary(c, _doc(2, NOW, ai_summary="AI摘要"), llm, budget) == "AI摘要"
+    assert lib.resolve_summary(c, _doc(3, NOW), llm, budget) == "OWN"
+    assert budget["own"] == 4 and len(llm.calls) == 1
+    call = llm.calls[0]
+    assert call["model"] == "claude-haiku-4-5-20251001" and call["max_tokens"] == 300
+    prompt = call["messages"][0]["content"]
+    assert "120" in prompt and "核心观点" in prompt and "关键数据" in prompt and "正文二" in prompt
+
+
+def test_doc_without_summary_or_chunks_gets_pending_note(env):
+    env.conn.docs = [_doc(7, NOW - timedelta(hours=1), ingest_status="failed")]
+    llm = FakeLLM()
+    out = _run(env, client=llm)
+    assert out["written"] == 1 and out["pending_summary"] == 1
+    assert env.notes[0]["summary"] is None
+    (row,) = env.conn.ledger.values()
+    assert row["summary_state"] == "pending" and row["doc_id"] == 7
+    assert llm.calls == []
+
+
+def test_cap_300_oldest_first_and_overflow_reported(env):
+    start = NOW - timedelta(days=7)
+    env.conn.settings[lib.START_KEY] = start.isoformat()
+    docs = [_doc(i, start + timedelta(minutes=i + 1), ai_summary="s") for i in range(1400)]
+    random.Random(3).shuffle(docs)
+    env.conn.docs = docs
+    out = _run(env)
+    assert out["written"] == 300 and out["overflow"] == 1100
+    assert [n["doc_id"] for n in env.notes] == list(range(300))
+    out2 = _run(env)  # the rest carries over
+    assert out2["written"] == 300 and out2["overflow"] == 800
+    assert [n["doc_id"] for n in env.notes[300:]] == list(range(300, 600))
+
+
+def test_second_run_same_night_writes_nothing_new(env):
+    env.conn.docs = [_doc(i, NOW - timedelta(hours=1, minutes=i), ai_summary="s") for i in range(3)]
+    first = _run(env)
+    second = _run(env)
+    assert first["written"] == 3 and second["written"] == 0
+    assert len(env.notes) == 3 and len(env.conn.ledger) == 3 and env.conn.records == 3
+    digests = [u for u in env.uploads if u["path"].startswith("daily/")]
+    assert len(digests) == 2 and digests[0]["path"] == digests[1]["path"] == "daily/2026-12-06-入库.md"
+    assert all(digests[1]["text"].count(f"|文档{i}]]") == 1 for i in range(3))  # full list re-read
+    assert second["digest_path"] == "daily/2026-12-06-入库.md"
+
+
+def test_upload_failure_counts_and_skips_ledger_and_run_finishes(env):
+    env.upload_ok = False
+    env.conn.docs = [_doc(i, NOW - timedelta(hours=1, minutes=i), ai_summary="s") for i in range(4)]
+    out = _run(env)
+    assert out["failed"] == 4 and out["written"] == 0
+    assert env.conn.records == 0 and env.conn.ledger == {}
+    assert int(env.conn.settings["vault_write_failures"]) >= 4
+    assert out["digest_path"] is None and "error" not in out
+
+
+def test_success_clears_failure_counter(env):
+    env.conn.settings["vault_write_failures"] = "5"
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s")]
+    _run(env)
+    assert env.conn.settings["vault_write_failures"] == "0"
+
+
+def test_digest_groups_by_province_with_unclassified_last():
+    written = [
+        dict(path="sources/2026/12/a-1.md", title="甲", province="", category="news", channel="news"),
+        dict(path="sources/2026/12/b-2.md", title="乙", province="山东", category="policy",
+             channel="feishu_doc"),
+        dict(path="sources/2026/12/c-3.md", title="丙", province="广东", category="policy",
+             channel="news", active=False),
+        dict(path="sources/2026/12/d-4.md", title="丁", province="山东", category="", channel="other",
+             summary_state="pending"),
+    ]
+    text = lib.render_daily_digest("2026-12-06", written, overflow=12, failures=2,
+                                   by_channel={"news": 2, "feishu_doc": 1, "other": 1})
+    assert text.startswith("---\nnote_type: daily\ndate: 2026-12-06\ncreated: ")
+    assert "## 概览" in text and "news: 2" in text and "12" in text and "失败" in text
+    i_gd, i_sd, i_none = text.index("\n### 广东"), text.index("\n### 山东"), text.index("\n### 未分类")
+    assert i_none > max(i_gd, i_sd)
+    assert "[[sources/2026/12/b-2|乙]]" in text
+    assert "来源已停用" in text.split("\n### 广东")[1].split("\n### ")[0]
+    assert "#### policy" in text
+
+
+def test_own_summary_budget_is_respected(env):
+    env.conn.docs = [_doc(i, NOW - timedelta(hours=2) + timedelta(seconds=i)) for i in range(61)]
+    env.conn.chunks = {i: ["正文"] for i in range(61)}
+    llm = FakeLLM()
+    out = _run(env, client=llm)
+    assert len(llm.calls) == lib.MAX_OWN_SUMMARIES == 60
+    assert out["written"] == 61 and out["pending_summary"] == 1
+    assert env.notes[-1]["doc_id"] == 60 and env.notes[-1]["summary"] is None
+
+
+def test_pending_notes_completed_before_new_docs_only_if_etag_current(env, monkeypatch):
+    c = env.conn
+    old = NOW - timedelta(days=2)
+    c.settings[lib.START_KEY] = (NOW - timedelta(days=3)).isoformat()
+    c.docs = [_doc(1, old), _doc(2, old), _doc(3, NOW - timedelta(hours=1))]
+    c.chunks = {1: ["a"], 2: ["b"], 3: ["c"]}
+    c.ledger = {
+        "sources/x-1.md": dict(doc_id=1, channel="hermes_url", origin="http://u", sender="张三",
+                               etag="E1", summary_state="pending", written_at=old),
+        "sources/x-2.md": dict(doc_id=2, channel="news", origin="o", sender="",
+                               etag="E2", summary_state="pending", written_at=old),
+    }
+    monkeypatch.setattr(lib, "_remote_etag", lambda path: {"sources/x-1.md": "E1"}.get(path, "EDITED"))
+    llm = FakeLLM("补全摘要")
+    out = _run(env, client=llm)
+    completed = [u for u in env.uploads if u["path"] == "sources/x-1.md"]
+    assert len(completed) == 1 and "补全摘要" in completed[0]["text"] and "张三" in completed[0]["text"]
+    assert c.ledger["sources/x-1.md"]["summary_state"] == "done"
+    assert not any(u["path"] == "sources/x-2.md" for u in env.uploads)  # owner edited: left alone
+    assert out["completed"] == 1 and out["written"] == 1  # doc 3 is the only new doc
+
+
+def test_missing_ledger_table_or_db_down_returns_error_without_writing(env):
+    env.conn.ledger_ready = False
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s")]
+    out = _run(env)
+    assert "error" in out and env.notes == [] and out["written"] == 0
+    env.conn.ledger_ready, env.conn.broken = True, True
+    out = _run(env)
+    assert "error" in out and env.notes == []

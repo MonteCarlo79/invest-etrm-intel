@@ -1,0 +1,339 @@
+"""Nightly librarian: one Obsidian source note per new knowledge-base doc + a daily 入库 digest.
+
+Runs inside Hermes (ECS). One psycopg2 connection per run; every read ends its
+transaction. Never raises: fatal problems come back as stats["error"].
+"""
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from urllib.parse import quote
+
+from services.knowledge_pool import vault_ledger as vl
+from services.knowledge_pool import vault_writer as vw
+
+logger = logging.getLogger(__name__)
+
+MAX_NOTES = 300
+MAX_OWN_SUMMARIES = 60
+START_KEY = "librarian_start"
+DAILY_AREA = "daily"
+
+_CST = timezone(timedelta(hours=8))
+_GRAPH = "https://graph.microsoft.com/v1.0"
+_HAIKU = "claude-haiku-4-5-20251001"
+_MAX_CHUNKS = 8
+_MAX_PROMPT_CHARS = 6000
+_UNCLASSIFIED = "未分类"
+
+_DOC_COLS = ("id", "file_name", "category", "title", "created_at", "source_name",
+             "province", "region_province", "published_at", "ai_summary", "active")
+
+_Q_LEDGER_READY = "SELECT to_regclass('staging.vault_notes')"
+_Q_ELIGIBLE = (
+    "SELECT id, created_at FROM staging.spot_knowledge_docs "
+    "WHERE created_at > %s AND active IS DISTINCT FROM FALSE ORDER BY created_at, id"
+)
+_Q_DOCS = f"SELECT {', '.join(_DOC_COLS)} FROM staging.spot_knowledge_docs WHERE id = ANY(%s)"
+_Q_KP = (
+    "SELECT summary_text FROM staging.kp_doc_summaries "
+    "WHERE doc_id = %s AND COALESCE(summary_text, '') <> '' "
+    "ORDER BY synthesized_at DESC NULLS LAST, id DESC LIMIT 1"
+)
+_Q_CHUNKS = (
+    "SELECT chunk_text FROM staging.spot_knowledge_chunks "
+    "WHERE doc_id = %s ORDER BY page_no NULLS LAST, chunk_index LIMIT 8"
+)
+_Q_LEDGER_ROWS = (
+    "SELECT path, doc_id, channel, origin, sender, etag FROM staging.vault_notes "
+    "WHERE path = ANY(%s)"
+)
+_Q_DIGEST = (
+    "SELECT v.path, v.doc_id, v.channel, v.summary_state, d.title, "
+    "COALESCE(NULLIF(d.province, ''), d.region_province), d.category, d.active "
+    "FROM staging.vault_notes v LEFT JOIN staging.spot_knowledge_docs d ON d.id = v.doc_id "
+    "WHERE v.doc_id IS NOT NULL AND v.written_at >= %s AND v.written_at < %s "
+    "ORDER BY v.written_at, v.path"
+)
+
+_SUMMARY_PROMPT = (
+    "请用中文概括以下文档，不超过120字，分两部分：\n"
+    "核心观点：……\n关键数据：……（数字、电价、容量、日期；没有则写“无”）\n"
+    "只依据文档内容，不要补充外部信息。\n\n文档标题：{title}\n\n{text}"
+)
+
+
+# ── DB helpers ───────────────────────────────────────────────────────────────
+
+def _connect(pg_url: str):
+    import psycopg2
+    return psycopg2.connect(pg_url.replace("postgresql+psycopg2://", "postgresql://", 1))
+
+
+def _read(conn, sql, params=None) -> list:
+    """Run a SELECT and end the transaction (no idle-in-transaction sessions)."""
+    cur = conn.cursor()
+    try:
+        cur.execute(sql, params)
+        return cur.fetchall()
+    finally:
+        try:
+            cur.close()
+        except Exception:
+            pass
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def _ledger_ready(conn) -> bool:
+    rows = _read(conn, _Q_LEDGER_READY)
+    return bool(rows and rows[0][0])
+
+
+def _load_docs(conn, ids) -> dict:
+    if not ids:
+        return {}
+    return {r[0]: dict(zip(_DOC_COLS, r)) for r in _read(conn, _Q_DOCS, (list(ids),))}
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def _start_ts(conn, now: datetime) -> datetime:
+    raw = vl.get_setting(conn, START_KEY)
+    if raw:
+        try:
+            return _as_utc(datetime.fromisoformat(raw))
+        except ValueError:
+            logger.warning("librarian: bad %s=%r, resetting", START_KEY, raw)
+    start = now - timedelta(hours=24)
+    vl.set_setting(conn, START_KEY, start.isoformat())
+    return start
+
+
+# ── Public pieces ────────────────────────────────────────────────────────────
+
+def select_new_docs(conn, start_ts: datetime, limit: int) -> tuple[list[dict], int]:
+    """Active docs created after start_ts with no ledger row, oldest first; + overflow count."""
+    eligible = sorted(_read(conn, _Q_ELIGIBLE, (start_ts,)), key=lambda r: (_as_utc(r[1]), r[0]))
+    noted = vl.noted_doc_ids(conn, [r[0] for r in eligible])
+    ids = [r[0] for r in eligible if r[0] not in noted]
+    take = ids[:limit]
+    docs = _load_docs(conn, take)
+    return [docs[i] for i in take if i in docs], len(ids) - len(take)
+
+
+def resolve_summary(conn, doc: dict, client, budget: dict) -> Optional[str]:
+    """kp_doc_summaries → ai_summary → own Haiku summary (budgeted) → None."""
+    try:
+        rows = _read(conn, _Q_KP, (doc["id"],))
+        if rows and (rows[0][0] or "").strip():
+            return rows[0][0].strip()
+    except Exception as exc:
+        logger.warning("librarian: kp summary read failed (doc %s): %s", doc.get("id"), exc)
+    if (doc.get("ai_summary") or "").strip():
+        return doc["ai_summary"].strip()
+    if client is None or budget.get("own", 0) <= 0:
+        return None
+    try:
+        chunks = [r[0] for r in _read(conn, _Q_CHUNKS, (doc["id"],)) if (r[0] or "").strip()]
+    except Exception as exc:
+        logger.warning("librarian: chunk read failed (doc %s): %s", doc.get("id"), exc)
+        return None
+    if not chunks:
+        return None
+    budget["own"] -= 1
+    text = "\n\n".join(chunks[:_MAX_CHUNKS])[:_MAX_PROMPT_CHARS]
+    prompt = _SUMMARY_PROMPT.format(title=doc.get("title") or "", text=text)
+    try:
+        resp = client.messages.create(model=_HAIKU, max_tokens=300,
+                                      messages=[{"role": "user", "content": prompt}])
+        return (resp.content[0].text or "").strip() or None
+    except Exception as exc:
+        logger.warning("librarian: own summary failed (doc %s): %s", doc.get("id"), exc)
+        return None
+
+
+def render_daily_digest(day: str, written: list[dict], overflow: int, failures: int,
+                        by_channel: dict) -> str:
+    created = datetime.now(tz=_CST).isoformat(timespec="seconds")
+    lines = ["---", "note_type: daily", f"date: {day}", f"created: {created}", "---", "",
+             f"# {day} 入库", "", "## 概览", "",
+             f"- 新笔记: {len(written)}"]
+    for ch, n in sorted(by_channel.items(), key=lambda kv: (-kv[1], kv[0])):
+        lines.append(f"  - {ch}: {n}")
+    lines += [f"- 顺延到下次运行(超出上限): {overflow}", f"- 写入失败: {failures}", ""]
+
+    groups: dict = {}
+    for w in written:
+        prov = (w.get("province") or "").strip() or _UNCLASSIFIED
+        cat = (w.get("category") or "").strip() or _UNCLASSIFIED
+        groups.setdefault(prov, {}).setdefault(cat, []).append(w)
+
+    def _order(k):
+        return (k == _UNCLASSIFIED, k)
+
+    for prov in sorted(groups, key=_order):
+        lines += [f"### {prov}", ""]
+        for cat in sorted(groups[prov], key=_order):
+            lines.append(f"#### {cat}")
+            for w in groups[prov][cat]:
+                target = w["path"][:-3] if w["path"].endswith(".md") else w["path"]
+                title = " ".join((w.get("title") or "").split()).replace("|", "/").replace("]", ")")
+                title = title or target.rsplit("/", 1)[-1]
+                tags = []
+                if w.get("active") is False:
+                    tags.append("来源已停用")
+                if w.get("summary_state") == "pending":
+                    tags.append("摘要待生成")
+                suffix = f" · {' · '.join(tags)}" if tags else ""
+                lines.append(f"- [[{target}|{title}]] · {w.get('channel') or 'other'}{suffix}")
+            lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# ── Run ──────────────────────────────────────────────────────────────────────
+
+def _remote_etag(path: str) -> Optional[str]:
+    """Current eTag of a vault note via Graph; None when it cannot be read."""
+    try:
+        client = vw._client()
+        if client is None:
+            return None
+        enc = quote(f"{vw.VAULT_ROOT}/{path}", safe="/")
+        meta = client._get(f"{_GRAPH}/me/drive/root:/{enc}", params={"$select": "eTag"})
+        return meta.get("eTag")
+    except Exception as exc:
+        logger.warning("librarian: eTag read failed (%s): %s", path, exc)
+        return None
+
+
+class _Outcome:
+    """Failure counter bookkeeping: bump per failure, clear on success after a failure."""
+
+    def __init__(self, conn, stats):
+        self.conn, self.stats, self.need_clear = conn, stats, True
+
+    def ok(self):
+        if self.need_clear:
+            vl.clear_failures(self.conn)
+            self.need_clear = False
+
+    def fail(self, what: str, count: bool = True):
+        if count:
+            self.stats["failed"] += 1
+        vl.bump_failure(self.conn, f"vault upload failed: {what}")
+        self.need_clear = True
+
+
+def _complete_pending(conn, client, budget, outcome, stats) -> None:
+    pend = vl.pending_summaries(conn, MAX_OWN_SUMMARIES)
+    if not pend:
+        return
+    rows = {r[0]: r for r in _read(conn, _Q_LEDGER_ROWS, ([p["path"] for p in pend],))}
+    docs = _load_docs(conn, {p["doc_id"] for p in pend})
+    for p in pend:
+        row, doc = rows.get(p["path"]), docs.get(p["doc_id"])
+        if row is None or doc is None or doc.get("active") is False:
+            continue
+        path, doc_id, channel, origin, sender, etag = row
+        remote = _remote_etag(path)
+        if remote is None:
+            continue  # cannot verify the note is untouched: retry next run
+        if not etag or remote != etag:
+            # Owner edited the note: leave it alone, stop retrying.
+            vl.record(conn, path, doc_id, channel, origin, sender, etag, "done")
+            continue
+        summary = resolve_summary(conn, doc, client, budget)
+        if not summary:
+            continue
+        area, filename = path.rsplit("/", 1)
+        text = vw.render_source_note(doc, summary, channel or "other", origin or "", sender or "")
+        item = vw._upload_item(area, filename, text)
+        if not item:
+            outcome.fail(path)
+            continue
+        vl.record(conn, path, doc_id, channel, origin, sender, item.get("etag"), "done")
+        stats["completed"] += 1
+        outcome.ok()
+
+
+def _write_new(conn, docs, client, budget, outcome, stats) -> None:
+    for doc in docs:
+        summary = resolve_summary(conn, doc, client, budget)
+        channel, origin = vw.derive_channel(doc)
+        item = vw.write_source_note(doc, summary, channel=channel, origin=origin)
+        if not item:
+            outcome.fail(f"doc {doc['id']}")
+            continue
+        state = "done" if summary else "pending"
+        vl.record(conn, item["path"], doc["id"], channel, origin, "", item.get("etag"), state)
+        stats["written"] += 1
+        if state == "pending":
+            stats["pending_summary"] += 1
+        outcome.ok()
+
+
+def _digest_rows(conn, day_start: datetime) -> list[dict]:
+    rows = _read(conn, _Q_DIGEST, (day_start, day_start + timedelta(days=1)))
+    keys = ("path", "doc_id", "channel", "summary_state", "title", "province", "category", "active")
+    return [dict(zip(keys, r)) for r in rows]
+
+
+def _write_digest(conn, now: datetime, outcome, stats) -> None:
+    local = now.astimezone(_CST)
+    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    day = f"{local:%Y-%m-%d}"
+    written = _digest_rows(conn, day_start)
+    by_channel = dict(Counter(w.get("channel") or "other" for w in written))
+    text = render_daily_digest(day, written, stats["overflow"], stats["failed"], by_channel)
+    filename = f"{day}-入库.md"
+    item = vw._upload_item(DAILY_AREA, filename, text)
+    if not item:
+        outcome.fail(f"{DAILY_AREA}/{filename}", count=False)
+        return
+    stats["digest_path"] = item["path"]
+    outcome.ok()
+
+
+def run(pg_url: str, api_key: str, now: Optional[datetime] = None, client=None) -> dict:
+    stats = {"written": 0, "pending_summary": 0, "failed": 0, "overflow": 0,
+             "completed": 0, "digest_path": None}
+    now = _as_utc(now) if now else datetime.now(timezone.utc)
+    conn = None
+    try:
+        conn = _connect(pg_url)
+        if not _ledger_ready(conn):
+            stats["error"] = "staging.vault_notes missing — librarian not started"
+            logger.warning("librarian: %s", stats["error"])
+            return stats
+        if client is None and api_key:
+            try:
+                from shared.anthropic_client import make_client
+                client = make_client(api_key)
+            except Exception as exc:
+                logger.warning("librarian: no LLM client, notes stay pending: %s", exc)
+                client = None
+        start = _start_ts(conn, now)
+        budget = {"own": MAX_OWN_SUMMARIES}
+        outcome = _Outcome(conn, stats)
+        _complete_pending(conn, client, budget, outcome, stats)
+        docs, stats["overflow"] = select_new_docs(conn, start, MAX_NOTES)
+        _write_new(conn, docs, client, budget, outcome, stats)
+        _write_digest(conn, now, outcome, stats)
+    except Exception as exc:
+        logger.exception("librarian run failed")
+        stats["error"] = f"{type(exc).__name__}: {exc}"[:300]
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    logger.info("librarian: %s", stats)
+    return stats
