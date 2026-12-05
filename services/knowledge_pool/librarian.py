@@ -317,8 +317,9 @@ def _complete_pending(conn, client, budget, outcome, stats) -> None:
         info: dict = {}
         summary = resolve_summary(conn, doc, client, budget, info)
         if not summary:
-            if info.get("reason") != "budget":
+            if info.get("reason") == "empty":
                 # Nothing to summarise: keep the note as is, stop retrying.
+                # "budget" and "error" (transient LLM / chunk-read failure) stay pending.
                 outcome.record(path, doc_id, channel, origin, sender, etag, "done")
             continue
         area, filename = path.rsplit("/", 1)

@@ -474,6 +474,22 @@ def test_pending_row_waiting_for_own_summary_budget_stays_pending(env, monkeypat
     assert out["completed"] == 0 and c.ledger["sources/p-1.md"]["summary_state"] == "pending"
 
 
+def test_pending_row_whose_own_summary_errors_stays_pending(env, monkeypatch):
+    """A transient Haiku failure must not permanently close the row."""
+    class BrokenLLM(FakeLLM):
+        def _create(self, **kw):
+            raise RuntimeError("overloaded")
+    c = env.conn
+    old = NOW - timedelta(days=2)
+    c.settings[lib.START_KEY] = NOW.isoformat()
+    c.docs = [_doc(1, old)]
+    c.chunks = {1: ["正文"]}
+    c.ledger = {"sources/p-1.md": _ledger_row(1, old, state="pending")}
+    monkeypatch.setattr(lib, "_remote_etag", lambda path: "E")
+    out = _run(env, client=BrokenLLM())
+    assert out["completed"] == 0 and c.ledger["sources/p-1.md"]["summary_state"] == "pending"
+
+
 def test_existing_note_is_not_overwritten_and_ledgered_done(env):
     """I-3: the target path already exists in OneDrive -> no upload, ledger row with its eTag."""
     c = env.conn
