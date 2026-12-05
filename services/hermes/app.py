@@ -109,6 +109,7 @@ def _digest_spot_kb_docs(api_key: str, limit: int = 30) -> int:
 
 
 from shared.usage_meter import with_usage_tag as _with_usage_tag
+from services.hermes.investment_assumptions_job import _mirror_investment_assumptions
 
 
 # ── Library v1: default document ingest + nightly librarian ──────────────────
@@ -1017,6 +1018,17 @@ def create_app() -> FastAPI:
                 "owner_open_id": os.environ.get("FEISHU_OWNER_OPEN_ID", ""),
             },
             id="librarian_nightly",
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+
+        # Investment assumptions note → hermes_settings mirror: 18:50 UTC, after the librarian.
+        scheduler.add_job(
+            _with_usage_tag("investment_assumptions")(_mirror_investment_assumptions),
+            "cron",
+            hour=18, minute=50,
+            kwargs={"pg_url": _mengxi_pg_url},
+            id="investment_assumptions_mirror",
             max_instances=1,
             misfire_grace_time=3600,
         )
