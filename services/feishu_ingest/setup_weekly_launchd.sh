@@ -10,11 +10,11 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 DOMAIN="gui/$(id -u)"
 PY="${BESS_VENV:-$HOME/.venvs/bess-platform}/bin/python"
-LOG="$HOME/feishu-ingest/logs/weekly_launchd.log"
 
 # install LABEL MODE WEEKDAYS(space-separated)
 install() {
   local LABEL="$1" MODE="$2" DAYS="$3"
+  local LOG="$HOME/feishu-ingest/logs/${LABEL##*.}_launchd.log"
   local PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 && launchctl bootout "$DOMAIN/$LABEL"
   if [ "${REMOVE:-0}" = 1 ]; then rm -f "$PLIST"; echo "Removed $LABEL"; return; fi

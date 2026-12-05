@@ -260,6 +260,9 @@ def main() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         log("another sync is running; exit")
+        if mode == "full":  # a still-running daily must not silently cost the week's 官方 refresh
+            notify("飞书周同步未运行：日同步仍在进行 — 稍后手动运行 weekly_sync.py --mode full")
+            return 3
         return 0
     now = datetime.now()
     wk = H / f"logs/weekly/{now:%Y-%m-%d}"

@@ -33,3 +33,21 @@ def test_offline_exits_2_before_feishu(monkeypatch, tmp_path):
     monkeypatch.setattr(ws, "sessions_ok", lambda *a: pytest.fail("touched Feishu"))
     monkeypatch.setattr(sys, "argv", ["weekly_sync.py", "--mode", "daily"])
     assert ws.main() == 2
+
+
+@pytest.mark.parametrize("mode,code,notified", [("full", 3, True), ("daily", 0, False)])
+def test_lock_contention(monkeypatch, tmp_path, mode, code, notified):
+    import fcntl
+    import services.wecom_nominations.run_daily as rd
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setattr(ws, "H", tmp_path)
+    monkeypatch.setattr(ws, "LOG", tmp_path / "w.log")
+    monkeypatch.setattr(rd, "wait_for_network", lambda *a, **k: True)
+    msgs = []
+    monkeypatch.setattr(ws, "notify", msgs.append)
+    monkeypatch.setattr(ws, "sessions_ok", lambda *a: pytest.fail("ran despite lock"))
+    held = open(tmp_path / "logs/weekly.lock", "w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    monkeypatch.setattr(sys, "argv", ["weekly_sync.py", "--mode", mode])
+    assert ws.main() == code
+    assert bool(msgs) == notified
