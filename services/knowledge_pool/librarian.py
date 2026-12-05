@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
 
+from services.knowledge_pool import beliefs
 from services.knowledge_pool import librarian_rules as lr
 from services.knowledge_pool import vault_ledger as vl
 from services.knowledge_pool import vault_writer as vw
@@ -475,6 +476,9 @@ def run(pg_url: str, api_key: str, now: Optional[datetime] = None, client=None) 
         budget = {"own": rules.params["max_own_summaries"]}
         outcome = _Outcome(conn, stats)
         _complete_pending(conn, client, budget, outcome, stats, rules.params["max_notes"], block)
+        stats["beliefs"] = beliefs.merge_reviewed(conn)
+        for err in stats["beliefs"].get("errors") or []:
+            outcome.fail(f"认知合并: {err}"[:300])
         docs, stats["overflow"] = select_new_docs(conn, start, rules.params["max_notes"])
         _write_new(conn, docs, client, budget, outcome, stats, block)
         _write_digest(conn, now, outcome, stats)

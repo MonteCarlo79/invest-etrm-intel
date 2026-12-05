@@ -209,3 +209,329 @@ def test_report_section(env):
     assert "p]]" not in text.split("## 图书管理员的问题")[1].replace("proposed", "")
     assert "待确认规则: 2 条" in text
     assert "问题甲" in text and "规则乙" in text and "来源丙" in text
+
+
+# ── Task 4: merge reviewed drafts into 认知 pages + agent_memory mirror ─────────
+
+class _HTTPError(Exception):
+    def __init__(self, status):
+        super().__init__(f"{status} error")
+        self.response = SimpleNamespace(status_code=status)
+
+
+ROOT = vw.VAULT_ROOT
+
+
+class MergeGraph:
+    """In-memory vault: {vault-relative path: text}; eTags bump on every write."""
+
+    def __init__(self):
+        self.files, self.etags, self.reads, self.moves = {}, {}, [], []
+        self.list_error = None
+        self.read_errors = set()
+        self._n = 0
+
+    def put(self, path, text):
+        self._n += 1
+        self.files[path] = text
+        self.etags[path] = f"etag{self._n}"
+
+    def _rel(self, full):
+        assert full.startswith(ROOT + "/")
+        return full[len(ROOT) + 1:]
+
+    def list_items(self, folder):
+        if self.list_error:
+            raise self.list_error
+        rel = self._rel(folder) + "/"
+        out = [{"name": p[len(rel):], "file": {}} for p in self.files
+               if p.startswith(rel) and "/" not in p[len(rel):]]
+        if not out and not any(p.startswith(rel) for p in self.files):
+            raise _HTTPError(404)
+        return out
+
+    def _get(self, url, params=None):
+        from urllib.parse import unquote
+        rel = unquote(url.split("/me/drive/root:/", 1)[1])
+        rel = self._rel(rel)
+        if rel not in self.files:
+            raise _HTTPError(404)
+        return {"eTag": self.etags[rel]}
+
+    def read_file_by_path(self, full):
+        rel = self._rel(full)
+        self.reads.append(rel)
+        if rel in self.read_errors:
+            raise _HTTPError(500)
+        if rel not in self.files:
+            raise _HTTPError(404)
+        return self.files[rel].encode()
+
+    def move_item(self, full, dest):
+        rel, d = self._rel(full), self._rel(dest)
+        self.moves.append((rel, d))
+        text = self.files.pop(rel)
+        self.etags.pop(rel)
+        self.put(f"{d}/{rel.rsplit('/', 1)[1]}", text)
+        return {}
+
+
+class MemCursor:
+    def __init__(self, conn):
+        self.conn, self._rows = conn, []
+
+    def execute(self, sql, params=None):
+        s = " ".join(sql.split())
+        c = self.conn
+        if c.fail_insert and s.startswith("INSERT INTO marketdata.agent_memory"):
+            raise RuntimeError("db down")
+        if s.startswith("INSERT INTO marketdata.agent_memory"):
+            app, subject, content, source, app2, source2 = params
+            assert (app, source) == (app2, source2)
+            if not any(r["app"] == app and r["source"] == source and r["active"] for r in c.memory):
+                c.memory.append(dict(id=len(c.memory) + 1, app=app, category="approved_belief",
+                                     subject=subject, content=content, source=source, active=True))
+        elif s.startswith("SELECT id, subject, source FROM marketdata.agent_memory"):
+            assert "approved_belief" in s and "active" in s
+            self._rows = [(r["id"], r["subject"], r["source"]) for r in c.memory
+                          if r["category"] == "approved_belief" and r["active"]
+                          and r["source"].startswith("认知:")]
+        elif s.startswith("UPDATE marketdata.agent_memory SET active = FALSE"):
+            for r in c.memory:
+                if r["id"] in params[0]:
+                    r["active"] = False
+        else:
+            raise AssertionError(s[:80])
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        pass
+
+
+class MemConn:
+    def __init__(self):
+        self.memory, self.commits, self.fail_insert = [], 0, False
+
+    def cursor(self):
+        return MemCursor(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+
+DRAFT = "认知/_drafts/2026-W49.md"
+TODAY = "2026-12-07"
+
+
+def _draft(lines, status="reviewed"):
+    return ("---\nnote_type: belief_draft\nweek: 2026-W49\nreview_status: " + status +
+            "\n---\n\n# 2026-W49 认知草稿\n\n" + "\n".join(lines) + "\n\n## 图书管理员的问题\n\n- 其他\n")
+
+
+@pytest.fixture
+def menv(monkeypatch):
+    g = MergeGraph()
+    conn = MemConn()
+    uploads, conflicts = [], set()
+
+    def fake_upload(area, filename, text, if_match=None):
+        path = f"{area}/{filename}"
+        uploads.append(dict(path=path, text=text, if_match=if_match))
+        if path in conflicts or (if_match and g.etags.get(path) != if_match):
+            vw.last_error = "HTTPError: 412 uploading"
+            return None
+        g.put(path, text)
+        vw.last_error = None
+        return {"path": path, "etag": g.etags[path]}
+
+    monkeypatch.setattr(vw, "_upload_item", fake_upload)
+    monkeypatch.setattr(vw, "_client", lambda: g)
+    return SimpleNamespace(g=g, conn=conn, uploads=uploads, conflicts=conflicts)
+
+
+def _merge(menv):
+    return bl.merge_reviewed(menv.conn, today=TODAY)
+
+
+def test_parse_ticked_items_tolerates_edits():
+    text = _draft([
+        "- [x] (B-2026W49-01) 改写后的结论 · 置信度:高 · → 认知/省份-山东",
+        "  证据: [[sources/a]] #新增",
+        "- [X] (B-2026W49-02) 没有置信度 → 认知/省份-山西.md",
+        "-  [x]  (B-2026W49-03)   多余空格   ·  置信度:中  ·  →   认知/专题-Q7 储能价差与调频收益  ",
+        "- [ ] (B-2026W49-04) 没勾选 · 置信度:高 · → 认知/省份-山东",
+        "- [x] (B-2026W49-05) 草稿区 · 置信度:高 · → 认知/_drafts/x",
+        "- [x] (B-2026W49-06) 上跳 · 置信度:高 · → ../x",
+        "- [x] (B-2026W49-07) 错目录 · 置信度:高 · → provinces/山东",
+    ])
+    items, rejected = bl.parse_ticked_items(text)
+    assert items == [
+        {"id": "B-2026W49-01", "statement": "改写后的结论", "confidence": "高", "page": "省份-山东"},
+        {"id": "B-2026W49-02", "statement": "没有置信度", "confidence": "—", "page": "省份-山西"},
+        {"id": "B-2026W49-03", "statement": "多余空格", "confidence": "中",
+         "page": "专题-Q7 储能价差与调频收益"},
+    ]
+    assert len(rejected) == 3
+    assert all(any(i in r for r in rejected) for i in ("B-2026W49-05", "B-2026W49-06", "B-2026W49-07"))
+
+
+def test_draft_not_reviewed_is_untouched(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论 · 置信度:高 · → 认知/省份-山东"], "draft"))
+    out = _merge(menv)
+    assert out["drafts"] == 0 and out["merged"] == 0
+    assert menv.g.reads == [DRAFT] and not menv.g.moves and not menv.uploads
+    assert DRAFT in menv.g.files
+
+
+def test_merge_creates_page_and_changelog(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东"]))
+    out = _merge(menv)
+    assert out["drafts"] == 1 and out["merged"] == 1 and out["conflicts"] == 0
+    up = menv.uploads[0]
+    assert up["path"] == "认知/省份-山东.md" and up["if_match"] is None
+    page = menv.g.files["认知/_archive/2026-W49.md"] and menv.g.files["认知/省份-山东.md"]
+    assert page.startswith("---\nnote_type: belief_page\nscope: 省份-山东\nreview_status: reviewed\n---")
+    assert "## 认知\n\n- 结论甲（B-2026W49-01 · 置信度:高 · 2026-12-07）" in page
+    assert "## 变更记录\n\n- 2026-12-07 新增 B-2026W49-01" in page
+
+
+def test_merge_into_existing_page_keeps_owner_text():
+    page = ("---\nnote_type: belief_page\nscope: 省份-山东\nreview_status: reviewed\n---\n\n# 省份-山东\n\n"
+            "## 认知\n\n- 主人手写（B-2026W48-01 · 置信度:中 · 2026-11-30）\n\n## 我的笔记\n\n随手记\n\n"
+            "## 变更记录\n\n- 2026-11-30 新增 B-2026W48-01\n")
+    items = [{"id": "B-2026W49-01", "statement": "新结论", "confidence": "高", "page": "省份-山东"},
+             {"id": "B-2026W48-01", "statement": "重复", "confidence": "高", "page": "省份-山东"}]
+    out = bl.merge_into_page(page, "省份-山东", items, TODAY)
+    assert "主人手写" in out and "随手记" in out and "重复" not in out
+    assert ("- 主人手写（B-2026W48-01 · 置信度:中 · 2026-11-30）\n"
+            "- 新结论（B-2026W49-01 · 置信度:高 · 2026-12-07）\n\n## 我的笔记") in out
+    assert out.endswith("- 2026-11-30 新增 B-2026W48-01\n- 2026-12-07 新增 B-2026W49-01\n")
+
+
+def test_merge_skips_ids_already_present(menv):
+    menv.g.put("认知/省份-山东.md", bl.merge_into_page(None, "省份-山东", [
+        {"id": "B-2026W49-01", "statement": "结论甲", "confidence": "高", "page": "省份-山东"}], "2026-12-06"))
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东",
+                              "- [x] (B-2026W49-02) 结论乙 · 置信度:中 · → 认知/省份-山东"]))
+    etag = menv.g.etags["认知/省份-山东.md"]
+    out = _merge(menv)
+    assert out["merged"] == 1 and out["skipped_existing"] == 1
+    assert menv.uploads[0]["if_match"] == etag
+    page = menv.g.files["认知/省份-山东.md"]
+    assert page.count("B-2026W49-01") == 2 and page.count("B-2026W49-02") == 2  # bullet + changelog
+
+
+def test_merge_conflict_keeps_draft(menv):
+    menv.g.put("认知/省份-山东.md", bl.merge_into_page(None, "省份-山东", [], "2026-12-06"))
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东",
+                              "- [x] (B-2026W49-02) 结论乙 · 置信度:高 · → 认知/省份-山西"]))
+    menv.conflicts.add("认知/省份-山东.md")
+    out = _merge(menv)
+    assert out["conflicts"] == 1 and out["merged"] == 1 and not out["errors"]
+    assert "B-2026W49-02" in menv.g.files["认知/省份-山西.md"]
+    assert "B-2026W49-01" not in menv.g.files["认知/省份-山东.md"]
+    assert not menv.g.moves and DRAFT in menv.g.files
+    menv.conflicts.clear()
+    menv.uploads.clear()
+    out = _merge(menv)
+    assert out["conflicts"] == 0 and out["merged"] == 1 and out["skipped_existing"] == 1
+    assert [u["path"] for u in menv.uploads] == ["认知/省份-山东.md"]
+    assert menv.g.files["认知/省份-山西.md"].count("B-2026W49-02") == 2
+    assert menv.g.moves == [(DRAFT, "认知/_archive")]
+
+
+def test_merged_draft_moved_to_archive(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东",
+                              "- [x] (B-2026W49-02) 越界 · 置信度:高 · → ../x"]))
+    out = _merge(menv)
+    assert out["archived"] == 1 and len(out["rejected"]) == 1
+    assert DRAFT not in menv.g.files and "认知/_archive/2026-W49.md" in menv.g.files
+
+
+def test_mirror_inserts_agent_memory_once(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东",
+                              "- [x] (B-2026W49-02) 蒙西结论 · 置信度:高 · → 认知/省份-蒙西"]))
+    _merge(menv)
+    rows = {(r["app"], r["subject"], r["content"], r["source"]) for r in menv.conn.memory}
+    assert rows == {
+        ("spot_market", "省份-山东", "结论甲", "认知:B-2026W49-01"),
+        ("bess_map", "省份-山东", "结论甲", "认知:B-2026W49-01"),
+        ("spot_market", "省份-蒙西", "蒙西结论", "认知:B-2026W49-02"),
+        ("bess_map", "省份-蒙西", "蒙西结论", "认知:B-2026W49-02"),
+        ("mengxi_trader", "省份-蒙西", "蒙西结论", "认知:B-2026W49-02"),
+    }
+    assert all(r["category"] == "approved_belief" and r["active"] for r in menv.conn.memory)
+    # A second pass over the same items inserts nothing new.
+    bl._mirror(menv.conn, "省份-山东", [{"id": "B-2026W49-01", "statement": "结论甲",
+                                        "confidence": "高", "page": "省份-山东"}])
+    assert len(menv.conn.memory) == 5
+
+
+def test_mirror_failure_keeps_draft(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东"]))
+    menv.conn.fail_insert = True
+    out = _merge(menv)
+    assert out["errors"] and not menv.g.moves
+    menv.conn.fail_insert = False
+    out = _merge(menv)
+    assert out["skipped_existing"] == 1 and out["archived"] == 1 and len(menv.conn.memory) == 2
+
+
+def test_sync_deactivates_removed_beliefs(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东",
+                              "- [x] (B-2026W49-02) 结论乙 · 置信度:高 · → 认知/省份-山西"]))
+    _merge(menv)
+    page = menv.g.files["认知/省份-山东.md"]
+    menv.g.put("认知/省份-山东.md", page.replace("B-2026W49-01", "已删"))
+    menv.g.files.pop("认知/省份-山西.md")
+    out = bl.sync_belief_memory(menv.conn)
+    assert out["deactivated"] == 4
+    assert not any(r["active"] for r in menv.conn.memory)
+
+
+def test_sync_page_read_error_touches_nothing(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东"]))
+    _merge(menv)
+    menv.g.put("认知/省份-山东.md", "被清空")
+    menv.g.read_errors.add("认知/省份-山东.md")
+    assert bl.sync_belief_memory(menv.conn)["deactivated"] == 0
+    assert all(r["active"] for r in menv.conn.memory)
+
+
+def test_sync_listing_failure_deactivates_nothing(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东"]))
+    _merge(menv)
+    menv.g.files.pop("认知/省份-山东.md")
+    menv.g.list_error = _HTTPError(503)
+    out = bl.sync_belief_memory(menv.conn)
+    assert out["deactivated"] == 0 and out["error"]
+    assert all(r["active"] for r in menv.conn.memory)
+
+
+def test_move_item_creates_destination_and_patches(monkeypatch):
+    from services.hermes import onedrive_client as oc
+    c = oc.OneDriveClient.__new__(oc.OneDriveClient)
+    monkeypatch.setattr(c, "_headers", lambda: {"Authorization": "Bearer t"})
+    created, patched = [], []
+
+    def fake_get(url, params=None):
+        raise oc.requests.HTTPError("404", response=SimpleNamespace(status_code=404))
+
+    monkeypatch.setattr(c, "_get", fake_get)
+    monkeypatch.setattr(c, "create_folder", lambda parent, name: created.append((parent, name)) or {})
+
+    def fake_patch(url, headers=None, json=None, timeout=None):
+        patched.append((url, json))
+        return SimpleNamespace(ok=True, json=lambda: {"id": "x"})
+
+    monkeypatch.setattr(oc.requests, "patch", fake_patch)
+    c.move_item(f"{ROOT}/认知/_drafts/2026-W49.md", f"{ROOT}/认知/_archive")
+    assert created == [(f"{ROOT}/认知", "_archive")]
+    url, body = patched[0]
+    assert url.endswith("/me/drive/root:/etrm/bess-platform/knowledge/%E8%AE%A4%E7%9F%A5/_drafts/2026-W49.md")
+    assert body == {"parentReference": {"path": f"/drive/root:/{ROOT}/认知/_archive"}}

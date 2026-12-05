@@ -259,3 +259,313 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
             except Exception:
                 pass
     return res
+
+
+# ── Merge reviewed drafts into 认知 pages; mirror approved beliefs to agent_memory ──
+
+MEMORY_APPS = {"default": ["spot_market", "bess_map"],
+               "省份-蒙西": ["spot_market", "bess_map", "mengxi_trader"]}
+MEMORY_CATEGORY = "approved_belief"
+SOURCE_PREFIX = "认知:"
+_GRAPH = "https://graph.microsoft.com/v1.0"
+
+_ITEM_RE = re.compile(r"^-\s*\[([xX ])\]\s*\(\s*(B-\d{4}W\d{2}-\d{2})\s*\)\s*(.*)$")
+_ID_RE = re.compile(r"B-\d{4}W\d{2}-\d{2}")
+_CONF_RE = re.compile(r"置信度\s*[:：]\s*([^\s·→]+)")
+
+_Q_MIRROR = (
+    "INSERT INTO marketdata.agent_memory (app, category, subject, content, source) "
+    "SELECT %s, 'approved_belief', %s, %s, %s WHERE NOT EXISTS ("
+    "SELECT 1 FROM marketdata.agent_memory WHERE app = %s AND source = %s AND active)"
+)
+_Q_BELIEF_ROWS = (
+    "SELECT id, subject, source FROM marketdata.agent_memory "
+    "WHERE category = 'approved_belief' AND active AND source LIKE %s"
+)
+_Q_DEACTIVATE = "UPDATE marketdata.agent_memory SET active = FALSE WHERE id = ANY(%s)"
+
+
+def _page_name(target: str) -> tuple[Optional[str], Optional[str]]:
+    """(page stem under 认知/, None) or (None, rejection reason)."""
+    t = target.strip()
+    if t.endswith(".md"):
+        t = t[:-3].strip()
+    if not t.startswith(f"{PAGE_AREA}/"):
+        return None, f"目标页不在 {PAGE_AREA}/ 下: {t or '(空)'}"
+    stem = t[len(PAGE_AREA) + 1:].strip()
+    if not stem or "/" in stem or ".." in stem or "_drafts" in stem or "_archive" in stem:
+        return None, f"目标页不允许: {t}"
+    return stem, None
+
+
+def parse_ticked_items(text: str) -> tuple[list[dict], list[str]]:
+    """Ticked `- [x] (B-…) statement · 置信度:x · → 认知/<page>` lines -> (items, rejected reasons).
+    Indented lines (evidence) and unticked items are ignored."""
+    items, rejected = [], []
+    for line in (text or "").split("\n"):
+        m = _ITEM_RE.match(line.rstrip())
+        if not m or m.group(1) == " ":
+            continue
+        bid, rest = m.group(2), m.group(3)
+        if "→" not in rest:
+            rejected.append(f"{bid}: 缺少 → 目标页")
+            continue
+        cut = min(i for i in (rest.find(" · "), rest.find("→")) if i >= 0)
+        statement = " ".join(rest[:cut].split())
+        page, why = _page_name(rest.rsplit("→", 1)[1])
+        if why:
+            rejected.append(f"{bid}: {why}")
+            continue
+        if not statement:
+            rejected.append(f"{bid}: 陈述为空")
+            continue
+        conf = _CONF_RE.search(rest[:rest.rfind("→")])
+        items.append({"id": bid, "statement": statement,
+                      "confidence": conf.group(1) if conf else "—", "page": page})
+    return items, rejected
+
+
+def _insert_in_section(lines: list[str], heading: str, new: list[str],
+                       before: Optional[str] = None) -> list[str]:
+    """Append `new` at the end of section `heading` (created before `before` or at EOF)."""
+    idx = next((i for i, ln in enumerate(lines) if ln.strip() == heading), None)
+    if idx is None:
+        at = next((i for i, ln in enumerate(lines) if before and ln.strip() == before), None)
+        block = [heading, ""] + new + [""]
+        if at is None:
+            while lines and not lines[-1].strip():
+                lines.pop()
+            return lines + [""] + block
+        return lines[:at] + block + lines[at:]
+    end = next((i for i in range(idx + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    pos = end
+    while pos > idx + 1 and not lines[pos - 1].strip():
+        pos -= 1
+    if pos == idx + 1:
+        new = [""] + new
+    return lines[:pos] + new + lines[pos:]
+
+
+def merge_into_page(page_text: Optional[str], page: str, items: list[dict], today: str) -> str:
+    """Add the items whose id is not already on the page: a bullet under `## 认知` and a
+    `## 变更记录` line. A missing page (None) is created with belief_page frontmatter."""
+    if page_text is None:
+        page_text = (f"---\nnote_type: belief_page\nscope: {page}\nreview_status: reviewed\n---\n\n"
+                     f"# {page}\n\n## 认知\n\n## 变更记录\n")
+    present = set(_ID_RE.findall(page_text))
+    fresh = []
+    for it in items:
+        if it["id"] not in present:
+            present.add(it["id"])
+            fresh.append(it)
+    if not fresh:
+        return page_text
+    lines = page_text.rstrip("\n").split("\n")
+    lines = _insert_in_section(
+        lines, "## 认知",
+        [f"- {it['statement']}（{it['id']} · 置信度:{it['confidence']} · {today}）" for it in fresh],
+        before="## 变更记录")
+    lines = _insert_in_section(lines, "## 变更记录", [f"- {today} 新增 {it['id']}" for it in fresh])
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _status(exc) -> Optional[int]:
+    return getattr(getattr(exc, "response", None), "status_code", None)
+
+
+def _page_path(page: str) -> str:
+    return f"{vw.VAULT_ROOT}/{PAGE_AREA}/{page}.md"
+
+
+def _fetch_page(client, page: str) -> Optional[tuple[str, Optional[str]]]:
+    """(text, eTag) of a 认知 page; None on 404; raises otherwise. eTag before content."""
+    full = _page_path(page)
+    from urllib.parse import quote
+    try:
+        meta = client._get(f"{_GRAPH}/me/drive/root:/{quote(full, safe='/')}",
+                           params={"$select": "eTag"})
+        raw = client.read_file_by_path(full)
+    except Exception as exc:
+        if _status(exc) == 404:
+            return None
+        raise
+    return raw.decode("utf-8", errors="replace"), meta.get("eTag")
+
+
+def _mirror(conn, page: str, items: list[dict]) -> None:
+    """Insert each item once per app (no active app+source row yet); commit. Raises on DB error."""
+    apps = MEMORY_APPS.get(page, MEMORY_APPS["default"])
+    cur = conn.cursor()
+    try:
+        for it in items:
+            src = f"{SOURCE_PREFIX}{it['id']}"
+            for app in apps:
+                cur.execute(_Q_MIRROR, (app, page, it["statement"], src, app, src))
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            cur.close()
+        except Exception:
+            pass
+
+
+def _review_status(text: str) -> str:
+    if not text.startswith("---"):
+        return ""
+    for line in text.split("\n")[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, val = line.partition(":")
+        if sep and key.strip() == "review_status":
+            return val.strip().strip("'\"")
+    return ""
+
+
+def _merge_page(conn, client, page: str, items: list[dict], today: str, stats: dict) -> bool:
+    """Merge one page's items + mirror them. True when the page is fully done."""
+    path = f"{PAGE_AREA}/{page}.md"
+    try:
+        got = _fetch_page(client, page)
+    except Exception as exc:
+        stats["errors"].append(f"认知页读取失败 ({path}): {type(exc).__name__}: {exc}"[:300])
+        return False
+    text, etag = got if got else (None, None)
+    present = set(_ID_RE.findall(text or ""))
+    fresh = [it for it in items if it["id"] not in present]
+    if fresh:
+        if got is None:
+            try:
+                if _fetch_page(client, page) is not None:
+                    stats["conflicts"] += 1  # created meanwhile: retry next run
+                    return False
+            except Exception as exc:
+                stats["errors"].append(f"认知页读取失败 ({path}): {type(exc).__name__}: {exc}"[:300])
+                return False
+        elif not etag:
+            stats["errors"].append(f"认知页无 eTag，跳过 ({path})")
+            return False
+        new_text = merge_into_page(text, page, fresh, today)
+        item = vw._upload_item(PAGE_AREA, f"{page}.md", new_text, if_match=etag if got else None)
+        if not item:
+            if "412" in (vw.last_error or ""):
+                stats["conflicts"] += 1
+            else:
+                stats["errors"].append(f"认知页写入失败 ({path}): {vw.last_error or 'unknown error'}"[:300])
+            return False
+        stats["merged"] += len({it["id"] for it in fresh})
+    stats["skipped_existing"] += len(items) - len(fresh)
+    try:
+        _mirror(conn, page, items)
+    except Exception as exc:
+        stats["errors"].append(f"agent_memory 同步失败 ({path}): {type(exc).__name__}: {exc}"[:300])
+        return False
+    return True
+
+
+def merge_reviewed(conn, today: Optional[str] = None) -> dict:
+    """Merge every `review_status: reviewed` draft's ticked items into its 认知 pages, mirror
+    them to agent_memory, archive fully-merged drafts, then sync agent_memory with the pages.
+    Never raises; problems land in stats["errors"] (conflicts are retried next run)."""
+    stats = {"drafts": 0, "merged": 0, "skipped_existing": 0, "conflicts": 0, "archived": 0,
+             "rejected": [], "errors": []}
+    today = today or datetime.now(tz=_CST).strftime("%Y-%m-%d")
+    client = vw._client()
+    if client is None:
+        return stats
+    try:
+        try:
+            listing = client.list_items(f"{vw.VAULT_ROOT}/{DRAFT_AREA}")
+        except Exception as exc:
+            if _status(exc) != 404:
+                stats["errors"].append(f"草稿目录读取失败: {type(exc).__name__}: {exc}"[:300])
+            listing = []
+        for entry in sorted(listing, key=lambda e: e.get("name", "")):
+            name = entry.get("name", "")
+            if "folder" in entry or not name.endswith(".md"):
+                continue
+            full = f"{vw.VAULT_ROOT}/{DRAFT_AREA}/{name}"
+            try:
+                text = client.read_file_by_path(full).decode("utf-8", errors="replace")
+            except Exception as exc:
+                stats["errors"].append(f"草稿读取失败 ({name}): {type(exc).__name__}: {exc}"[:300])
+                continue
+            if _review_status(text) != "reviewed":
+                continue
+            stats["drafts"] += 1
+            items, rejected = parse_ticked_items(text)
+            stats["rejected"] += [f"{name}: {r}" for r in rejected]
+            by_page: dict[str, list[dict]] = {}
+            for it in items:
+                by_page.setdefault(it["page"], []).append(it)
+            ok = True
+            for page, its in by_page.items():
+                ok = _merge_page(conn, client, page, its, today, stats) and ok
+            if not ok:
+                continue
+            try:
+                client.move_item(full, f"{vw.VAULT_ROOT}/{ARCHIVE_AREA}")
+                stats["archived"] += 1
+            except Exception as exc:
+                stats["errors"].append(f"草稿归档失败 ({name}): {type(exc).__name__}: {exc}"[:300])
+    except Exception as exc:
+        logger.exception("beliefs merge failed")
+        stats["errors"].append(f"{type(exc).__name__}: {exc}"[:300])
+    stats["sync"] = sync_belief_memory(conn)
+    return stats
+
+
+def sync_belief_memory(conn) -> dict:
+    """Deactivate approved_belief rows whose id is no longer on their 认知 page (or whose page
+    is gone). Does nothing when the 认知/ listing fails; never touches rows of an unreadable page."""
+    out = {"deactivated": 0, "error": None}
+    client = vw._client()
+    if client is None:
+        return out
+    try:
+        listing = client.list_items(f"{vw.VAULT_ROOT}/{PAGE_AREA}")
+    except Exception as exc:
+        out["error"] = f"认知目录读取失败: {type(exc).__name__}: {exc}"[:300]
+        logger.warning("beliefs sync: %s", out["error"])
+        return out
+    pages = {e["name"][:-3] for e in listing
+             if "folder" not in e and e.get("name", "").endswith(".md")}
+    try:
+        from services.knowledge_pool import librarian as lib
+        rows = lib._read(conn, _Q_BELIEF_ROWS, (f"{SOURCE_PREFIX}%",))
+        by_page: dict[str, list[tuple]] = {}
+        for rid, subject, source in rows:
+            if _page_name(f"{PAGE_AREA}/{subject or ''}")[0] == subject:
+                by_page.setdefault(subject, []).append((rid, source[len(SOURCE_PREFIX):]))
+        stale = []
+        for page, prow in by_page.items():
+            if page not in pages:
+                stale += [rid for rid, _ in prow]
+                continue
+            try:
+                text = client.read_file_by_path(_page_path(page)).decode("utf-8", errors="replace")
+            except Exception as exc:
+                logger.warning("beliefs sync: page read failed (%s): %s", page, exc)
+                continue
+            stale += [rid for rid, bid in prow if bid not in text]
+        if stale:
+            cur = conn.cursor()
+            try:
+                cur.execute(_Q_DEACTIVATE, (stale,))
+                conn.commit()
+            finally:
+                cur.close()
+            out["deactivated"] = len(stale)
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        out["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        logger.warning("beliefs sync failed: %s", exc)
+    return out

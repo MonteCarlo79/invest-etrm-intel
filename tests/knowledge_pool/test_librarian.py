@@ -376,6 +376,9 @@ def test_upload_exception_text_reaches_failure_state(monkeypatch):
         def _get(self, *a, **k):  # the note does not exist yet
             raise _HTTPError(404)
 
+        def list_items(self, *a, **k):  # no 认知 drafts/pages yet
+            raise _HTTPError(404)
+
         def upload_file(self, *a, **k):
             raise Exception("invalid_grant: token expired")
     monkeypatch.setattr(vw, "_client", lambda: Bad())
@@ -588,3 +591,14 @@ def test_digest_lists_deactivated_once(env):
     _run(env, now=NOW + timedelta(days=1))
     text = [u for u in env.uploads if u["path"].startswith("daily/")][-1]["text"]
     assert "## 来源已停用" not in text
+
+
+def test_librarian_run_calls_merge(env, monkeypatch):
+    from services.knowledge_pool import beliefs as bl
+    calls = []
+    monkeypatch.setattr(bl, "merge_reviewed",
+                        lambda conn: calls.append(conn) or {"drafts": 1, "merged": 2, "errors": ["x"]})
+    out = _run(env)
+    assert calls == [env.conn]
+    assert out["beliefs"]["merged"] == 2 and out["failed"] == 1
+    assert env.conn.settings["vault_write_failures"] == "1"

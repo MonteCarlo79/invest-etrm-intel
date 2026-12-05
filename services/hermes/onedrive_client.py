@@ -353,6 +353,26 @@ class OneDriveClient:
         _raise_for_status(resp)
         return resp.json()
 
+    def move_item(self, path: str, dest_folder: str) -> dict:
+        """Move the item at drive-root-relative *path* into *dest_folder* (created when missing)."""
+        dest = dest_folder.strip("/")
+        try:
+            self._get(f"{_GRAPH_BASE}/me/drive/root:/{quote(dest, safe='/')}",
+                      params={"$select": "id"})
+        except requests.HTTPError as exc:
+            if getattr(exc.response, "status_code", None) != 404:
+                raise
+            parent, _, name = dest.rpartition("/")
+            self.create_folder(parent, name)
+        resp = requests.patch(
+            f"{_GRAPH_BASE}/me/drive/root:/{quote(path.strip('/'), safe='/')}",
+            headers={**self._headers(), "Content-Type": "application/json"},
+            json={"parentReference": {"path": f"/drive/root:/{dest}"}},
+            timeout=30,
+        )
+        _raise_for_status(resp)
+        return resp.json()
+
 
 # ── Shared client factory (used by knowledge_pool vault_reader/vault_writer) ──
 
