@@ -1,0 +1,216 @@
+# tests/option_engine/test_run_weekly_brief.py
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from services.option_engine import run_weekly_brief as wb
+
+ROOT = Path(__file__).resolve().parents[2]
+RUN_DATE = date(2026, 12, 7)          # Monday -> brief week 2026-11-28..12-04, 2026-W49
+
+SIG = {"kind": "signal", "province": "山东", "asset_type": "market",
+       "scan_key": "price_level_rt",
+       "evidence": {"direction": "low", "week_value_yuan_mwh": 210.0,
+                    "percentile": 5.0, "window": "x"}}
+
+
+def _row(cid, kind, prov, at, key, evidence, thesis=None):
+    return {"id": cid, "kind": kind, "province": prov, "asset_type": at,
+            "thesis": thesis, "evidence_json": evidence,
+            "signature": f"{kind}|{prov}|{at}|{key}"}
+
+
+CARD_ROWS = {
+    11: _row(11, "signal", "山东", "market", "price_level_rt",
+             {"direction": "low", "week_value_yuan_mwh": 210.0, "percentile": 5.0,
+              "window": "x"}, thesis="山东现货走低"),
+    12: _row(12, "signal", "山西", "market", "intraday_spread",
+             {"week_value_yuan_mwh": 600.0, "percentile": 95.0}),
+    21: _row(21, "trading", "山东", "retail", "retail_spot_share",
+             {"week_rt_yuan_mwh": 210.0, "contract_yuan_mwh": 380.0, "gap_yuan_mwh": 170.0,
+              "advice": "执行", "thresholds": {"a": 1}}),
+    31: _row(31, "trading", "广东", "bess", "da_rt_basis", {"z": 2.4}),
+}
+
+
+@pytest.fixture
+def stubs(monkeypatch):
+    calls = {"written": [], "process": [], "sweeps": []}
+    monkeypatch.setattr(wb.batch, "run_screen",
+                        lambda eng, **k: [{"province": "山东"}, {"skipped": "x", "reason": "r"}])
+    monkeypatch.setattr(wb.scans_signals, "scan_signals",
+                        lambda eng, d: ([dict(SIG)], [{"province": "河北", "scan_key": "price_level_rt",
+                                                        "reason": "5/7 days of data in week"}]))
+    monkeypatch.setattr(wb.scans_signals, "read_spot_daily", lambda eng, since: None)
+    monkeypatch.setattr(wb.scans_signals, "weekly_rt_from_daily", lambda *a: {"山东": 210.0})
+    monkeypatch.setattr(wb.scans_signals, "read_retail_contract_price", lambda eng, we: {"山东": 380.0})
+    monkeypatch.setattr(wb.scans_signals, "read_bess_fleet", lambda eng: {})
+
+    def process(eng, sweep, scan, cands, kwargs, client=None, scan_date=None):
+        calls["process"].append((sweep, scan, len(cands)))
+        if scan == "signals":
+            return {"saved": 1, "carried": 1, "skipped": 0, "errors": [],
+                    "card_ids": [11], "carried_ids": [12]}
+        return {"saved": 1, "carried": 0, "skipped": 0, "errors": [],
+                "card_ids": [21], "carried_ids": []}
+    monkeypatch.setattr(wb.scout, "process_candidates", process)
+
+    def sweep(eng, name, client=None, provinces=None, scan_date=None):
+        calls["sweeps"].append(name)
+        if name == "trading":
+            return {"saved": 0, "carried": 1, "skipped": 0, "errors": [], "scans_ran": 3,
+                    "card_ids": [], "carried_ids": [31]}
+        return {"saved": 2, "carried": 0, "skipped": 0, "errors": [], "scans_ran": 3,
+                "card_ids": [41, 42], "carried_ids": []}
+    monkeypatch.setattr(wb.scout, "run_sweep", sweep)
+    monkeypatch.setattr(wb, "_read_cards",
+                        lambda eng, ids: [CARD_ROWS[i] for i in ids if i in CARD_ROWS])
+    monkeypatch.setattr(wb, "load_from_db", lambda eng: {
+        "defaults": {"hurdle_rate_pct": 8}, "overrides": {}, "note_asof": "2026-12-01",
+        "source": "vault"})
+    monkeypatch.setattr(wb.scans_investment, "read_cells_two_asof", lambda eng: ([], []))
+    monkeypatch.setattr(wb.scans_investment, "compute_irr_rank", lambda l, p, a: {
+        "ranked": [
+            {"province": "山东", "asset_type": "bess", "duration_h": 2.0, "irr": 0.12,
+             "hurdle": 0.08, "irr_change_pp": 1.5, "rank": 1},
+            {"province": "山西", "asset_type": "bess", "duration_h": 2.0, "irr": 0.05,
+             "hurdle": 0.08, "irr_change_pp": -0.2, "rank": 2},
+        ],
+        "candidates": [], "dropped": [{"province": "甘肃", "asset_type": "solar"}],
+        "unknown": []})
+    monkeypatch.setattr(wb, "_asof", lambda eng: {"prices": "2026-12-04",
+                                                   "fundamentals": "2026-12-05",
+                                                   "snapshot": "2026-12-07"})
+    monkeypatch.setattr(wb, "_write_brief", lambda eng, row: calls["written"].append(row))
+    return calls
+
+
+def test_failed_stage_does_not_stop_later_stages(stubs, monkeypatch):
+    def boom(eng, **k):
+        raise MemoryError("OOM in screen")
+    monkeypatch.setattr(wb.batch, "run_screen", boom)
+    row = wb.run(None, RUN_DATE, client=None)
+    st = row["stages"]
+    assert st["snapshot"]["status"] == "failed" and "OOM" in st["snapshot"]["reason"]
+    assert st["signals"]["status"] == "ok" and st["trading"]["status"] == "ok"
+    assert st["brief"]["status"] == "ok"
+    assert len(stubs["written"]) == 1 and stubs["written"][0]["iso_week"] == "2026-W49"
+
+
+def test_brief_includes_carried_cards(stubs):
+    row = wb.run(None, RUN_DATE, client=None)
+    c = row["content"]
+    sig = {e["card_id"]: e for e in c["signals"]}
+    assert set(sig) == {11, 12}
+    assert sig[11]["status"] == "new" and sig[11]["thesis"] == "山东现货走低"
+    assert sig[12]["status"] == "carried" and sig[12]["scan_key"] == "intraday_spread"
+    assert set(sig[11]["evidence"]) == {"week_value_yuan_mwh", "percentile"}   # numbers only
+    tr = {e["card_id"]: e for e in c["trading"]}
+    assert set(tr) == {21, 31}
+    assert tr[21]["advice"] == "执行" and tr[21]["status"] == "new"
+    assert tr[31]["status"] == "carried"
+    assert "thresholds" not in tr[21]["evidence"] and len(tr[21]["evidence"]) <= 8
+    assert c["cards"] == {"saved": 4, "carried": 2}
+    assert stubs["sweeps"] == ["trading", "investment"]
+
+
+def test_extract_and_score_marked_skipped(stubs):
+    row = wb.run(None, RUN_DATE, client=None)
+    st = row["stages"]
+    assert list(st) == ["extract", "snapshot", "signals", "trading", "investment", "score", "brief"]
+    assert st["extract"] == {"status": "skipped", "reason": "Stage 2", "asof": None}
+    assert st["score"] == {"status": "skipped", "reason": "Stage 4", "asof": None}
+
+
+def test_content_has_asof_and_assumptions(stubs):
+    row = wb.run(None, RUN_DATE, client=None)
+    c = row["content"]
+    assert c["week"] == {"iso": "2026-W49", "start": "2026-11-28", "end": "2026-12-04"}
+    assert c["asof"] == {"prices": "2026-12-04", "fundamentals": "2026-12-05",
+                         "snapshot": "2026-12-07"}
+    assert c["assumptions"]["source"] == "vault" and c["assumptions"]["note_asof"] == "2026-12-01"
+    assert c["assumptions"]["defaults"]["hurdle_rate_pct"] == 8
+    inv = c["investment"]
+    assert [r["province"] for r in inv["top"]] == ["山东"]
+    assert [r["province"] for r in inv["movers"]] == ["山东"]
+    assert inv["dropped"][0]["province"] == "甘肃"
+    assert c["skips"][0]["reason"] == "5/7 days of data in week"
+    assert row["stages"]["signals"]["asof"] == "2026-12-04"
+    assert row["stages"]["investment"]["asof"] == "2026-12-07"
+
+
+def test_snapshot_failed_investment_still_reports(stubs, monkeypatch):
+    monkeypatch.setattr(wb.batch, "run_screen",
+                        lambda eng, **k: (_ for _ in ()).throw(TimeoutError("timeout")))
+    row = wb.run(None, RUN_DATE, client=None)
+    assert row["stages"]["snapshot"]["status"] == "failed"
+    assert row["stages"]["snapshot"]["asof"] is None
+
+
+def test_main_exit_1_when_row_not_written(stubs, monkeypatch):
+    def fail(eng, row):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(wb, "_write_brief", fail)
+    monkeypatch.setattr(wb, "_engine", lambda: None)
+    assert wb.main(["--date", "2026-12-07"]) == 1
+
+
+def test_main_exit_0_when_row_written(stubs, monkeypatch):
+    monkeypatch.setattr(wb, "_engine", lambda: None)
+    monkeypatch.setattr(wb, "is_llm_available", lambda: False)
+    assert wb.main(["--date", "2026-12-07"]) == 0
+
+
+def test_write_brief_upsert_keeps_sent_at(monkeypatch):
+    executed = []
+
+    class Conn:
+        def execute(self, stmt, params=None):
+            executed.append((str(stmt), params))
+
+    class Eng:
+        def begin(self):
+            class Ctx:
+                def __enter__(s):
+                    return Conn()
+
+                def __exit__(s, *a):
+                    return False
+            return Ctx()
+    wb._write_brief(Eng(), {"iso_week": "2026-W49", "generated_at": None,
+                            "week_start": date(2026, 11, 28), "week_end": date(2026, 12, 4),
+                            "stages": {}, "content": {}})
+    upsert = executed[-1][0]
+    assert "ON CONFLICT (iso_week) DO UPDATE SET" in upsert
+    assert "sent_at" not in upsert
+    assert any("CREATE TABLE IF NOT EXISTS reports.weekly_brief" in s for s, _ in executed)
+
+
+def test_kind_migration_sql_present():
+    sql = (ROOT / "db/ddl/marketdata/option_opportunity_cards.sql").read_text(encoding="utf-8")
+    assert "DROP CONSTRAINT IF EXISTS option_opportunity_cards_kind_check" in sql
+    assert "'signal'" in sql
+
+
+def test_dockerfile_copies_ddl():
+    df = (ROOT / "apps/deal_structurer/Dockerfile").read_text(encoding="utf-8")
+    assert ("COPY db/ddl/marketdata/option_opportunity_cards.sql "
+            "./db/ddl/marketdata/option_opportunity_cards.sql") in df
+    assert "COPY db/ddl/reports/weekly_brief.sql ./db/ddl/reports/weekly_brief.sql" in df
+
+
+def test_run_sweep_returns_card_and_carried_ids(monkeypatch):
+    from services.option_engine.scout import scout
+    monkeypatch.setattr(scout.scans_trading, "scan_da_rt_basis", lambda eng, **k: [
+        {"kind": "trading", "province": "山东", "asset_type": "bess", "scan_key": "a", "evidence": {"z": 2}},
+        {"kind": "trading", "province": "山西", "asset_type": "bess", "scan_key": "b", "evidence": {"z": 2}}])
+    monkeypatch.setattr(scout.scans_trading, "scan_nodal_pf_outliers", lambda eng, **k: [])
+    monkeypatch.setattr(scout.scans_trading, "scan_interconnector_windows", lambda eng, **k: [])
+    monkeypatch.setattr(scout.store, "recent_same_signature", lambda eng, sig, **k:
+                        {"id": 9, "evidence_json": {"z": 2}} if "山西" in sig else None)
+    monkeypatch.setattr(scout.store, "mark_carried", lambda eng, cid: None)
+    monkeypatch.setattr(scout.store, "save_card", lambda eng, card: 5)
+    monkeypatch.setattr(scout, "validate_candidate", lambda eng, c: ("pending", {}))
+    out = scout.run_sweep(None, "trading", client=None)
+    assert out["card_ids"] == [5] and out["carried_ids"] == [9]

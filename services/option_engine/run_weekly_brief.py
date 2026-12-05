@@ -1,0 +1,376 @@
+# services/option_engine/run_weekly_brief.py
+"""Weekly market & opportunity brief runner (Stage 1, Task 5).
+
+    python -m services.option_engine.run_weekly_brief [--date 2026-12-07]
+
+One pass, stages in order: extract (Stage 2, skipped) → snapshot
+(batch.run_screen) → signals (deterministic weekly signal cards) → trading
+(signal-driven action cards + the existing trading sweep) → investment
+(investment sweep + IRR ranking table) → score (Stage 4, skipped) → brief
+(upsert ``reports.weekly_brief`` by iso_week).
+
+Every stage records ``{"status": "ok"|"failed"|"skipped", "reason", "asof"}``;
+a failed stage never stops later stages (Global Constraints). Only the brief
+stage's failure (row not written) makes ``main`` exit 1. The Hermes delivery
+job (Task 6) reads the row and sends the Feishu card; this module never
+touches Feishu.
+
+Engine from PGURL (fallback DB_DSN). The LLM client is built in ``run`` only
+when none is passed and ``is_llm_available()``; without one, cards save
+without a thesis (scout's llm_unavailable path).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from sqlalchemy import text  # noqa: E402
+
+from services.option_engine import batch  # noqa: E402
+from services.option_engine.scout import (  # noqa: E402
+    scans_investment, scans_signals, scout, store,
+)
+from shared.anthropic_client import is_llm_available, make_client  # noqa: E402
+from shared.investment_assumptions import load_from_db  # noqa: E402
+
+log = logging.getLogger(__name__)
+
+_DDL_PATH = (Path(__file__).resolve().parents[2]
+             / "db" / "ddl" / "reports" / "weekly_brief.sql")
+
+DEFAULT_STAGES = ("snapshot", "signals", "trading", "investment")
+STAGE_ORDER = ("extract", "snapshot", "signals", "trading", "investment",
+               "score", "brief")
+MAX_SKIPS = 50
+MAX_EVIDENCE_KEYS = 8
+MOVER_PP = 1.0
+TOP_N = 10
+
+_UPSERT = text("""
+    INSERT INTO reports.weekly_brief
+        (iso_week, generated_at, week_start, week_end, stages, content)
+    VALUES (:iso_week, :generated_at, :week_start, :week_end,
+            CAST(:stages AS jsonb), CAST(:content AS jsonb))
+    ON CONFLICT (iso_week) DO UPDATE SET
+        generated_at = EXCLUDED.generated_at,
+        week_start   = EXCLUDED.week_start,
+        week_end     = EXCLUDED.week_end,
+        stages       = EXCLUDED.stages,
+        content      = EXCLUDED.content
+""")
+
+
+def _engine():
+    url = os.environ.get("PGURL") or os.environ.get("DB_DSN")
+    if not url:
+        raise SystemExit("PGURL (or DB_DSN) env var required — source config/.env first")
+    from sqlalchemy import create_engine
+    return create_engine(url, connect_args={"connect_timeout": 10})
+
+
+# ── DB helpers (monkeypatched in tests) ──────────────────────────────────────
+
+def ensure_table(eng) -> None:
+    """Apply the DDL (store.ensure_table pattern: strip comments, split on ;)."""
+    raw = _DDL_PATH.read_text(encoding="utf-8")
+    bare = "\n".join(line.split("--", 1)[0] for line in raw.splitlines())
+    with eng.begin() as conn:
+        for stmt in bare.split(";"):
+            if stmt.strip():
+                conn.execute(text(stmt))
+
+
+def _write_brief(eng, row: dict) -> None:
+    ensure_table(eng)
+    params = {
+        "iso_week": row["iso_week"],
+        "generated_at": row["generated_at"],
+        "week_start": row["week_start"],
+        "week_end": row["week_end"],
+        "stages": json.dumps(store._json_safe(row["stages"]), ensure_ascii=False),
+        "content": json.dumps(store._json_safe(row["content"]), ensure_ascii=False),
+    }
+    with eng.begin() as conn:
+        conn.execute(_UPSERT, params)
+
+
+def _read_cards(eng, ids: list[int]) -> list[dict]:
+    """Card rows for ``ids`` (saved this run or the prior card a carry points
+    at), in ``ids`` order."""
+    if not ids:
+        return []
+    with eng.connect() as conn:
+        rows = conn.execute(text(
+            "SELECT id, kind, province, asset_type, thesis, evidence_json, signature "
+            "FROM marketdata.option_opportunity_cards "
+            "WHERE id = ANY(CAST(:ids AS bigint[]))"),
+            {"ids": [int(i) for i in ids]}).mappings().fetchall()
+    by_id = {r["id"]: dict(r) for r in rows}
+    return [by_id[i] for i in ids if i in by_id]
+
+
+def _scalar(eng, sql: str):
+    try:
+        with eng.connect() as conn:
+            v = conn.execute(text(sql)).scalar()
+        return None if v is None else str(v)
+    except Exception as exc:
+        log.warning("asof query failed: %s", exc)
+        return None
+
+
+def _asof(eng) -> dict:
+    """Data-as-of dates; None on any failure (never raises)."""
+    return {
+        "prices": _scalar(eng, "SELECT max(report_date) FROM public.spot_daily"),
+        "fundamentals": _scalar(
+            eng, "SELECT (max(datetime) AT TIME ZONE 'Asia/Shanghai')::date "
+                 "FROM marketdata.spot_fundamentals_hourly"),
+        "snapshot": _scalar(
+            eng, "SELECT max(asof_date) FROM marketdata.option_value_snapshot"),
+    }
+
+
+# ── content shaping ──────────────────────────────────────────────────────────
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _compact_evidence(ev) -> dict:
+    out = {}
+    for k, v in (ev or {}).items():
+        if _is_num(v) and v == v and v not in (float("inf"), float("-inf")):
+            out[k] = v
+            if len(out) >= MAX_EVIDENCE_KEYS:
+                break
+    return out
+
+
+def _entry(row: dict, status: str) -> dict:
+    ev = row.get("evidence_json") or {}
+    if isinstance(ev, str):
+        try:
+            ev = json.loads(ev)
+        except ValueError:
+            ev = {}
+    sig = row.get("signature") or ""
+    parts = sig.split("|")
+    return {
+        "card_id": row.get("id"),
+        "kind": row.get("kind"),
+        "province": row.get("province"),
+        "asset_type": row.get("asset_type"),
+        "scan_key": parts[3] if len(parts) >= 4 else None,
+        "advice": ev.get("advice"),
+        "thesis": row.get("thesis"),
+        "evidence": _compact_evidence(ev),
+        "status": status,
+    }
+
+
+def _entries(eng, saved_ids: list, carried_ids: list) -> list[dict]:
+    saved = set(saved_ids)
+    ids = list(dict.fromkeys(list(saved_ids) + list(carried_ids)))
+    return [_entry(r, "new" if r.get("id") in saved else "carried")
+            for r in _read_cards(eng, ids)]
+
+
+# ── stages ───────────────────────────────────────────────────────────────────
+
+def _run_stage(stages: dict, name: str, fn) -> None:
+    """Record ``{"status","reason","asof"}``; catches everything, never re-raises."""
+    try:
+        res = fn() or {}
+        stages[name] = {"status": "ok", "reason": res.get("reason"),
+                        "asof": res.get("asof")}
+    except Exception as exc:     # MemoryError is an Exception subclass too
+        log.warning("stage %s failed: %s", name, exc)
+        stages[name] = {"status": "failed",
+                        "reason": f"{type(exc).__name__}: {exc}", "asof": None}
+
+
+def _skipped(reason: str) -> dict:
+    return {"status": "skipped", "reason": reason, "asof": None}
+
+
+def _add_ids(ctx: dict, key: str, res: dict) -> None:
+    ctx[key + "_saved"].extend(res.get("card_ids") or [])
+    ctx[key + "_carried"].extend(res.get("carried_ids") or [])
+
+
+def _stage_snapshot(eng, ctx):
+    rows = batch.run_screen(eng, n_paths=200)
+    ok = sum(1 for r in rows if "skipped" not in r)
+    skipped = len(rows) - ok
+    if rows and ok == 0:
+        raise RuntimeError(f"0 cells written, {skipped} skipped")
+    return {"reason": f"cells ok={ok} skipped={skipped}",
+            "asof": ctx["run_date"].isoformat()}
+
+
+def _stage_signals(eng, ctx):
+    cands, skips = scans_signals.scan_signals(eng, ctx["run_date"])
+    ctx["signal_candidates"] = cands
+    ctx["skips"].extend(skips)
+    res = scout.process_candidates(eng, "signals", "signals", cands, {},
+                                   client=ctx["client"], scan_date=ctx["run_date"])
+    _add_ids(ctx, "signals", res)
+    _count(ctx, res)
+    return {"reason": _errors_reason(res), "asof": ctx["asof"]["prices"]}
+
+
+def _stage_trading(eng, ctx):
+    ws, we = ctx["week_start"], ctx["week_end"]
+    daily = scans_signals.read_spot_daily(eng, ws)
+    weekly_rt = scans_signals.weekly_rt_from_daily(daily, ws, we)
+    th = dict(scans_signals.DEFAULT_ACTION_THRESHOLDS)
+    cards, skips = scans_signals.compute_trading_actions(
+        ctx.get("signal_candidates") or [], weekly_rt,
+        scans_signals.read_retail_contract_price(eng, we),
+        scans_signals.read_bess_fleet(eng), th)
+    ctx["skips"].extend(skips)
+    res = scout.process_candidates(eng, "trading", "trading_actions", cards,
+                                   {"thresholds": th}, client=ctx["client"],
+                                   scan_date=ctx["run_date"])
+    _add_ids(ctx, "trading", res)
+    _count(ctx, res)
+    sw = scout.run_sweep(eng, "trading", client=ctx["client"],
+                         scan_date=ctx["run_date"])
+    _add_ids(ctx, "trading", sw)
+    _count(ctx, sw)
+    return {"reason": _errors_reason(res, sw), "asof": ctx["asof"]["prices"]}
+
+
+def _stage_investment(eng, ctx):
+    sw = scout.run_sweep(eng, "investment", client=ctx["client"],
+                         scan_date=ctx["run_date"])
+    _count(ctx, sw)
+    assumptions = load_from_db(eng)
+    latest, previous = scans_investment.read_cells_two_asof(eng)
+    rank = scans_investment.compute_irr_rank(latest, previous, assumptions)
+    ranked = rank.get("ranked") or []
+    ctx["investment"] = {
+        "top": [r for r in ranked
+                if r.get("irr") is not None and r.get("hurdle") is not None
+                and r["irr"] >= r["hurdle"]][:TOP_N],
+        "movers": [r for r in ranked if r.get("irr_change_pp") is not None
+                   and abs(r["irr_change_pp"]) >= MOVER_PP],
+        "dropped": rank.get("dropped") or [],
+    }
+    return {"reason": _errors_reason(sw), "asof": ctx["asof"]["snapshot"]}
+
+
+def _count(ctx, res: dict) -> None:
+    ctx["saved"] += int(res.get("saved") or 0)
+    ctx["carried"] += int(res.get("carried") or 0)
+
+
+def _errors_reason(*results) -> str | None:
+    n = sum(len(r.get("errors") or []) for r in results)
+    return f"{n} scan/candidate error(s)" if n else None
+
+
+# ── entry points ─────────────────────────────────────────────────────────────
+
+def run(eng, run_date: date | None = None, client=None,
+        stages=DEFAULT_STAGES) -> dict:
+    """Run the requested stages and upsert the brief row; returns the row as
+    written (``stages["brief"]`` is ``failed`` when the write raised)."""
+    run_date = run_date or date.today()
+    ws, we, iso = scans_signals.brief_week(run_date)
+    if client is None and is_llm_available():
+        try:
+            client = make_client()
+        except Exception as exc:
+            log.warning("LLM client build failed: %s", exc)
+            client = None
+    ctx = {"run_date": run_date, "week_start": ws, "week_end": we,
+           "client": client, "skips": [], "saved": 0, "carried": 0,
+           "signals_saved": [], "signals_carried": [],
+           "trading_saved": [], "trading_carried": [],
+           "investment": {"top": [], "movers": [], "dropped": []},
+           "asof": {"prices": None, "fundamentals": None, "snapshot": None}}
+    st: dict = {"extract": _skipped("Stage 2")}
+
+    fns = {"snapshot": _stage_snapshot, "signals": _stage_signals,
+           "trading": _stage_trading, "investment": _stage_investment}
+    for name in ("snapshot", "signals", "trading", "investment"):
+        if name == "signals":
+            # price/fundamental asof once the snapshot stage has (maybe) written
+            ctx["asof"] = _asof(eng)
+        if name in stages:
+            _run_stage(st, name, lambda f=fns[name]: f(eng, ctx))
+        else:
+            st[name] = _skipped("not requested")
+    st["score"] = _skipped("Stage 4")
+
+    try:
+        assumptions = load_from_db(eng)
+    except Exception:            # load_from_db never raises; belt and braces
+        assumptions = {}
+    content = {
+        "week": {"iso": iso, "start": ws.isoformat(), "end": we.isoformat()},
+        "signals": [], "trading": [],
+        "investment": ctx["investment"],
+        "assumptions": {"defaults": assumptions.get("defaults"),
+                        "overrides": assumptions.get("overrides"),
+                        "source": assumptions.get("source"),
+                        "note_asof": assumptions.get("note_asof")},
+        "asof": ctx["asof"],
+        "skips": ctx["skips"][:MAX_SKIPS],
+        "cards": {"saved": ctx["saved"], "carried": ctx["carried"]},
+    }
+    for section in ("signals", "trading"):
+        try:
+            content[section] = _entries(eng, ctx[section + "_saved"],
+                                        ctx[section + "_carried"])
+        except Exception as exc:
+            log.warning("reading %s cards failed: %s", section, exc)
+            if st.get(section, {}).get("status") == "ok":
+                st[section] = {"status": "failed",
+                               "reason": f"card read: {type(exc).__name__}: {exc}",
+                               "asof": None}
+
+    generated = datetime.now(timezone.utc)
+    st["brief"] = {"status": "ok", "reason": None, "asof": generated.date().isoformat()}
+    row = {"iso_week": iso, "generated_at": generated, "week_start": ws,
+           "week_end": we, "stages": st, "content": content}
+    try:
+        _write_brief(eng, row)
+    except Exception as exc:
+        log.warning("brief write failed: %s", exc)
+        st["brief"] = {"status": "failed",
+                       "reason": f"{type(exc).__name__}: {exc}", "asof": None}
+    return row
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Weekly market & opportunity brief")
+    ap.add_argument("--date", default=None, help="run date YYYY-MM-DD (default today)")
+    args = ap.parse_args(argv)
+    run_date = date.fromisoformat(args.date) if args.date else None
+    logging.basicConfig(level=logging.INFO)
+    try:
+        eng = _engine()
+        row = run(eng, run_date)
+    except Exception as exc:
+        print(f"FATAL: {type(exc).__name__}: {exc}", flush=True)
+        return 1
+    for name in STAGE_ORDER:
+        s = row["stages"].get(name, {})
+        print(f"[{name}] {s.get('status')} reason={s.get('reason')} asof={s.get('asof')}",
+              flush=True)
+    print(f"[brief] {row['iso_week']} cards={row['content']['cards']}", flush=True)
+    return 0 if row["stages"]["brief"]["status"] == "ok" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

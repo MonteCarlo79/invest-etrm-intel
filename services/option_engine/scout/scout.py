@@ -122,14 +122,15 @@ def run_sweep(eng, sweep: str, client=None, provinces: list[str] | None = None,
               scan_date=None) -> dict:
     """Run one sweep end to end.
 
-    Returns ``{saved, carried, skipped, errors, scans_ran}`` — one scan's or
+    Returns ``{saved, carried, skipped, errors, scans_ran, card_ids,
+    carried_ids}`` — one scan's or
     one candidate's exception is recorded in ``errors`` and never kills the
     sweep. ``scans_ran`` counts scans that completed without raising (the
     CLI exits 1 when zero ran — loud failure, nodal-writer pattern).
     ``scan_date`` defaults to today; pass explicitly for reproducible runs.
     """
     out = {"saved": 0, "carried": 0, "skipped": 0, "errors": [],
-           "scans_ran": 0}
+           "scans_ran": 0, "card_ids": [], "carried_ids": []}
     run_date = scan_date or date.today()
 
     assumptions = _load_assumptions(eng) if sweep == "investment" else None
@@ -150,6 +151,8 @@ def run_sweep(eng, sweep: str, client=None, provinces: list[str] | None = None,
         for k in ("saved", "carried", "skipped"):
             out[k] += res[k]
         out["errors"].extend(res["errors"])
+        out["card_ids"].extend(res.get("card_ids", []))
+        out["carried_ids"].extend(res.get("carried_ids", []))
     return out
 
 
