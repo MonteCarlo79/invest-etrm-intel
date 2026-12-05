@@ -301,8 +301,12 @@ def _renewable_value(row: dict, assumptions: dict) -> dict:
         return out
     out["hours"] = hours = vol * 1000.0
     lo, hi = HOURS_BANDS[at]
+    if _cf_source(row) == "parametric":
+        # generic profile (no usable output/installed data): an assumption, not a measurement
+        out.update(status="hours_unverified", reason="parametric")
+        return out
     if not lo <= hours <= hi:
-        out["status"] = "hours_unverified"
+        out.update(status="hours_unverified", reason="band")
         return out
     pol = _f(row.get("policy_net_yuan_kw"))
     pol = 0.0 if pol is None else pol
@@ -367,18 +371,23 @@ def cell_irr(row: dict, assumptions: dict) -> float | None:
     return cell_irr_status(row, assumptions)[0]
 
 
-def _method_changed(row: dict) -> bool:
-    """Wind/solar snapshot without mc_params["cf_source"]: valued before the
-    CF calibration (peak-normalised CF), so not comparable with this week."""
-    if row.get("asset_type") not in HOURS_BANDS:
-        return False
+def _cf_source(row: dict) -> str | None:
+    """mc_params["cf_source"] of a snapshot row (dict or JSON string); None if absent."""
     mc = row.get("mc_params")
     if isinstance(mc, str):
         try:
             mc = json.loads(mc)
         except Exception:
             mc = None
-    return not (isinstance(mc, dict) and mc.get("cf_source"))
+    return mc.get("cf_source") if isinstance(mc, dict) else None
+
+
+def _method_changed(row: dict) -> bool:
+    """Wind/solar snapshot without mc_params["cf_source"]: valued before the
+    CF calibration (peak-normalised CF), so not comparable with this week."""
+    if row.get("asset_type") not in HOURS_BANDS:
+        return False
+    return not _cf_source(row)
 
 
 def _rank_sort(rows: list[dict]) -> list[dict]:
@@ -416,7 +425,8 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
         if status == "hours_unverified":
             hours_unverified.append({"province": r.get("province"), "asset_type": at,
                                      "full_load_hours": ren["hours"],
-                                     "band": list(HOURS_BANDS[at])})
+                                     "band": list(HOURS_BANDS[at]),
+                                     "reason": ren.get("reason")})
             continue
         if _cell_key(r) in changed_keys:
             method_changed.append({"province": r.get("province"), "asset_type": at})

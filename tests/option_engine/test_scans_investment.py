@@ -341,3 +341,14 @@ def test_previous_with_cf_source_is_compared():
     out = si.compute_irr_rank([_ren(prov="蒙西", vol=2.5)], prev, _asm())
     assert out["method_changed"] == []
     assert out["ranked"][0]["irr_prev"] is not None
+
+
+def test_parametric_profile_is_unverified_even_inside_band():
+    """Generic CF profile (no usable output/installed data) is an assumption: never ranked."""
+    gen = _ren(prov="贵州", vol=3.067)                       # 3067 h, inside the wind band
+    gen["mc_params"] = {"cf_source": "parametric"}
+    assert si.cell_irr_status(gen, _asm()) == (None, "hours_unverified")
+    out = si.compute_irr_rank([gen, _ren(prov="蒙西", vol=2.2)], [], _asm())
+    assert [r["province"] for r in out["ranked"]] == ["蒙西"]
+    assert out["hours_unverified"][0]["province"] == "贵州"
+    assert out["hours_unverified"][0]["reason"] == "parametric"

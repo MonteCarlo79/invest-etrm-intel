@@ -413,3 +413,11 @@ def test_card_method_changed_line_and_note_list():
 def test_card_without_hours_unverified_has_no_line():
     body = wb.build_card(_row())["elements"][0]["text"]["content"]
     assert "发电小时数待校准" not in body
+
+
+def test_hours_entry_tags_parametric_profile():
+    from services.hermes import weekly_brief as wbm
+    assert wbm._hours_entry({"province": "贵州", "asset_type": "wind", "full_load_hours": 3067,
+                             "reason": "parametric"}) == "贵州 风电 3067 h（通用曲线）"
+    assert wbm._hours_entry({"province": "山东", "asset_type": "solar", "full_load_hours": 358,
+                             "reason": "band"}) == "山东 光伏 358 h"

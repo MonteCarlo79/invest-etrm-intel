@@ -116,7 +116,8 @@ _HOURS_CARD_N = 6
 def _hours_entry(h: dict, link=lambda p: p) -> str:
     hrs = h.get("full_load_hours")
     hrs = f"{float(hrs):.0f}" if hrs is not None else "—"
-    return f"{link(h.get('province') or '—')} {_REN.get(h.get('asset_type'), h.get('asset_type'))} {hrs} h"
+    tag = "（通用曲线）" if h.get("reason") == "parametric" else ""
+    return f"{link(h.get('province') or '—')} {_REN.get(h.get('asset_type'), h.get('asset_type'))} {hrs} h{tag}"
 
 
 def _hours_entry_name(h: dict, link=lambda p: p) -> str:
