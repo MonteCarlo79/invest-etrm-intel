@@ -75,7 +75,7 @@ def test_irr_rank_orders_and_flags_dropped():
     assert out["ranked"][1]["rank_prev"] == 1 and out["ranked"][1]["irr_change_pp"] < 0
     hurdle = 0.08
     irr = {r["province"]: r["irr"] for r in out["ranked"]}
-    assert irr["乙"] >= hurdle > irr["丙"] or irr["乙"] < hurdle  # sanity of ordering
+    assert irr["甲"] > irr["乙"] > irr["丙"]
     for d in out["dropped"]:
         assert d["irr_prev"] >= hurdle > (d["irr"] or -1)
     assert all(c["scan_key"] == "irr_rank" and c["kind"] == "permit" for c in out["candidates"])
@@ -134,3 +134,64 @@ def test_permit_hunt_kwargs_from_assumptions(monkeypatch):
     monkeypatch.setattr(scout, "_scan_plan", _plan)
     scout.run_sweep(object(), "investment")
     assert seen["a"] is a
+
+
+def test_missing_cell_with_prev_above_hurdle_is_unknown_not_dropped():
+    bad = _cell("甲", total=None, cap=None)
+    out = si.compute_irr_rank([bad], [_cell("甲", cap=200.0, asof="2026-11-27")], _asm())
+    assert [u["province"] for u in out["unknown"]] == ["甲"]
+    assert out["dropped"] == [] and out["ranked"][0]["irr_status"] == "missing"
+
+
+def test_no_payback_cell_is_dropped():
+    out = si.compute_irr_rank([_cell("甲", cap=5.0)],
+                              [_cell("甲", cap=200.0, asof="2026-11-27")], _asm())
+    assert [d["province"] for d in out["dropped"]] == ["甲"]
+    assert out["dropped"][0]["irr_status"] == "no_payback"
+    # opex above the annual value also means no payback
+    r = si.cell_irr_status(_cell("甲", cap=100.0), _asm(defaults={"opex_pct_of_capex": 20}))
+    assert r == (None, "no_payback")
+
+
+def test_above_cap_never_dropped():
+    r = _cell("甲", asset="solar", dur=0.0, cap=1e6)
+    assert si.cell_irr_status(r, _asm()) == (None, "above_cap")
+    out = si.compute_irr_rank([r], [_cell("甲", asset="solar", dur=0.0, cap=900.0,
+                                          asof="2026-11-27")], _asm())
+    assert out["dropped"] == [] and out["unknown"] == []
+
+
+def test_cell_absent_from_previous_has_no_change_and_not_dropped():
+    out = si.compute_irr_rank([_cell("甲", cap=130.0)], [], _asm())
+    r = out["ranked"][0]
+    assert r["irr_prev"] is None and r["irr_change_pp"] is None and r["rank_prev"] is None
+    assert out["dropped"] == []
+
+
+def test_read_cells_two_asof_sql_is_per_cell(monkeypatch):
+    calls = []
+
+    class Res:
+        def mappings(self):
+            return self
+        def fetchall(self):
+            return []
+
+    class Conn:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def execute(self, q, params=None):
+            calls.append((str(q), params))
+            return Res()
+
+    class Eng:
+        def connect(self):
+            return Conn()
+    monkeypatch.setattr(si, "read_latest_cells", lambda e: [])
+    assert si.read_cells_two_asof(Eng(), min_gap_days=7) == ([], [])
+    sql, params = calls[-1]
+    assert "GROUP BY province, asset_type, duration_h" in sql
+    assert "s.asof_date <= c.max_asof - CAST(:gap AS integer)" in sql
+    assert params == {"gap": 7}

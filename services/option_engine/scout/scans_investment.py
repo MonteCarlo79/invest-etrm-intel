@@ -247,17 +247,21 @@ def _cell_key(row: dict) -> tuple:
 
 
 _TWO_ASOF_PREV_SQL = """
-    SELECT DISTINCT ON (province, asset_type, duration_h) *
-    FROM marketdata.option_value_snapshot
-    WHERE asof_date <= (SELECT max(asof_date) FROM marketdata.option_value_snapshot)
-                       - CAST(:gap AS integer)
-    ORDER BY province, asset_type, duration_h, asof_date DESC
+    SELECT DISTINCT ON (s.province, s.asset_type, s.duration_h) s.*
+    FROM marketdata.option_value_snapshot s
+    JOIN (SELECT province, asset_type, duration_h, max(asof_date) AS max_asof
+          FROM marketdata.option_value_snapshot
+          GROUP BY province, asset_type, duration_h) c
+      ON s.province = c.province AND s.asset_type = c.asset_type
+         AND s.duration_h = c.duration_h
+    WHERE s.asof_date <= c.max_asof - CAST(:gap AS integer)
+    ORDER BY s.province, s.asset_type, s.duration_h, s.asof_date DESC
 """
 
 
 def read_cells_two_asof(eng, min_gap_days: int = 5) -> tuple[list[dict], list[dict]]:
     """(latest row per cell, per cell the latest row with asof_date <=
-    latest asof - min_gap_days). ``previous`` is [] when nothing is that old."""
+    that cell's own latest asof - min_gap_days). ``previous`` is [] when nothing is that old."""
     latest = read_latest_cells(eng)
     with eng.connect() as conn:
         prev = [dict(r) for r in conn.execute(
@@ -272,28 +276,38 @@ def _cell_value(row: dict) -> tuple[float | None, str]:
     return _f(row.get("total_yuan_kw")), "total"
 
 
-def cell_irr(row: dict, assumptions: dict) -> float | None:
-    """IRR of one snapshot cell on the owner's assumptions (per-province
-    overrides honoured). capex per kW: BESS capex_yuan_kwh_bess x duration_h,
-    solar/wind the per-kW key. Annual value (capture_adj, else total) minus
-    opex_pct_of_capex x capex. None when not computable."""
+def cell_irr_status(row: dict, assumptions: dict) -> tuple[float | None, str]:
+    """(IRR, status) of one snapshot cell on the owner's assumptions
+    (per-province overrides honoured). capex per kW: BESS
+    capex_yuan_kwh_bess x duration_h, solar/wind the per-kW key. Annual value
+    (capture_adj, else total) minus opex_pct_of_capex x capex.
+    status: ok | no_payback (annual after opex <= 0 or annual x life < capex)
+    | above_cap (implied_irr None despite payback: IRR beyond its 100% cap)
+    | missing (no value/capex, or unknown asset type)."""
     prov = row.get("province")
     at = row.get("asset_type")
     if at == "bess":
         dur = _f(row.get("duration_h")) or 0.0
         if dur <= 0:
-            return None
+            return None, "missing"
         capex = for_cell(assumptions, prov, "capex_yuan_kwh_bess") * dur
     elif at in ("solar", "wind"):
         capex = for_cell(assumptions, prov, f"capex_yuan_kw_{at}")
     else:
-        return None
+        return None, "missing"
     v, _basis = _cell_value(row)
-    if v is None:
-        return None
+    if v is None or not capex or capex <= 0:
+        return None, "missing"
     annual = v - for_cell(assumptions, prov, "opex_pct_of_capex") / 100.0 * capex
     life = int(for_cell(assumptions, prov, "asset_life_years"))
-    return implied_irr(annual, capex, life)
+    if annual <= 0 or annual * life < capex:
+        return None, "no_payback"
+    irr = implied_irr(annual, capex, life)
+    return (irr, "ok") if irr is not None else (None, "above_cap")
+
+
+def cell_irr(row: dict, assumptions: dict) -> float | None:
+    return cell_irr_status(row, assumptions)[0]
 
 
 def _rank_sort(rows: list[dict]) -> list[dict]:
@@ -305,7 +319,9 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
                      assumptions: dict) -> dict:
     """Pure core. ``ranked`` = all latest cells by IRR desc; ``candidates`` =
     cells with irr >= their hurdle (permit / irr_rank); ``dropped`` = cells
-    with irr_prev >= hurdle > irr (irr None counts as below)."""
+    with irr_prev >= hurdle and now below it (status ok with irr < hurdle, or
+    no_payback); ``unknown`` = cells with a previous IRR whose current data is
+    missing (not dropped); above_cap is never dropped."""
     prev_rows = []
     for r in previous or []:
         prev_rows.append({"key": _cell_key(r), "irr": cell_irr(r, assumptions)})
@@ -315,14 +331,16 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
     rows = []
     for r in latest or []:
         _v, basis = _cell_value(r)
+        irr, status = cell_irr_status(r, assumptions)
         rows.append({
+            "irr": irr, "irr_status": status,
             "key": _cell_key(r), "province": r.get("province"),
             "asset_type": r.get("asset_type"), "duration_h": _f(r.get("duration_h")) or 0.0,
-            "irr": cell_irr(r, assumptions), "value_basis": basis,
+            "value_basis": basis,
             "asof": None if r.get("asof_date") is None else str(r.get("asof_date")),
         })
     ranked = _rank_sort(rows)
-    candidates, dropped = [], []
+    candidates, dropped, unknown = [], [], []
     for i, r in enumerate(ranked):
         r["rank"] = i + 1
         irr_prev, rank_prev = prev_info.get(r["key"], (None, None))
@@ -332,8 +350,12 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
         hurdle = for_cell(assumptions, r["province"], "hurdle_rate_pct") / 100.0
         r["hurdle"] = hurdle
         del r["key"]
-        if irr_prev is not None and irr_prev >= hurdle and (r["irr"] is None or r["irr"] < hurdle):
-            dropped.append(dict(r))
+        if irr_prev is not None and irr_prev >= hurdle:
+            if r["irr_status"] == "no_payback" or (
+                    r["irr_status"] == "ok" and r["irr"] < hurdle):
+                dropped.append(dict(r))
+            elif r["irr_status"] == "missing":
+                unknown.append(dict(r))
         if r["irr"] is not None and r["irr"] >= hurdle:
             margin_pp = (r["irr"] - hurdle) * 100.0
             evidence = {
@@ -343,12 +365,14 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
                 "rank_change": (rank_prev - r["rank"]) if rank_prev is not None else None,
                 "advice": "跟进" if margin_pp >= _ADVICE_MARGIN_PP else "观察",
                 "value_basis": r["value_basis"],
+                "irr_status": r["irr_status"],
                 "assumption_source": (assumptions or {}).get("source"),
                 "asof": r["asof"],
             }
             candidates.append(_card("permit", r["province"], r["asset_type"],
                                     "irr_rank", evidence))
-    return {"ranked": ranked, "candidates": candidates, "dropped": dropped}
+    return {"ranked": ranked, "candidates": candidates, "dropped": dropped,
+            "unknown": unknown}
 
 
 def scan_irr_rank(eng) -> list[dict]:
