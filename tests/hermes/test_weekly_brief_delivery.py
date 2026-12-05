@@ -398,6 +398,18 @@ def test_card_shows_hours_and_unverified_line():
     assert "山东 风电：机制电量 60% 未填电价，按 0 计" in note
 
 
+def test_card_method_changed_line_and_note_list():
+    row = _row()
+    row["content"]["investment"]["method_changed"] = [
+        {"province": "蒙西", "asset_type": "wind"}, {"province": "青海", "asset_type": "solar"}]
+    body = wb.build_card(row)["elements"][0]["text"]["content"]
+    assert "ℹ️ 风电/光伏发电量口径本周更新，周环比暂不比较（2 个）" in body
+    assert "口径更新的格子" not in body
+    note = wb.render_note(row)
+    assert "周环比暂不比较（2 个）" in note and "蒙西]] 风电" in note and "青海]] 光伏" in note
+    assert "周环比暂不比较" not in wb.build_card(_row())["elements"][0]["text"]["content"]
+
+
 def test_card_without_hours_unverified_has_no_line():
     body = wb.build_card(_row())["elements"][0]["text"]["content"]
     assert "发电小时数待校准" not in body

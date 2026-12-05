@@ -367,6 +367,20 @@ def cell_irr(row: dict, assumptions: dict) -> float | None:
     return cell_irr_status(row, assumptions)[0]
 
 
+def _method_changed(row: dict) -> bool:
+    """Wind/solar snapshot without mc_params["cf_source"]: valued before the
+    CF calibration (peak-normalised CF), so not comparable with this week."""
+    if row.get("asset_type") not in HOURS_BANDS:
+        return False
+    mc = row.get("mc_params")
+    if isinstance(mc, str):
+        try:
+            mc = json.loads(mc)
+        except Exception:
+            mc = None
+    return not (isinstance(mc, dict) and mc.get("cf_source"))
+
+
 def _rank_sort(rows: list[dict]) -> list[dict]:
     # IRR desc, None last; stable on input order.
     return sorted(rows, key=lambda r: (r["irr"] is None, -(r["irr"] or 0.0)))
@@ -380,14 +394,20 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
     no_payback); ``unknown`` = cells with a previous IRR whose current data is
     missing (not dropped); above_cap is never dropped. ``hours_unverified`` =
     wind/solar cells whose full-load hours fall outside HOURS_BANDS — listed
-    only, never ranked, dropped or unknown."""
-    prev_rows = []
+    only, never ranked, dropped or unknown. ``method_changed`` = wind/solar
+    cells whose previous snapshot lacks mc_params["cf_source"] (pre-calibration
+    method): treated as having no previous, listed (province, asset_type) and
+    excluded from movers/dropped/unknown."""
+    prev_rows, changed_keys = [], set()
     for r in previous or []:
+        if _method_changed(r):
+            changed_keys.add(_cell_key(r))
+            continue
         prev_rows.append({"key": _cell_key(r), "irr": cell_irr(r, assumptions)})
     prev_sorted = _rank_sort(prev_rows)
     prev_info = {r["key"]: (r["irr"], i + 1) for i, r in enumerate(prev_sorted)}
 
-    rows, hours_unverified = [], []
+    rows, hours_unverified, method_changed = [], [], []
     for r in latest or []:
         _v, basis = _cell_value(r)
         irr, status = cell_irr_status(r, assumptions)
@@ -398,6 +418,8 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
                                      "full_load_hours": ren["hours"],
                                      "band": list(HOURS_BANDS[at])})
             continue
+        if _cell_key(r) in changed_keys:
+            method_changed.append({"province": r.get("province"), "asset_type": at})
         row = {
             "irr": irr, "irr_status": status,
             "key": _cell_key(r), "province": r.get("province"),
@@ -453,7 +475,8 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
             candidates.append(_card("permit", r["province"], r["asset_type"],
                                     "irr_rank", evidence))
     return {"ranked": ranked, "candidates": candidates, "dropped": dropped,
-            "unknown": unknown, "hours_unverified": hours_unverified}
+            "unknown": unknown, "hours_unverified": hours_unverified,
+            "method_changed": method_changed}
 
 
 def scan_irr_rank(eng) -> list[dict]:

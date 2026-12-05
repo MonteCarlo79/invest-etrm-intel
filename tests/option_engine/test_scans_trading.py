@@ -26,3 +26,8 @@ def test_nodal_outlier_ranking():
 def test_interconnector_name_mapping_both_directions():
     assert st.map_province("冀南") == "河北南网" and st.map_province("河北南网") == "河北南网"
     assert st.map_province("内蒙古（蒙西）") == "蒙西"
+
+
+def test_map_province_jibei_grid_name():
+    from services.option_engine.scout.scans_trading import map_province
+    assert map_province("冀北电网") == "冀北"

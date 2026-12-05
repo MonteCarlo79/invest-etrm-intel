@@ -243,7 +243,9 @@ def read_fundamentals(eng, since: date) -> pd.DataFrame:
     with eng.connect() as con:
         df = pd.read_sql(text(
             "SELECT province, "
-            "(datetime AT TIME ZONE 'Asia/Shanghai') AS ts_cst, "
+            # Stored instants carry the naive CST clock labelled UTC (ingest ran
+            # in a UTC session); AT TIME ZONE 'UTC' returns that clock as naive.
+            "(datetime AT TIME ZONE 'UTC') AS ts_cst, "
             "wind_mw, solar_mw, load_mw "
             "FROM marketdata.spot_fundamentals_hourly WHERE datetime >= :since"),
             con, params={"since": since})

@@ -119,6 +119,10 @@ def _hours_entry(h: dict, link=lambda p: p) -> str:
     return f"{link(h.get('province') or '—')} {_REN.get(h.get('asset_type'), h.get('asset_type'))} {hrs} h"
 
 
+def _hours_entry_name(h: dict, link=lambda p: p) -> str:
+    return f"{link(h.get('province') or '—')} {_REN.get(h.get('asset_type'), h.get('asset_type'))}"
+
+
 def _dropped_line(e: dict, link=lambda p: p) -> str:
     prev = f"{float(e['irr_prev']) * 100:.1f}%" if e.get("irr_prev") is not None else "—"
     now = f"{float(e['irr']) * 100:.1f}%" if e.get("irr") is not None else "无回收"
@@ -193,6 +197,11 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
                 shown = "、".join(_hours_entry(h, link) for h in hu[:_HOURS_CARD_N])
                 more = f" 等 {len(hu)} 个" if len(hu) > _HOURS_CARD_N else ""
                 lines.append(f"发电小时数待校准：{shown}{more}")
+        mc = inv.get("method_changed") or []
+        if mc:
+            lines.append(f"ℹ️ 风电/光伏发电量口径本周更新，周环比暂不比较（{len(mc)} 个）")
+            if cap is None:
+                lines.append("口径更新的格子：" + "、".join(_hours_entry_name(h, link) for h in mc))
     out.append((title("投资机会", "investment"), lines))
 
     a = c.get("assumptions") or {}

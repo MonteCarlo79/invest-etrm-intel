@@ -486,7 +486,7 @@ def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
     forward-filled for at most 3 months past the last row). Hours before the
     first installed row, or beyond the 3-month fill, are excluded. Month-hour
     means of CF; row index is ``month % 12`` (row 0 = December — the
-    curves/renewable_models convention). Timestamps are bucketed in CST (Asia/Shanghai), so the hour axis is CST.
+    curves/renewable_models convention). The column is TIMESTAMPTZ but the ingest wrote naive CST wall-clock values while the RDS session was UTC, so the stored instant read as UTC *is* the CST clock; ``AT TIME ZONE 'UTC'`` returns that clock as naive whatever the session timezone, so the hour axis is CST.
     Missing cells are filled with the
     hour's mean over the months present; hours never observed become 0.0.
 
@@ -502,7 +502,7 @@ def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
     if inst is None or inst.empty:
         return None
     sql = text(f"""
-        SELECT datetime AT TIME ZONE 'Asia/Shanghai' AS datetime, {col} AS mw
+        SELECT datetime AT TIME ZONE 'UTC' AS datetime, {col} AS mw
         FROM marketdata.spot_fundamentals_hourly
         WHERE province = :province AND {col} IS NOT NULL
         ORDER BY datetime

@@ -235,7 +235,8 @@ def _ren(prov="蒙西", asset="wind", intr=800.0, extr=-20.0, pol=-10.0, vol=2.5
     return dict(province=prov, asset_type=asset, duration_h=0.0, asof_date=asof,
                 intrinsic_yuan_kw=intr, extrinsic_yuan_kw=extr, policy_net_yuan_kw=pol,
                 total_yuan_kw=intr + extr + pol, capture_adj_yuan_kw=None,
-                mc_mean_volume_mwh_per_kw=vol, mc_params={})
+                mc_mean_volume_mwh_per_kw=vol,
+                mc_params={"cf_source": "installed_capacity"})
 
 
 def _wind_mix(prov="蒙西", ms=60, mp=350, ls=20, lp=300):
@@ -320,3 +321,23 @@ def test_bess_unaffected():
     assert out["ranked"][0]["value_basis"] == "capture_adj"
     assert "full_load_hours" not in out["candidates"][0]["evidence"]
     assert out["hours_unverified"] == []
+
+
+def test_previous_without_cf_source_is_method_changed():
+    """Pre-calibration previous (no cf_source): no previous, not a mover/dropped/unknown."""
+    prev = [{**_ren(prov="蒙西", vol=2.5, asof="2026-11-27"), "mc_params": {}},
+            {**_ren(prov="青海", asset="solar", vol=1.5, asof="2026-11-27"), "mc_params": "{}"}]
+    latest = [_ren(prov="蒙西", vol=2.5), _ren(prov="青海", asset="solar", vol=1.5)]
+    out = si.compute_irr_rank(latest, prev, _asm())
+    assert sorted((m["province"], m["asset_type"]) for m in out["method_changed"]) == sorted(
+        [("蒙西", "wind"), ("青海", "solar")])
+    for r in out["ranked"]:
+        assert r["irr_prev"] is None and r["irr_change_pp"] is None and r["rank_prev"] is None
+    assert out["dropped"] == [] and out["unknown"] == []
+
+
+def test_previous_with_cf_source_is_compared():
+    prev = [_ren(prov="蒙西", vol=2.5, asof="2026-11-27")]
+    out = si.compute_irr_rank([_ren(prov="蒙西", vol=2.5)], prev, _asm())
+    assert out["method_changed"] == []
+    assert out["ranked"][0]["irr_prev"] is not None

@@ -319,6 +319,7 @@ def _stage_investment(eng, ctx):
                    and abs(r["irr_change_pp"]) >= MOVER_PP],
         "dropped": rank.get("dropped") or [],
         "hours_unverified": rank.get("hours_unverified") or [],
+        "method_changed": rank.get("method_changed") or [],
     }
     # The IRR table is computed independently of the sweep, so sweep errors are a
     # warning here (⚠️ line), never a failed stage that would hide the table.
@@ -362,7 +363,8 @@ def run(eng, run_date: date | None = None, client=None,
            "client": client, "skips": [], "saved": 0, "carried": 0,
            "signals_saved": [], "signals_carried": [],
            "trading_saved": [], "trading_carried": [],
-           "investment": {"top": [], "movers": [], "dropped": [], "hours_unverified": []},
+           "investment": {"top": [], "movers": [], "dropped": [], "hours_unverified": [],
+                          "method_changed": []},
            "asof": {"prices": None, "fundamentals": None, "snapshot": None}}
     st: dict = {"extract": _skipped("Stage 2")}
 

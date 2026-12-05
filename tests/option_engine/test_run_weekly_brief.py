@@ -253,6 +253,15 @@ def test_investment_passes_hours_unverified_and_assumption_notes(stubs, monkeypa
     assert c["assumptions"]["notes"] == ["山东 风电：机制电量比例 60% 未填电价，按 0 计"]
 
 
+def test_investment_passes_method_changed(stubs, monkeypatch):
+    mc = [{"province": "蒙西", "asset_type": "wind"}]
+    monkeypatch.setattr(wb.scans_investment, "compute_irr_rank", lambda l, p, a: {
+        "ranked": [], "candidates": [], "dropped": [], "unknown": [], "hours_unverified": [],
+        "method_changed": mc})
+    c = wb.run(None, RUN_DATE, client=None)["content"]
+    assert c["investment"]["method_changed"] == mc
+
+
 def test_snapshot_failed_investment_still_reports(stubs, monkeypatch):
     def hang(cmd, **k):
         raise subprocess.TimeoutExpired(cmd, k["timeout"])

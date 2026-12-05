@@ -232,3 +232,22 @@ def test_read_retail_contract_price_weighted_and_aliased():
     out = ss.read_retail_contract_price(eng, WE)
     assert out == {"河北南网": 375.0}
     assert eng.calls[0][1] == {"we": WE}
+
+
+def test_read_fundamentals_reads_stored_cst_clock_via_utc(monkeypatch):
+    sqls = []
+
+    class _Con:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    class _E:
+        def connect(self): return _Con()
+
+    def fake(sql, con, params=None):
+        sqls.append(str(sql))
+        return pd.DataFrame({"province": ["山东"], "ts_cst": [pd.Timestamp("2026-06-01 12:00")]})
+
+    monkeypatch.setattr(ss.pd, "read_sql", fake)
+    ss.read_fundamentals(_E(), date(2026, 1, 1))
+    assert "AT TIME ZONE 'UTC'" in sqls[0] and "Asia/Shanghai" not in sqls[0]

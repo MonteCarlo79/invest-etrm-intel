@@ -161,7 +161,7 @@ def test_cf_hours_before_first_installed_row_excluded(monkeypatch):
         assert np.isnan(p[m]).all()
 
 
-def test_cf_sql_buckets_in_cst(monkeypatch):
+def test_cf_sql_reads_stored_cst_clock_via_utc(monkeypatch):
     sqls = []
 
     def fake(sql, conn, params=None):
@@ -172,7 +172,9 @@ def test_cf_sql_buckets_in_cst(monkeypatch):
     monkeypatch.setattr(readers, "read_installed_capacity",
                         lambda *a: _months("2025-01-01", 12, 1000))
     readers.read_cf_profile(_Eng(), "蒙西", "wind")
-    assert "AT TIME ZONE 'Asia/Shanghai'" in sqls[0]
+    assert "AT TIME ZONE 'UTC'" in sqls[0]
+    assert "Asia/Shanghai" not in sqls[0]
+
 
 
 def test_installed_name_conflict_warns(monkeypatch, caplog):
