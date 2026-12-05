@@ -882,7 +882,8 @@ class HermesAgent:
                 )
                 return thinker.write_dev_request_from_message(msg)
             elif action.action == "RECORD_FACT":
-                return self._record_fact(action.params.get("text", ""))
+                return self._record_fact(action.params.get("text", ""),
+                                         sender=action.params.get("_sender", ""))
             elif action.action == "EXPORT_ANSWER":
                 return self._export_answer(
                     title=action.params.get("title", "Hermes Answer"),
@@ -896,8 +897,38 @@ class HermesAgent:
             return f"Error: {exc}"
         return ""
 
-    def _record_fact(self, text: str) -> str:
-        """RECORD_FACT: extract → draft rows → KB → memory (+ pending slot for 「确认」)."""
+    def _record_inbox(self, text: str, sender: str) -> str:
+        """Save the raw note to vault inbox/; loud failure bookkeeping like _write_vault_note."""
+        from services.knowledge_pool import vault_writer
+        path = vault_writer.write_inbox_note(text, sender, "hermes_chat")
+        if path:
+            return f"📥 已存入收件箱(未指明省份，待整理):{path}"
+        err = vault_writer.last_error or "inbox note write failed"
+        pg_url = os.environ.get("PGURL") or os.environ.get("HERMES_DB_URL", "")
+        if pg_url:
+            conn = None
+            try:
+                import psycopg2
+                from services.knowledge_pool import vault_ledger
+                conn = psycopg2.connect(pg_url.replace("postgresql+psycopg2://", "postgresql://", 1),
+                                        connect_timeout=5)
+                vault_ledger.bump_failure(conn, err)
+                vault_ledger.maybe_alert_auth(conn, self.vault_alert)
+            except Exception as exc:
+                logger.warning("inbox failure bookkeeping failed: %s", exc)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        return f"⚠️ 笔记未保存（{err}）— 请稍后重发。"
+
+    def _record_fact(self, text: str, sender: str = "") -> str:
+        """RECORD_FACT: extract → draft rows → KB → memory (+ pending slot for 「确认」).
+
+        No province (or extraction error) → raw text to vault inbox/ only.
+        """
         from datetime import datetime, timezone, timedelta
         from services.hermes import record_fact as rf
 
@@ -907,7 +938,9 @@ class HermesAgent:
             fact = rf.extract_fact(text, self.client)
         except Exception as exc:
             logger.warning("record_fact extraction failed: %s", exc)
-            return f"提取失败:{exc}"
+            return self._record_inbox(text, sender)
+        if not fact.get("province"):
+            return self._record_inbox(text, sender)
 
         today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
         source = f"hermes-record-fact-{today}"

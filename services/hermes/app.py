@@ -2255,6 +2255,26 @@ def create_app() -> FastAPI:
 
 _CHAT_LOCK_MAX = 256  # LRU cap for per-chat threading.Locks
 
+_MERGE_FORWARD_REPLY = "合并转发的消息我暂时读不到，请把内容直接粘贴给我（可加「记一下」）。"
+
+
+def _post_text(content_obj: dict) -> str:
+    """Plain text of a Feishu `post` message: title first, then text/a/at element texts per line."""
+    lines = []
+    title = (content_obj.get("title") or "").strip()
+    if title:
+        lines.append(title)
+    for para in content_obj.get("content") or []:
+        parts = []
+        for el in para or []:
+            tag = el.get("tag")
+            if tag in ("text", "a"):
+                parts.append(el.get("text", ""))
+            elif tag == "at":
+                parts.append(el.get("user_name") or el.get("name") or "")
+        lines.append("".join(parts))
+    return "\n".join(lines)
+
 
 def _feishu_ws_thread(
     app_id: str,
@@ -2365,6 +2385,27 @@ def _feishu_ws_thread(
                     args=(chat_id, mid, _handle_message, inbound, agent, None, feishu, outlook, None),
                     daemon=True,
                 ).start()
+
+            elif message.message_type == "post":
+                text = _post_text(content_obj).strip()
+                if not text:
+                    return
+                logger.info("Feishu WS post from %s: %s", sender.open_id, text[:80])
+                inbound = InboundMessage(
+                    source="feishu",
+                    sender_id=sender.open_id or "",
+                    sender_name=sender.user_id or sender.open_id or "",
+                    text=text,
+                    timestamp=message.create_time or "",
+                )
+                threading.Thread(
+                    target=_enqueue,
+                    args=(chat_id, mid, _handle_message, inbound, agent, None, feishu, outlook, None),
+                    daemon=True,
+                ).start()
+
+            elif message.message_type == "merge_forward":
+                feishu.send_text(open_id=sender.open_id or "", text=_MERGE_FORWARD_REPLY)
 
             elif message.message_type == "file":
                 file_key = content_obj.get("file_key", "")
@@ -4797,7 +4838,7 @@ Daily — Province BESS ranking report"""
                     feishu.send_text(open_id=msg.sender_id, text=_err)
             reply = ""  # already sent above
         else:
-            if action.action == "INGEST_URL":
+            if action.action in ("INGEST_URL", "RECORD_FACT"):
                 action.params["_sender"] = msg.sender_id  # vault note sender (open_id; no display name here)
             extra = agent.execute(action)
             reply = extra if extra else action.reply

@@ -240,3 +240,33 @@ def write_source_note(doc: dict, summary: Optional[str], channel: Optional[str] 
         last_error = f"{type(exc).__name__}: {exc}"[:300]
         logger.warning("source note write failed (doc %s): %s", doc.get("id"), exc)
         return None
+
+
+INBOX_NOTE_AREA = "inbox"
+
+
+def write_inbox_note(text: str, sender: str, channel: str,
+                     now: Optional[datetime] = None) -> Optional[str]:
+    """Save a raw quick note (记一下) to inbox/<CST YYYYMMDD-HHMMSS>-<slug>.md.
+
+    Body is the text verbatim. Returns the vault path, or None on failure
+    (reason in `last_error`). Never raises.
+    """
+    global last_error
+    try:
+        dt = (now or datetime.now(timezone.utc)).astimezone(_CST)
+        stripped = re.sub(r"^\s*记一下[\s:：,，、.。]*", "", text or "")
+        slug = _slug(stripped, 20)
+        fields = [
+            ("note_type", "inbox"),
+            ("sender", _yq("sender", sender or "未知")),
+            ("channel", channel),
+            ("created", dt.isoformat(timespec="seconds")),
+            ("review_status", "draft"),
+        ]
+        head = "\n".join(["---"] + [f"{k}: {v}" for k, v in fields] + ["---"])
+        return _upload(INBOX_NOTE_AREA, f"{dt:%Y%m%d-%H%M%S}-{slug}.md", f"{head}\n\n{text}\n")
+    except Exception as exc:
+        last_error = f"{type(exc).__name__}: {exc}"[:300]
+        logger.warning("inbox note write failed: %s", exc)
+        return None
