@@ -164,3 +164,62 @@ def test_bom_note_parses_frontmatter(monkeypatch):
     d = json.loads(sets[0][1])
     assert d["defaults"]["hurdle_rate_pct"] == 9.0
     assert d["overrides"] == {"山东": {"asset_life_years": 20.0}}
+
+
+# ---- Task 2: 机制 / 中长期 revenue-mix keys --------------------------------
+_MIX = ("mlt_share_pct", "mlt_price_yuan_mwh", "mechanism_volume_share_pct",
+        "mechanism_price_yuan_mwh")
+
+
+def test_new_keys_default_zero_and_validate():
+    for a in ("wind", "solar"):
+        for k in _MIX:
+            assert ia.DEFAULTS[f"{k}_{a}"] == 0
+    # blank owner lines (the vault note ships them) are ignored, no notes
+    blank = "---\nhurdle_rate_pct: 8\n---\n- 山东.mechanism_volume_share_pct_wind: \n- 山东.mlt_price_yuan_mwh_wind:\n"
+    out = ia.parse_note(blank)
+    assert out["overrides"] == {} and out["notes"] == []
+
+    text = ("---\nhurdle_rate_pct: 8\n---\n"
+            # share without a price -> that share falls back to 0, noted (Review Focus 3)
+            "- 山东.mechanism_volume_share_pct_wind: 60\n"
+            "- 山东.mlt_share_pct_wind: 20\n- 山东.mlt_price_yuan_mwh_wind: 300\n"
+            # one share > 100 -> both shares 0
+            "- 山西.mechanism_volume_share_pct_solar: 120\n- 山西.mechanism_price_yuan_mwh_solar: 350\n"
+            # sum > 100 -> both shares 0
+            "- 甘肃.mechanism_volume_share_pct_wind: 70\n- 甘肃.mechanism_price_yuan_mwh_wind: 350\n"
+            "- 甘肃.mlt_share_pct_wind: 40\n- 甘肃.mlt_price_yuan_mwh_wind: 300\n"
+            # valid pair stays
+            "- 蒙西.mechanism_volume_share_pct_wind: 60\n- 蒙西.mechanism_price_yuan_mwh_wind: 350\n")
+    out = ia.parse_note(text)
+    f = lambda p, k: ia.for_cell(out, p, k)
+    assert f("山东", "mechanism_volume_share_pct_wind") == 0
+    assert f("山东", "mlt_share_pct_wind") == 20 and f("山东", "mlt_price_yuan_mwh_wind") == 300
+    assert f("山西", "mechanism_volume_share_pct_solar") == 0
+    assert f("甘肃", "mechanism_volume_share_pct_wind") == 0 and f("甘肃", "mlt_share_pct_wind") == 0
+    assert f("蒙西", "mechanism_volume_share_pct_wind") == 60
+    assert f("蒙西", "mechanism_price_yuan_mwh_wind") == 350
+    notes = " ".join(out["notes"])
+    assert len(out["notes"]) == 3
+    assert "山东" in notes and "山西" in notes and "甘肃" in notes and "蒙西" not in notes
+
+    # for_cell validates hand-built assumption dicts too (no parse_note in between)
+    raw = {"defaults": {**ia.DEFAULTS, "mechanism_volume_share_pct_wind": 60}, "overrides": {}}
+    assert ia.for_cell(raw, "山东", "mechanism_volume_share_pct_wind") == 0
+    mix = ia.revenue_mix(raw, "山东", "wind")
+    assert mix["mechanism_pct"] == 0 and mix["notes"]
+
+
+def test_revenue_mix_keys_never_cross_assets():
+    text = ("- 山东.mechanism_volume_share_pct_solar: 50\n- 山东.mechanism_price_yuan_mwh_solar: 330\n")
+    out = ia.parse_note(text)
+    assert ia.revenue_mix(out, "山东", "wind")["mechanism_pct"] == 0
+    assert ia.revenue_mix(out, "山东", "solar")["mechanism_pct"] == 50
+
+
+def test_load_from_db_tolerates_missing_notes():
+    payload = {"defaults": {"hurdle_rate_pct": 9}, "overrides": {}, "source": "vault"}
+    out = ia.load_from_db(_Eng(_Conn((json.dumps(payload),))))
+    assert out["notes"] == []
+    payload["notes"] = ["山东 风电：x"]
+    assert ia.load_from_db(_Eng(_Conn((json.dumps(payload),))))["notes"] == ["山东 风电：x"]

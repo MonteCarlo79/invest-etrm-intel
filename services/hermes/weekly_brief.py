@@ -104,7 +104,19 @@ def _inv_line(e: dict, link=lambda p: p, with_prev: bool = True) -> str:
         line += f"（门槛 {float(e['hurdle']) * 100:.1f}%）"
     if with_prev and e.get("irr_change_pp") is not None:
         line += f" 周环比 {float(e['irr_change_pp']):+.1f}pp"
+    if e.get("asset_type") in _REN and e.get("full_load_hours") is not None:
+        line += f" · {float(e['full_load_hours']):.0f} h"
     return line
+
+
+_REN = {"wind": "风电", "solar": "光伏"}
+_HOURS_CARD_N = 6
+
+
+def _hours_entry(h: dict, link=lambda p: p) -> str:
+    hrs = h.get("full_load_hours")
+    hrs = f"{float(hrs):.0f}" if hrs is not None else "—"
+    return f"{link(h.get('province') or '—')} {_REN.get(h.get('asset_type'), h.get('asset_type'))} {hrs} h"
 
 
 def _dropped_line(e: dict, link=lambda p: p) -> str:
@@ -171,6 +183,16 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
         dropped = [_dropped_line(e, link) for e in inv.get("dropped") or []]
         if dropped:
             lines += ["本周跌出："] + _capped(dropped, cap)
+        hu = inv.get("hours_unverified") or []
+        if hu:
+            if cap is None:  # note: every cell, with its band
+                lines += ["发电小时数待校准："] + [
+                    f"{_hours_entry(h, link)}（合理区间 {'–'.join(_num(b) for b in h.get('band') or [])} h）"
+                    for h in hu]
+            else:
+                shown = "、".join(_hours_entry(h, link) for h in hu[:_HOURS_CARD_N])
+                more = f" 等 {len(hu)} 个" if len(hu) > _HOURS_CARD_N else ""
+                lines.append(f"发电小时数待校准：{shown}{more}")
     out.append((title("投资机会", "investment"), lines))
 
     a = c.get("assumptions") or {}
@@ -182,6 +204,8 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
     lines = [src]
     if d:
         lines.append(" ".join(f"{k}={_num(v)}" for k, v in d.items()))
+    if cap is None:  # assumption-validation notes: note only
+        lines += [f"⚠️ {n}" for n in a.get("notes") or []]
     out.append(("投资假设", lines))
 
     asof = c.get("asof") or {}

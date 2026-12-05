@@ -318,6 +318,7 @@ def _stage_investment(eng, ctx):
         "movers": [r for r in ranked if r.get("irr_change_pp") is not None
                    and abs(r["irr_change_pp"]) >= MOVER_PP],
         "dropped": rank.get("dropped") or [],
+        "hours_unverified": rank.get("hours_unverified") or [],
     }
     # The IRR table is computed independently of the sweep, so sweep errors are a
     # warning here (⚠️ line), never a failed stage that would hide the table.
@@ -361,7 +362,7 @@ def run(eng, run_date: date | None = None, client=None,
            "client": client, "skips": [], "saved": 0, "carried": 0,
            "signals_saved": [], "signals_carried": [],
            "trading_saved": [], "trading_carried": [],
-           "investment": {"top": [], "movers": [], "dropped": []},
+           "investment": {"top": [], "movers": [], "dropped": [], "hours_unverified": []},
            "asof": {"prices": None, "fundamentals": None, "snapshot": None}}
     st: dict = {"extract": _skipped("Stage 2")}
 
@@ -388,7 +389,8 @@ def run(eng, run_date: date | None = None, client=None,
         "assumptions": {"defaults": assumptions.get("defaults"),
                         "overrides": assumptions.get("overrides"),
                         "source": assumptions.get("source"),
-                        "note_asof": assumptions.get("note_asof")},
+                        "note_asof": assumptions.get("note_asof"),
+                        "notes": assumptions.get("notes") or []},
         "asof": ctx["asof"],
         "skips": ctx["skips"][:MAX_SKIPS],
         "cards": {"saved": ctx["saved"], "carried": ctx["carried"]},

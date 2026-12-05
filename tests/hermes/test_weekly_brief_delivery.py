@@ -373,3 +373,31 @@ def test_carried_scan_date_titles_asof_direction_and_thesis_cap():
     assert ("长" * 60 + "…") in body and ("长" * 61) not in body
     note = wb.render_note(row)
     assert long in note
+
+
+def test_card_shows_hours_and_unverified_line():
+    """Task 2 (renewable volume): wind/solar lines carry hours; out-of-band cells
+    are held back in a 发电小时数待校准 line (card capped at 6, note lists all)."""
+    row = _row()
+    wind = {**_inv(1, "蒙西"), "asset_type": "wind", "duration_h": 0.0, "full_load_hours": 2512.4}
+    row["content"]["investment"]["top"] = [wind, _inv(2)]
+    hu = [{"province": f"省{i}", "asset_type": "wind" if i % 2 else "solar",
+           "full_load_hours": 100.0 + i, "band": [1000, 3800]} for i in range(8)]
+    row["content"]["investment"]["hours_unverified"] = hu
+    row["content"]["assumptions"]["notes"] = ["山东 风电：机制电量 60% 未填电价，按 0 计"]
+    body = wb.build_card(row)["elements"][0]["text"]["content"]
+    inv = body[body.index("投资机会"):body.index("投资假设")]
+    assert "蒙西 wind 0h IRR 12.0%（门槛 8.0%） 周环比 +2.0pp · 2512 h" in inv
+    assert "蒙西 bess 4h IRR 12.0%" in inv and "4h IRR 12.0%（门槛 8.0%） 周环比 +2.0pp · " not in inv
+    line = next(l for l in inv.split("\n") if l.startswith("发电小时数待校准："))
+    assert "省0 光伏 100 h" in line and "省1 风电 101 h" in line and "省5 风电 105 h" in line
+    assert "省6" not in line and "等 8 个" in line
+    note = wb.render_note(row)
+    for i in range(8):
+        assert f"省{i}" in note
+    assert "山东 风电：机制电量 60% 未填电价，按 0 计" in note
+
+
+def test_card_without_hours_unverified_has_no_line():
+    body = wb.build_card(_row())["elements"][0]["text"]["content"]
+    assert "发电小时数待校准" not in body

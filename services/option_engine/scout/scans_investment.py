@@ -70,7 +70,7 @@ from sqlalchemy import text
 
 from apps.deal_structurer.screen_tab import implied_irr, read_latest_cells
 from libs.option_value.value_stack import annuitize
-from shared.investment_assumptions import for_cell, load_from_db
+from shared.investment_assumptions import for_cell, load_from_db, revenue_mix
 from services.option_engine.scout import store
 
 log = logging.getLogger(__name__)
@@ -269,6 +269,12 @@ def read_cells_two_asof(eng, min_gap_days: int = 5) -> tuple[list[dict], list[di
     return latest, prev
 
 
+# Plausible full-load hours (annual MWh per MW), inclusive. A cell outside
+# its band is held back as hours_unverified (e.g. installed capacity stored
+# in the wrong unit → CF far too low) instead of being ranked on a bad volume.
+HOURS_BANDS = {"wind": (1000.0, 3800.0), "solar": (700.0, 2200.0)}
+
+
 def _cell_value(row: dict) -> tuple[float | None, str]:
     cap = _f(row.get("capture_adj_yuan_kw"))
     if cap is not None:
@@ -276,14 +282,61 @@ def _cell_value(row: dict) -> tuple[float | None, str]:
     return _f(row.get("total_yuan_kw")), "total"
 
 
+def _renewable_value(row: dict, assumptions: dict) -> dict:
+    """Wind/solar annual value (¥/kW/yr, before opex) on the owner's revenue mix.
+
+    hours = mc_mean_volume_mwh_per_kw × 1000. Merchant (spot) value =
+    capture_adj − policy_net when capture_adj is set (value_stack builds
+    capture_adj = rate × (intrinsic + extrinsic) + policy_net, so policy_net
+    is taken out to avoid counting it twice), else intrinsic + extrinsic.
+    spot capture ¥/MWh = merchant ÷ volume; annual = volume × (mech% × mech
+    price + mlt% × mlt price + spot% × spot capture) + policy_net. All shares 0
+    → annual == total (or capture_adj): today's value.
+    Returns {"status", "hours", "annual", "mix", "basis"}; status "ok" |
+    "missing" | "hours_unverified"."""
+    at = row.get("asset_type")
+    vol = _f(row.get("mc_mean_volume_mwh_per_kw"))
+    out = {"status": "missing", "hours": None, "annual": None, "mix": None, "basis": None}
+    if vol is None or vol <= 0:
+        return out
+    out["hours"] = hours = vol * 1000.0
+    lo, hi = HOURS_BANDS[at]
+    if not lo <= hours <= hi:
+        out["status"] = "hours_unverified"
+        return out
+    pol = _f(row.get("policy_net_yuan_kw"))
+    pol = 0.0 if pol is None else pol
+    cap = _f(row.get("capture_adj_yuan_kw"))
+    intr, extr = _f(row.get("intrinsic_yuan_kw")), _f(row.get("extrinsic_yuan_kw"))
+    if cap is not None:
+        merchant, basis = cap - pol, "capture_adj"
+    elif intr is not None and extr is not None:
+        merchant, basis = intr + extr, "total"
+    else:
+        return out
+    mix = revenue_mix(assumptions, row.get("province"), at)
+    mix.pop("notes", None)
+    spot_capture = merchant / vol
+    mix["spot_capture_yuan_mwh"] = spot_capture
+    ms, ls = mix["mechanism_pct"] / 100.0, mix["mlt_pct"] / 100.0
+    if ms or ls:
+        basis = "revenue_mix"
+    adjusted = vol * (ms * mix["mechanism_price"] + ls * mix["mlt_price"]
+                      + (1.0 - ms - ls) * spot_capture)
+    out.update(status="ok", annual=adjusted + pol, mix=mix, basis=basis)
+    return out
+
+
 def cell_irr_status(row: dict, assumptions: dict) -> tuple[float | None, str]:
     """(IRR, status) of one snapshot cell on the owner's assumptions
     (per-province overrides honoured). capex per kW: BESS
     capex_yuan_kwh_bess x duration_h, solar/wind the per-kW key. Annual value
-    (capture_adj, else total) minus opex_pct_of_capex x capex.
+    minus opex_pct_of_capex x capex; BESS value = capture_adj, else total;
+    wind/solar value = the owner's 机制/中长期/spot mix (``_renewable_value``).
     status: ok | no_payback (annual after opex <= 0 or annual x life < capex)
     | above_cap (implied_irr None despite payback: IRR beyond its 100% cap)
-    | missing (no value/capex, or unknown asset type)."""
+    | hours_unverified (wind/solar full-load hours outside HOURS_BANDS)
+    | missing (no value/capex/volume, or unknown asset type)."""
     prov = row.get("province")
     at = row.get("asset_type")
     if at == "bess":
@@ -291,11 +344,15 @@ def cell_irr_status(row: dict, assumptions: dict) -> tuple[float | None, str]:
         if dur <= 0:
             return None, "missing"
         capex = for_cell(assumptions, prov, "capex_yuan_kwh_bess") * dur
+        v, _basis = _cell_value(row)
     elif at in ("solar", "wind"):
         capex = for_cell(assumptions, prov, f"capex_yuan_kw_{at}")
+        ren = _renewable_value(row, assumptions)
+        if ren["status"] != "ok":
+            return None, ren["status"]
+        v = ren["annual"]
     else:
         return None, "missing"
-    v, _basis = _cell_value(row)
     if v is None or not capex or capex <= 0:
         return None, "missing"
     annual = v - for_cell(assumptions, prov, "opex_pct_of_capex") / 100.0 * capex
@@ -321,24 +378,39 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
     cells with irr >= their hurdle (permit / irr_rank); ``dropped`` = cells
     with irr_prev >= hurdle and now below it (status ok with irr < hurdle, or
     no_payback); ``unknown`` = cells with a previous IRR whose current data is
-    missing (not dropped); above_cap is never dropped."""
+    missing (not dropped); above_cap is never dropped. ``hours_unverified`` =
+    wind/solar cells whose full-load hours fall outside HOURS_BANDS — listed
+    only, never ranked, dropped or unknown."""
     prev_rows = []
     for r in previous or []:
         prev_rows.append({"key": _cell_key(r), "irr": cell_irr(r, assumptions)})
     prev_sorted = _rank_sort(prev_rows)
     prev_info = {r["key"]: (r["irr"], i + 1) for i, r in enumerate(prev_sorted)}
 
-    rows = []
+    rows, hours_unverified = [], []
     for r in latest or []:
         _v, basis = _cell_value(r)
         irr, status = cell_irr_status(r, assumptions)
-        rows.append({
+        at = r.get("asset_type")
+        ren = _renewable_value(r, assumptions) if at in HOURS_BANDS else None
+        if status == "hours_unverified":
+            hours_unverified.append({"province": r.get("province"), "asset_type": at,
+                                     "full_load_hours": ren["hours"],
+                                     "band": list(HOURS_BANDS[at])})
+            continue
+        row = {
             "irr": irr, "irr_status": status,
             "key": _cell_key(r), "province": r.get("province"),
-            "asset_type": r.get("asset_type"), "duration_h": _f(r.get("duration_h")) or 0.0,
+            "asset_type": at, "duration_h": _f(r.get("duration_h")) or 0.0,
             "value_basis": basis,
             "asof": None if r.get("asof_date") is None else str(r.get("asof_date")),
-        })
+        }
+        if ren is not None:
+            row["full_load_hours"] = ren["hours"]
+            row["revenue_mix"] = ren["mix"]
+            if ren["basis"] is not None:
+                row["value_basis"] = ren["basis"]
+        rows.append(row)
     ranked = _rank_sort(rows)
     candidates, dropped, unknown = [], [], []
     for i, r in enumerate(ranked):
@@ -375,10 +447,13 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
                 "assumption_source": (assumptions or {}).get("source"),
                 "asof": r["asof"],
             }
+            if "full_load_hours" in r:
+                evidence["full_load_hours"] = r["full_load_hours"]
+                evidence["revenue_mix"] = r["revenue_mix"]
             candidates.append(_card("permit", r["province"], r["asset_type"],
                                     "irr_rank", evidence))
     return {"ranked": ranked, "candidates": candidates, "dropped": dropped,
-            "unknown": unknown}
+            "unknown": unknown, "hours_unverified": hours_unverified}
 
 
 def scan_irr_rank(eng) -> list[dict]:

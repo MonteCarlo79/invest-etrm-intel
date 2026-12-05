@@ -59,7 +59,10 @@ def test_cell_irr_applies_opex_and_overrides():
 
 
 def test_cell_irr_falls_back_to_total_and_wind_capex():
-    r = _cell("山西", asset="wind", dur=0.0, total=500.0, cap=None)
+    # Task 2: renewables need a volume (hours band) and value from intrinsic +
+    # extrinsic + policy_net (= total, value_stack identity).
+    r = {**_cell("山西", asset="wind", dur=0.0, total=500.0, cap=None),
+         "intrinsic_yuan_kw": 499.0, "extrinsic_yuan_kw": 0.0, "mc_mean_volume_mwh_per_kw": 2.5}
     assert si.cell_irr(r, _asm()) is not None
     assert si.cell_irr(r, _asm(defaults={"capex_yuan_kw_wind": 4000})) > si.cell_irr(r, _asm())
 
@@ -154,10 +157,11 @@ def test_no_payback_cell_is_dropped():
 
 
 def test_above_cap_never_dropped():
-    r = _cell("甲", asset="solar", dur=0.0, cap=1e6)
+    r = {**_cell("甲", asset="solar", dur=0.0, cap=1e6), "mc_mean_volume_mwh_per_kw": 1.5}
     assert si.cell_irr_status(r, _asm()) == (None, "above_cap")
-    out = si.compute_irr_rank([r], [_cell("甲", asset="solar", dur=0.0, cap=900.0,
-                                          asof="2026-11-27")], _asm())
+    out = si.compute_irr_rank([r], [{**_cell("甲", asset="solar", dur=0.0, cap=900.0,
+                                             asof="2026-11-27"), "mc_mean_volume_mwh_per_kw": 1.5}],
+                              _asm())
     assert out["dropped"] == [] and out["unknown"] == []
 
 
@@ -218,3 +222,101 @@ def test_irr_rank_rank_change_alone_does_not_need_draft(monkeypatch):
     monkeypatch.setattr(store, "recent_same_signature", lambda eng, sig: prior)
     draft, got = thesis.needs_draft(object(), cand)
     assert draft is False and got is prior
+
+
+# ---------------------------------------------------------------------------
+# Task 2 (renewable volume + revenue): 机制 / 中长期 mix, full-load-hours band
+# ---------------------------------------------------------------------------
+
+def _ren(prov="蒙西", asset="wind", intr=800.0, extr=-20.0, pol=-10.0, vol=2.5,
+         asof="2026-12-04"):
+    """Consistent renewable cell: total = intrinsic + extrinsic + policy_net
+    (value_stack), capture_adj None (batch: renewables carry no capture)."""
+    return dict(province=prov, asset_type=asset, duration_h=0.0, asof_date=asof,
+                intrinsic_yuan_kw=intr, extrinsic_yuan_kw=extr, policy_net_yuan_kw=pol,
+                total_yuan_kw=intr + extr + pol, capture_adj_yuan_kw=None,
+                mc_mean_volume_mwh_per_kw=vol, mc_params={})
+
+
+def _wind_mix(prov="蒙西", ms=60, mp=350, ls=20, lp=300):
+    return {prov: {"mechanism_volume_share_pct_wind": ms, "mechanism_price_yuan_mwh_wind": mp,
+                   "mlt_share_pct_wind": ls, "mlt_price_yuan_mwh_wind": lp}}
+
+
+def test_all_spot_reproduces_todays_annual_value():
+    from apps.deal_structurer.screen_tab import implied_irr
+    r = _ren()  # 2500 h, shares 0
+    capex = ia.DEFAULTS["capex_yuan_kw_wind"]
+    assert si.cell_irr_status(r, _asm()) == (implied_irr(r["total_yuan_kw"], capex, 15), "ok")
+
+
+def test_wind_irr_uses_mechanism_and_mlt_mix():
+    from apps.deal_structurer.screen_tab import implied_irr
+    r = _ren(intr=800.0, extr=-20.0, pol=-10.0, vol=2.5)    # 2500 h
+    spot_capture = (800.0 - 20.0) / 2.5                       # 312 ¥/MWh
+    expected = 2.5 * (0.6 * 350 + 0.2 * 300 + 0.2 * spot_capture) + (-10.0)
+    a = _asm(overrides=_wind_mix())
+    capex = ia.DEFAULTS["capex_yuan_kw_wind"]
+    assert si.cell_irr_status(r, a) == (implied_irr(expected, capex, 15), "ok")
+    out = si.compute_irr_rank([r], [], a)
+    row = out["ranked"][0]
+    assert row["full_load_hours"] == 2500
+    mix = row["revenue_mix"]
+    assert mix == {"mechanism_pct": 60, "mechanism_price": 350, "mlt_pct": 20, "mlt_price": 300,
+                   "spot_pct": 20, "spot_capture_yuan_mwh": spot_capture}
+    # opex still comes off after the mix
+    opex = si.cell_irr_status(r, _asm(defaults={"opex_pct_of_capex": 1}, overrides=_wind_mix()))
+    assert opex[0] == implied_irr(expected - 0.01 * capex, capex, 15)
+
+
+def test_mix_evidence_on_candidates():
+    r = _ren(intr=900.0, extr=0.0, pol=0.0, vol=2.5)
+    out = si.compute_irr_rank([r], [], _asm(overrides=_wind_mix(ms=50, mp=400, ls=0, lp=0)))
+    ev = out["candidates"][0]["evidence"]
+    assert ev["full_load_hours"] == 2500 and ev["revenue_mix"]["mechanism_pct"] == 50
+    assert ev["value_basis"] == "revenue_mix"
+
+
+def test_solar_never_reads_wind_keys():
+    r = _ren(asset="solar", vol=1.5)  # 1500 h
+    a = _asm(overrides=_wind_mix(prov="蒙西"))
+    assert si.cell_irr_status(r, a) == si.cell_irr_status(r, _asm())
+    assert si.compute_irr_rank([r], [], a)["ranked"][0]["revenue_mix"]["mechanism_pct"] == 0
+
+
+def test_hours_out_of_band_unverified_not_ranked():
+    low = _ren(prov="冀北", vol=0.0005)            # 0.5 h: installed in the wrong unit
+    high_solar = _ren(prov="青海", asset="solar", vol=3.0)    # 3000 h > 2200
+    edge = _ren(prov="甘肃", vol=0.99)              # 990 h < 1000
+    ok = _ren(prov="蒙西", vol=3.8)                 # 3800 h: inclusive upper edge
+    assert si.cell_irr_status(low, _asm()) == (None, "hours_unverified")
+    assert si.cell_irr_status(high_solar, _asm()) == (None, "hours_unverified")
+    assert si.cell_irr_status(ok, _asm())[1] == "ok"
+    assert si.cell_irr_status(_ren(asset="solar", vol=0.7), _asm())[1] != "hours_unverified"   # 700 h inclusive
+    assert si.cell_irr_status(_ren(asset="solar", vol=0.69), _asm())[1] == "hours_unverified"  # 690 h
+    prev = [_ren(prov="冀北", vol=2.5, asof="2026-11-27")]   # was ranked above hurdle last week
+    out = si.compute_irr_rank([low, high_solar, edge, ok], prev, _asm())
+    assert [r["province"] for r in out["ranked"]] == ["蒙西"]
+    assert out["dropped"] == [] and out["unknown"] == []
+    hu = {h["province"]: h for h in out["hours_unverified"]}
+    assert set(hu) == {"冀北", "青海", "甘肃"}
+    assert hu["冀北"] == {"province": "冀北", "asset_type": "wind", "full_load_hours": 0.5,
+                          "band": [1000, 3800]}
+    assert hu["青海"]["band"] == [700, 2200]
+
+
+def test_renewable_missing_volume_is_missing():
+    r = _ren()
+    r["mc_mean_volume_mwh_per_kw"] = None
+    assert si.cell_irr_status(r, _asm()) == (None, "missing")
+
+
+def test_bess_unaffected():
+    a = _asm(overrides=_wind_mix(prov="山东"))
+    row = _cell("山东", cap=160.0)
+    assert si.cell_irr_status(row, a) == si.cell_irr_status(row, _asm())
+    out = si.compute_irr_rank([row], [], a)
+    assert "full_load_hours" not in out["ranked"][0] and "revenue_mix" not in out["ranked"][0]
+    assert out["ranked"][0]["value_basis"] == "capture_adj"
+    assert "full_load_hours" not in out["candidates"][0]["evidence"]
+    assert out["hours_unverified"] == []

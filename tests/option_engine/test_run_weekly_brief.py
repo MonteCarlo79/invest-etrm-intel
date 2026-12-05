@@ -240,6 +240,19 @@ def test_content_has_asof_and_assumptions(stubs):
     assert row["stages"]["investment"]["asof"] == "2026-12-07"
 
 
+def test_investment_passes_hours_unverified_and_assumption_notes(stubs, monkeypatch):
+    """Task 2 (renewable volume): out-of-band cells and validation notes reach the brief."""
+    hu = [{"province": "冀北", "asset_type": "wind", "full_load_hours": 3.2, "band": [1000, 3800]}]
+    monkeypatch.setattr(wb.scans_investment, "compute_irr_rank", lambda l, p, a: {
+        "ranked": [], "candidates": [], "dropped": [], "unknown": [], "hours_unverified": hu})
+    monkeypatch.setattr(wb, "load_from_db", lambda eng: {
+        "defaults": {}, "overrides": {}, "note_asof": None, "source": "vault",
+        "notes": ["山东 风电：机制电量比例 60% 未填电价，按 0 计"]})
+    c = wb.run(None, RUN_DATE, client=None)["content"]
+    assert c["investment"]["hours_unverified"] == hu
+    assert c["assumptions"]["notes"] == ["山东 风电：机制电量比例 60% 未填电价，按 0 计"]
+
+
 def test_snapshot_failed_investment_still_reports(stubs, monkeypatch):
     def hang(cmd, **k):
         raise subprocess.TimeoutExpired(cmd, k["timeout"])
