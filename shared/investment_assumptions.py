@@ -24,6 +24,12 @@ _ALIAS = {"冀南": "河北南网"}
 _OVERRIDE_RE = re.compile(r"^\s*[-*]\s*([^\s.:：]+)\.([A-Za-z0-9_]+)\s*[:：]\s*(\S+)\s*$")
 
 
+def _valid(key: str, v: float) -> bool:
+    if key.startswith("capex_") or key == "asset_life_years":
+        return v > 0
+    return v >= 0
+
+
 def _num(raw):
     try:
         v = float(str(raw).strip().strip("'\""))
@@ -43,7 +49,7 @@ def parse_note(text) -> dict:
             for line in lines[1:end]:
                 key, sep, raw = line.partition(":")
                 key = key.strip()
-                if sep and key in DEFAULTS and (v := _num(raw)) is not None:
+                if sep and key in DEFAULTS and (v := _num(raw)) is not None and _valid(key, v):
                     defaults[key] = v
             start = end + 1
     for line in lines[start:]:
@@ -52,7 +58,7 @@ def parse_note(text) -> dict:
             continue
         prov, key, raw = m.groups()
         v = _num(raw)
-        if key in DEFAULTS and v is not None:
+        if key in DEFAULTS and v is not None and _valid(key, v):
             overrides.setdefault(_ALIAS.get(prov, prov), {})[key] = v
     return {"defaults": defaults, "overrides": overrides}
 

@@ -88,7 +88,7 @@ class _Graph:
         return self.text.encode("utf-8")
 
 
-def _setup(monkeypatch, graph):
+def _setup(monkeypatch, graph, confirm=True):
     from services.hermes import investment_assumptions_job as job
     from services.knowledge_pool import vault_ledger, vault_writer
     ups, sets = [], []
@@ -97,6 +97,8 @@ def _setup(monkeypatch, graph):
                         lambda area, fn, text, if_match=None, conflict_behavior="replace":
                         ups.append((area, fn, text, conflict_behavior)) or {"id": "x"})
     monkeypatch.setattr(vault_ledger, "set_setting", lambda conn, k, v: sets.append((k, v)))
+    monkeypatch.setattr(vault_ledger, "get_setting",
+                        lambda conn, k: dict(sets).get(k) if confirm else None)
     monkeypatch.setattr(job, "_connect", lambda pg_url: _Conn())
     return job, ups, sets
 
@@ -121,3 +123,29 @@ def test_mirror_existing_note(monkeypatch):
     d = json.loads(sets[0][1])
     assert ups == [] and d["defaults"]["hurdle_rate_pct"] == 9.0
     assert d["overrides"] == {"山东": {"asset_life_years": 20.0}}
+
+
+def test_mirror_failed_when_write_not_confirmed(monkeypatch):
+    job, ups, sets = _setup(monkeypatch, _Graph(text=ia.seed_text()), confirm=False)
+    assert job._mirror_investment_assumptions("postgresql://x")["status"] == "failed"
+
+
+def test_mirror_seed_upload_none_mirrors_default(monkeypatch):
+    from services.knowledge_pool import vault_writer
+    for err in ("OneDrive not configured", "HTTPError: 409 uploading 投资假设.md"):
+        job, ups, sets = _setup(monkeypatch, _Graph(status=404))
+        monkeypatch.setattr(vault_writer, "_upload_item", lambda *a, **k: None)
+        monkeypatch.setattr(vault_writer, "last_error", err, raising=False)
+        out = job._mirror_investment_assumptions("postgresql://x")
+        d = json.loads(sets[0][1])
+        assert d["source"] == "default" and d["note_asof"] is None
+        assert out["status"] == "failed" and err in out["reason"]
+
+
+def test_parse_range_validation():
+    text = ("---\nasset_life_years: 0\ncapex_yuan_kwh_bess: -1\nhurdle_rate_pct: -5\n"
+            "opex_pct_of_capex: -1\n---\n- 山东.asset_life_years: 0\n- 山东.capex_yuan_kw_wind: -1\n"
+            "- 山东.hurdle_rate_pct: -5\n- 山东.opex_pct_of_capex: 0\n")
+    out = ia.parse_note(text)
+    assert out["defaults"] == ia.DEFAULTS
+    assert out["overrides"] == {"山东": {"opex_pct_of_capex": 0.0}}
