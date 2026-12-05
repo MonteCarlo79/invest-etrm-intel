@@ -67,7 +67,7 @@ def test_cell_irr_falls_back_to_total_and_wind_capex():
 def test_irr_rank_orders_and_flags_dropped():
     a = _asm()
     latest = [_cell("甲", cap=200.0), _cell("乙", cap=150.0), _cell("丙", cap=100.0)]
-    previous = [_cell("甲", cap=190.0, asof="2026-11-27"), _cell("乙", cap=190.0, asof="2026-11-27"),
+    previous = [_cell("甲", cap=190.0, asof="2026-11-27"), _cell("乙", cap=195.0, asof="2026-11-27"),
                 _cell("丙", cap=100.0, asof="2026-11-27")]
     out = si.compute_irr_rank(latest, previous, a)
     assert [r["province"] for r in out["ranked"]] == ["甲", "乙", "丙"]
