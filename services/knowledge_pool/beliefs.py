@@ -270,6 +270,7 @@ SOURCE_PREFIX = "认知:"
 _GRAPH = "https://graph.microsoft.com/v1.0"
 
 _ITEM_RE = re.compile(r"^-\s*\[([xX ])\]\s*\(\s*(B-\d{4}W\d{2}-\d{2})\s*\)\s*(.*)$")
+_TICKED_RE = re.compile(r"^-\s*\[[xX]\]")
 _ID_RE = re.compile(r"B-\d{4}W\d{2}-\d{2}")
 _CONF_RE = re.compile(r"置信度\s*[:：]\s*([^\s·→]+)")
 
@@ -300,11 +301,16 @@ def _page_name(target: str) -> tuple[Optional[str], Optional[str]]:
 
 def parse_ticked_items(text: str) -> tuple[list[dict], list[str]]:
     """Ticked `- [x] (B-…) statement · 置信度:x · → 认知/<page>` lines -> (items, rejected reasons).
-    Indented lines (evidence) and unticked items are ignored."""
+    Indented lines (evidence) and unticked items are ignored; a ticked line the item pattern
+    cannot read is rejected as 无法解析 (so it is reported, never silently dropped)."""
     items, rejected = [], []
     for line in (text or "").split("\n"):
         m = _ITEM_RE.match(line.rstrip())
-        if not m or m.group(1) == " ":
+        if not m:
+            if _TICKED_RE.match(line):
+                rejected.append(f"{line.strip()[:60]}: 无法解析")
+            continue
+        if m.group(1) == " ":
             continue
         bid, rest = m.group(2), m.group(3)
         if "→" not in rest:
@@ -451,17 +457,24 @@ def _merge_page(conn, client, page: str, items: list[dict], today: str, stats: d
             stats["errors"].append(f"认知页无 eTag，跳过 ({path})")
             return False
         new_text = merge_into_page(text, page, fresh, today)
-        item = vw._upload_item(PAGE_AREA, f"{page}.md", new_text, if_match=etag if got else None)
+        # Existing page: If-Match; new page: "fail" so a page created meanwhile is never clobbered.
+        kw = {"if_match": etag} if got else {"conflict_behavior": "fail"}
+        item = vw._upload_item(PAGE_AREA, f"{page}.md", new_text, **kw)
         if not item:
-            if "412" in (vw.last_error or ""):
+            err = vw.last_error or ""
+            if "412" in err or "409" in err:
                 stats["conflicts"] += 1
             else:
                 stats["errors"].append(f"认知页写入失败 ({path}): {vw.last_error or 'unknown error'}"[:300])
             return False
         stats["merged"] += len({it["id"] for it in fresh})
+        text = new_text
     stats["skipped_existing"] += len(items) - len(fresh)
+    # Mirror only beliefs that are on the page's `## 认知` section now: one the owner deleted
+    # (id left only in 变更记录) is not re-inserted into agent_memory.
+    section = _belief_section(text or "") or ""
     try:
-        _mirror(conn, page, items)
+        _mirror(conn, page, [it for it in items if it["id"] in section])
     except Exception as exc:
         stats["errors"].append(f"agent_memory 同步失败 ({path}): {type(exc).__name__}: {exc}"[:300])
         return False
@@ -556,7 +569,14 @@ def sync_belief_memory(conn) -> dict:
         stale = []
         for page, prow in by_page.items():
             if page not in pages:
-                stale += [rid for rid, _ in prow]
+                # Unlisted: deactivate only when a direct fetch confirms the page is gone (404).
+                try:
+                    gone = _fetch_page(client, page) is None
+                except Exception as exc:
+                    logger.warning("beliefs sync: page check failed (%s): %s", page, exc)
+                    gone = False
+                if gone:
+                    stale += [rid for rid, _ in prow]
                 continue
             try:
                 text = client.read_file_by_path(_page_path(page)).decode("utf-8", errors="replace")

@@ -166,7 +166,29 @@ def _run_librarian_job(pg_url: str, api_key: str, feishu, owner_open_id: str) ->
             conn.close()
     except Exception as exc:
         _log.error("[librarian] post-run bookkeeping failed: %s", exc)
+
+    notice = _belief_merge_notice(stats.get("beliefs"))
+    if notice and feishu and owner_open_id:
+        try:
+            feishu.send_text(open_id=owner_open_id, text=notice)
+        except Exception as exc:
+            _log.error("[librarian] 认知 notice send failed: %s", exc)
     return stats
+
+
+def _belief_merge_notice(b) -> str:
+    """Owner notice for a 认知 merge with merged/conflict/rejected items; "" when nothing to say."""
+    if not isinstance(b, dict):
+        return ""
+    merged, conflicts = b.get("merged") or 0, b.get("conflicts") or 0
+    rejected = b.get("rejected") or []
+    if not (merged or conflicts or rejected):
+        return ""
+    lines = [f"🧠 认知合并：{merged} 条已并入，{conflicts} 页冲突待下次重试"]
+    if rejected:
+        lines.append("未合并（请在新草稿中重新勾选）：")
+        lines += [str(r) for r in rejected[:10]]
+    return "\n".join(lines)
 
 
 @_with_usage_tag("kb_digest")

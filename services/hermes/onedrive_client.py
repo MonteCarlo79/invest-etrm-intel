@@ -354,20 +354,23 @@ class OneDriveClient:
         return resp.json()
 
     def move_item(self, path: str, dest_folder: str) -> dict:
-        """Move the item at drive-root-relative *path* into *dest_folder* (created when missing)."""
+        """Move the item at drive-root-relative *path* into *dest_folder* (created when missing).
+        A name clash in the destination is resolved by Graph renaming the moved item."""
         dest = dest_folder.strip("/")
         try:
-            self._get(f"{_GRAPH_BASE}/me/drive/root:/{quote(dest, safe='/')}",
-                      params={"$select": "id"})
+            folder = self._get(f"{_GRAPH_BASE}/me/drive/root:/{quote(dest, safe='/')}",
+                               params={"$select": "id"})
         except requests.HTTPError as exc:
             if getattr(exc.response, "status_code", None) != 404:
                 raise
             parent, _, name = dest.rpartition("/")
-            self.create_folder(parent, name)
+            folder = self.create_folder(parent, name)
+        # NOTE: conflictBehavior must be a literal query param (see upload_file).
         resp = requests.patch(
-            f"{_GRAPH_BASE}/me/drive/root:/{quote(path.strip('/'), safe='/')}",
+            f"{_GRAPH_BASE}/me/drive/root:/{quote(path.strip('/'), safe='/')}"
+            "?@microsoft.graph.conflictBehavior=rename",
             headers={**self._headers(), "Content-Type": "application/json"},
-            json={"parentReference": {"path": f"/drive/root:/{dest}"}},
+            json={"parentReference": {"id": folder["id"]}},
             timeout=30,
         )
         _raise_for_status(resp)

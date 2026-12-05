@@ -229,6 +229,7 @@ class MergeGraph:
         self.files, self.etags, self.reads, self.moves = {}, {}, [], []
         self.list_error = None
         self.read_errors = set()
+        self.hidden = set()  # present in the vault but missing from listings
         self._n = 0
 
     def put(self, path, text):
@@ -245,7 +246,7 @@ class MergeGraph:
             raise self.list_error
         rel = self._rel(folder) + "/"
         out = [{"name": p[len(rel):], "file": {}} for p in self.files
-               if p.startswith(rel) and "/" not in p[len(rel):]]
+               if p.startswith(rel) and "/" not in p[len(rel):] and p not in self.hidden]
         if not out and not any(p.startswith(rel) for p in self.files):
             raise _HTTPError(404)
         return out
@@ -254,6 +255,8 @@ class MergeGraph:
         from urllib.parse import unquote
         rel = unquote(url.split("/me/drive/root:/", 1)[1])
         rel = self._rel(rel)
+        if rel in self.read_errors:
+            raise _HTTPError(500)
         if rel not in self.files:
             raise _HTTPError(404)
         return {"eTag": self.etags[rel]}
@@ -337,13 +340,17 @@ def _draft(lines, status="reviewed"):
 def menv(monkeypatch):
     g = MergeGraph()
     conn = MemConn()
-    uploads, conflicts = [], set()
+    uploads, conflicts, created_meanwhile = [], set(), set()
 
-    def fake_upload(area, filename, text, if_match=None):
+    def fake_upload(area, filename, text, if_match=None, conflict_behavior="replace"):
         path = f"{area}/{filename}"
-        uploads.append(dict(path=path, text=text, if_match=if_match))
+        uploads.append(dict(path=path, text=text, if_match=if_match,
+                            conflict_behavior=conflict_behavior))
         if path in conflicts or (if_match and g.etags.get(path) != if_match):
             vw.last_error = "HTTPError: 412 uploading"
+            return None
+        if conflict_behavior == "fail" and (path in g.files or path in created_meanwhile):
+            vw.last_error = "HTTPError: 409 uploading"
             return None
         g.put(path, text)
         vw.last_error = None
@@ -351,7 +358,8 @@ def menv(monkeypatch):
 
     monkeypatch.setattr(vw, "_upload_item", fake_upload)
     monkeypatch.setattr(vw, "_client", lambda: g)
-    return SimpleNamespace(g=g, conn=conn, uploads=uploads, conflicts=conflicts)
+    return SimpleNamespace(g=g, conn=conn, uploads=uploads, conflicts=conflicts,
+                           created_meanwhile=created_meanwhile)
 
 
 def _merge(menv):
@@ -380,6 +388,25 @@ def test_parse_ticked_items_tolerates_edits():
     assert all(any(i in r for r in rejected) for i in ("B-2026W49-05", "B-2026W49-06", "B-2026W49-07"))
 
 
+def test_unparsable_ticked_line_is_rejected(menv):
+    text = _draft([
+        "- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东",
+        "- [x] 主人新写的一条，没有编号 → 认知/省份-山东",
+        "- [X] (B-2026W49) 编号被改坏 → 认知/省份-山东",
+        "  - [x] 缩进的行不算",
+        "- [ ] 未勾选的坏行也不算",
+    ])
+    items, rejected = bl.parse_ticked_items(text)
+    assert [it["id"] for it in items] == ["B-2026W49-01"]
+    assert len(rejected) == 2 and all(r.endswith("无法解析") for r in rejected)
+    assert "主人新写的一条" in rejected[0] and "编号被改坏" in rejected[1]
+    menv.g.put(DRAFT, text)
+    out = _merge(menv)
+    assert out["merged"] == 1 and len(out["rejected"]) == 2
+    assert all(r.startswith("2026-W49.md: ") for r in out["rejected"])
+    assert out["archived"] == 1  # drafts with rejections are still archived
+
+
 def test_draft_not_reviewed_is_untouched(menv):
     menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论 · 置信度:高 · → 认知/省份-山东"], "draft"))
     out = _merge(menv)
@@ -394,7 +421,9 @@ def test_merge_creates_page_and_changelog(menv):
     assert out["drafts"] == 1 and out["merged"] == 1 and out["conflicts"] == 0
     up = menv.uploads[0]
     assert up["path"] == "认知/省份-山东.md" and up["if_match"] is None
-    page = menv.g.files["认知/_archive/2026-W49.md"] and menv.g.files["认知/省份-山东.md"]
+    assert up["conflict_behavior"] == "fail"
+    assert "认知/_archive/2026-W49.md" in menv.g.files and DRAFT not in menv.g.files
+    page = menv.g.files["认知/省份-山东.md"]
     assert page.startswith("---\nnote_type: belief_page\nscope: 省份-山东\nreview_status: reviewed\n---")
     assert "## 认知\n\n- 结论甲（B-2026W49-01 · 置信度:高 · 2026-12-07）" in page
     assert "## 变更记录\n\n- 2026-12-07 新增 B-2026W49-01" in page
@@ -443,6 +472,35 @@ def test_merge_conflict_keeps_draft(menv):
     assert [u["path"] for u in menv.uploads] == ["认知/省份-山东.md"]
     assert menv.g.files["认知/省份-山西.md"].count("B-2026W49-02") == 2
     assert menv.g.moves == [(DRAFT, "认知/_archive")]
+
+
+def test_new_page_409_counts_as_conflict(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东"]))
+    menv.created_meanwhile.add("认知/省份-山东.md")  # owner creates the page during our write
+    out = _merge(menv)
+    assert out["conflicts"] == 1 and out["merged"] == 0 and not out["errors"]
+    assert menv.uploads[0]["conflict_behavior"] == "fail"
+    assert not menv.g.moves and DRAFT in menv.g.files and not menv.conn.memory
+
+
+def test_deleted_belief_not_remirrored_on_remerge(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东",
+                              "- [x] (B-2026W49-02) 结论乙 · 置信度:高 · → 认知/省份-山西"]))
+    menv.conflicts.add("认知/省份-山西.md")  # keeps the draft un-archived
+    _merge(menv)
+    assert DRAFT in menv.g.files and len(menv.conn.memory) == 2
+    page = menv.g.files["认知/省份-山东.md"]
+    menv.g.put("认知/省份-山东.md",
+               "\n".join(ln for ln in page.split("\n") if not ln.startswith("- 结论甲（")))
+    _merge(menv)  # sync deactivates the deleted belief
+    assert not any(r["active"] for r in menv.conn.memory)
+    menv.conflicts.clear()
+    out = _merge(menv)
+    assert out["skipped_existing"] == 1 and out["archived"] == 1
+    # No new 01 rows at all (the trailing sync would hide a re-insert by deactivating it again).
+    assert sum(r["source"] == "认知:B-2026W49-01" for r in menv.conn.memory) == 2
+    assert not any(r["active"] and r["source"] == "认知:B-2026W49-01" for r in menv.conn.memory)
+    assert {r["source"] for r in menv.conn.memory if r["active"]} == {"认知:B-2026W49-02"}
 
 
 def test_merged_draft_moved_to_archive(menv):
@@ -526,6 +584,19 @@ def test_sync_listing_failure_deactivates_nothing(menv):
     assert all(r["active"] for r in menv.conn.memory)
 
 
+def test_sync_unlisted_page_not_404_keeps_rows(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东"]))
+    _merge(menv)
+    menv.g.hidden.add("认知/省份-山东.md")  # listing incomplete, page still there
+    assert bl.sync_belief_memory(menv.conn)["deactivated"] == 0
+    menv.g.read_errors.add("认知/省份-山东.md")  # page check errors
+    assert bl.sync_belief_memory(menv.conn)["deactivated"] == 0
+    assert all(r["active"] for r in menv.conn.memory)
+    menv.g.read_errors.clear()
+    menv.g.files.pop("认知/省份-山东.md")  # confirmed 404 -> deactivated
+    assert bl.sync_belief_memory(menv.conn)["deactivated"] == 2
+
+
 def test_move_item_creates_destination_and_patches(monkeypatch):
     from services.hermes import onedrive_client as oc
     c = oc.OneDriveClient.__new__(oc.OneDriveClient)
@@ -536,7 +607,8 @@ def test_move_item_creates_destination_and_patches(monkeypatch):
         raise oc.requests.HTTPError("404", response=SimpleNamespace(status_code=404))
 
     monkeypatch.setattr(c, "_get", fake_get)
-    monkeypatch.setattr(c, "create_folder", lambda parent, name: created.append((parent, name)) or {})
+    monkeypatch.setattr(c, "create_folder",
+                        lambda parent, name: created.append((parent, name)) or {"id": "NEWF"})
 
     def fake_patch(url, headers=None, json=None, timeout=None):
         patched.append((url, json))
@@ -546,5 +618,21 @@ def test_move_item_creates_destination_and_patches(monkeypatch):
     c.move_item(f"{ROOT}/认知/_drafts/2026-W49.md", f"{ROOT}/认知/_archive")
     assert created == [(f"{ROOT}/认知", "_archive")]
     url, body = patched[0]
-    assert url.endswith("/me/drive/root:/etrm/bess-platform/knowledge/%E8%AE%A4%E7%9F%A5/_drafts/2026-W49.md")
-    assert body == {"parentReference": {"path": f"/drive/root:/{ROOT}/认知/_archive"}}
+    assert url.endswith("/me/drive/root:/etrm/bess-platform/knowledge/%E8%AE%A4%E7%9F%A5/_drafts/2026-W49.md"
+                        "?@microsoft.graph.conflictBehavior=rename")
+    assert body == {"parentReference": {"id": "NEWF"}}
+
+
+def test_move_item_existing_destination_uses_its_id(monkeypatch):
+    from services.hermes import onedrive_client as oc
+    c = oc.OneDriveClient.__new__(oc.OneDriveClient)
+    monkeypatch.setattr(c, "_headers", lambda: {"Authorization": "Bearer t"})
+    monkeypatch.setattr(c, "_get", lambda url, params=None: {"id": "ARCH"})
+    monkeypatch.setattr(c, "create_folder", lambda *a: pytest.fail("must not create"))
+    patched = []
+    monkeypatch.setattr(oc.requests, "patch", lambda url, headers=None, json=None, timeout=None:
+                        patched.append((url, json)) or SimpleNamespace(ok=True, json=lambda: {}))
+    c.move_item(f"{ROOT}/认知/_drafts/2026-W49.md", f"{ROOT}/认知/_archive")
+    url, body = patched[0]
+    assert "?@microsoft.graph.conflictBehavior=rename" in url and "%40" not in url
+    assert body == {"parentReference": {"id": "ARCH"}}

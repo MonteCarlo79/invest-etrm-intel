@@ -336,3 +336,53 @@ def test_briefing_has_digest_line(monkeypatch):
 @pytest.mark.parametrize("setting", [None, "not json", RuntimeError("no db")])
 def test_briefing_no_line_without_setting(monkeypatch, setting):
     assert "📚" not in _briefing_card(monkeypatch, setting)
+
+
+# ── Final review I-1: 认知 merge notice to the owner after the nightly librarian run ──
+
+def _librarian_job(monkeypatch, beliefs, feishu_raises=False):
+    import psycopg2
+    from services.hermes import app as happ
+    from services.knowledge_pool import librarian
+
+    def _down(*a, **k):
+        raise psycopg2.OperationalError("down")
+    monkeypatch.setattr(psycopg2, "connect", _down)
+    monkeypatch.setattr(librarian, "run", lambda pg, key: {"written": 0, "beliefs": beliefs})
+    sent = []
+
+    class _Feishu:
+        def send_text(self, open_id, text):
+            if feishu_raises:
+                raise RuntimeError("feishu down")
+            sent.append((open_id, text))
+
+    stats = happ._run_librarian_job("postgresql://fake", "k", _Feishu(), "ou_owner")
+    assert stats["beliefs"] == beliefs
+    return sent
+
+
+def test_librarian_job_sends_belief_notice(monkeypatch):
+    rejected = [f"2026-W49.md: 第{i}行: 无法解析" for i in range(12)]
+    sent = _librarian_job(monkeypatch, {"merged": 3, "conflicts": 1, "rejected": rejected})
+    (owner, text), = sent
+    assert owner == "ou_owner"
+    lines = text.split("\n")
+    assert lines[0] == "🧠 认知合并：3 条已并入，1 页冲突待下次重试"
+    assert lines[1] == "未合并（请在新草稿中重新勾选）："
+    assert lines[2:] == rejected[:10]
+
+
+def test_librarian_job_notice_without_rejections(monkeypatch):
+    sent = _librarian_job(monkeypatch, {"merged": 2, "conflicts": 0, "rejected": []})
+    assert sent == [("ou_owner", "🧠 认知合并：2 条已并入，0 页冲突待下次重试")]
+
+
+@pytest.mark.parametrize("beliefs", [{"merged": 0, "conflicts": 0, "rejected": []}, None])
+def test_librarian_job_no_notice_when_nothing_happened(monkeypatch, beliefs):
+    assert _librarian_job(monkeypatch, beliefs) == []
+
+
+def test_librarian_job_notice_send_failure_does_not_raise(monkeypatch):
+    assert _librarian_job(monkeypatch, {"merged": 1, "conflicts": 0, "rejected": []},
+                          feishu_raises=True) == []

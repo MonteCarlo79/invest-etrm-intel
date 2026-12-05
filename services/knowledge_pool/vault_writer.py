@@ -58,8 +58,10 @@ last_error: Optional[str] = None
 
 
 def _upload_item(area: str, filename: str, text: str,
-                 if_match: Optional[str] = None) -> Optional[dict]:
-    """Upload and return {"path", "etag"}; None on any failure (reason in `last_error`)."""
+                 if_match: Optional[str] = None,
+                 conflict_behavior: str = "replace") -> Optional[dict]:
+    """Upload and return {"path", "etag"}; None on any failure (reason in `last_error`).
+    `conflict_behavior="fail"` makes creating an existing file fail with 409."""
     global last_error
     client = _client()
     if client is None:
@@ -70,7 +72,7 @@ def _upload_item(area: str, filename: str, text: str,
     try:
         kw = {"if_match": if_match} if if_match else {}
         resp = client.upload_file(folder, filename, text.encode("utf-8"),
-                                  conflict_behavior="replace", **kw)
+                                  conflict_behavior=conflict_behavior, **kw)
     except Exception as exc:
         last_error = f"{type(exc).__name__}: {exc}"[:300]
         logger.warning("vault note upload failed (%s/%s): %s", area, filename, exc)

@@ -30,13 +30,18 @@ def graph(monkeypatch):
     g = FakeGraph()
     ups = []
 
-    def up(area, filename, text, if_match=None):
-        ups.append(dict(path=f"{area}/{filename}", text=text, if_match=if_match))
+    def up(area, filename, text, if_match=None, conflict_behavior="replace"):
+        ups.append(dict(path=f"{area}/{filename}", text=text, if_match=if_match,
+                        conflict_behavior=conflict_behavior))
         if g.conflict:
             vw.last_error = "HTTPError: 412"
             return None
+        if g.seed_conflict and conflict_behavior == "fail":
+            vw.last_error = "HTTPError: 409 uploading 守则.md"
+            return None
         return {"path": f"{area}/{filename}", "etag": "NEW"}
     g.conflict = False
+    g.seed_conflict = False
     g.ups = ups
     monkeypatch.setattr(vw, "_client", lambda: g)
     monkeypatch.setattr(vw, "_upload_item", up)
@@ -47,7 +52,7 @@ def test_rules_defaults_when_absent_seeds_note(graph):
     rules = lr.load_rules()
     assert rules.params == lr.DEFAULTS
     (u,) = graph.ups
-    assert u["path"] == lr.RULES_PATH
+    assert u["path"] == lr.RULES_PATH and u["conflict_behavior"] == "fail"
     for k in lr.DEFAULTS:
         assert f"{k}:" in u["text"]
     for h in ("## 关注重点", "## 归档规则", "## 可信来源", "## 不可信来源", "## 摘要风格", "## 待确认规则"):
@@ -66,6 +71,20 @@ def test_rules_frontmatter_overrides(graph):
 def test_rules_bad_frontmatter_falls_back(graph, text):
     graph.text = text
     assert lr.load_rules().params == lr.DEFAULTS
+
+
+def test_rules_seed_409_returns_defaults(graph):
+    graph.seed_conflict = True
+    rules = lr.load_rules()
+    assert rules.params == lr.DEFAULTS and rules.etag is None
+    assert [u["conflict_behavior"] for u in graph.ups] == ["fail"]
+
+
+@pytest.mark.parametrize("raw,want", [("1", 1), ("99", 99), ("40", 40), ("0", 25), ("100", 25),
+                                      ("150", 25), ("-3", 25)])
+def test_belief_max_items_clamped(raw, want):
+    params, _ = lr.parse_rules(f"---\nbelief_max_items: {raw}\n---\n")
+    assert params["belief_max_items"] == want
 
 
 def test_rules_read_error_returns_defaults(monkeypatch):

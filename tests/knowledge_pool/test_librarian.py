@@ -602,3 +602,12 @@ def test_librarian_run_calls_merge(env, monkeypatch):
     assert calls == [env.conn]
     assert out["beliefs"]["merged"] == 2 and out["failed"] == 1
     assert env.conn.settings["vault_write_failures"] == "1"
+
+
+def test_librarian_run_sync_error_bumps_failure_counter(env, monkeypatch):
+    from services.knowledge_pool import beliefs as bl
+    monkeypatch.setattr(bl, "merge_reviewed", lambda conn: {
+        "drafts": 0, "merged": 0, "errors": [], "sync": {"deactivated": 0, "error": "认知目录读取失败: boom"}})
+    out = _run(env)
+    assert out["failed"] == 0  # count=False: not a per-note failure
+    assert env.conn.settings["vault_write_failures"] == "1"

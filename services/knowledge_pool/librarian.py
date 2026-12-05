@@ -479,6 +479,9 @@ def run(pg_url: str, api_key: str, now: Optional[datetime] = None, client=None) 
         stats["beliefs"] = beliefs.merge_reviewed(conn)
         for err in stats["beliefs"].get("errors") or []:
             outcome.fail(f"认知合并: {err}"[:300])
+        sync_err = (stats["beliefs"].get("sync") or {}).get("error")
+        if sync_err:
+            outcome.fail(f"认知同步: {sync_err}"[:300], count=False)
         docs, stats["overflow"] = select_new_docs(conn, start, rules.params["max_notes"])
         _write_new(conn, docs, client, budget, outcome, stats, block)
         _write_digest(conn, now, outcome, stats)

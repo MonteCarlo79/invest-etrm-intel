@@ -66,6 +66,8 @@ def parse_rules(text: str) -> tuple[dict, str]:
                         val = int(raw)
                     except ValueError:
                         continue
+                    if key == "belief_max_items" and not 1 <= val <= 99:
+                        continue
                     if val > 0:
                         params[key] = val
             body = "\n".join(lines[end + 1:])
@@ -100,9 +102,13 @@ def load_rules() -> Rules:
     try:
         got = _fetch()
         if got is None:
-            item = vw._upload_item(*_split(RULES_PATH), _seed_text())
+            # "fail": never clobber a note the owner created between the read and this write.
+            item = vw._upload_item(*_split(RULES_PATH), _seed_text(), conflict_behavior="fail")
             if not item:
-                logger.warning("librarian rules: seed upload failed: %s", vw.last_error)
+                if "409" in (vw.last_error or ""):
+                    logger.info("librarian rules: seed skipped, note created meanwhile")
+                else:
+                    logger.warning("librarian rules: seed upload failed: %s", vw.last_error)
             return Rules(dict(DEFAULTS), "", item.get("etag") if item else None)
         text, etag = got
         params, body = parse_rules(text)
