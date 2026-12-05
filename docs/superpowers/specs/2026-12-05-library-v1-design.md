@@ -188,11 +188,34 @@ category is known, and the origin link. No full text (it stays in the knowledge 
 - The web-session chat reader breaks when Feishu changes its page, and needs a QR re-login when the
   session expires.
 
-## Open questions for the owner
+## Owner decisions (2026-12-05)
 
-1. Which Feishu groups should Stage 3 capture?
-2. Should documents sent to Hermes be added to the knowledge base by default (proposed: yes for
-   documents, no for data spreadsheets)?
+1. Stage 3 group list: set later (the config file starts empty; Stage 3 does nothing until it has
+   entries). The main Feishu policy source today is the shared folder
+   `https://envision-energy.feishu.cn/drive/folder/G6LTfXPIilJKr5dncWAcdbYknRd` — already the
+   `shared_root` of the weekly Feishu ingest, so its documents get source notes through the librarian
+   from Stage 1. Its re-sync moves from weekly to daily (new and modified documents only) so policy
+   documents reach the vault within a day.
+2. Documents sent to Hermes are added to the knowledge base by default (spreadsheets excluded).
+
+## Talking to the librarian (Stage 2)
+
+Two surfaces, each for what it is good at — no new UI:
+
+- **Hermes in Feishu is the conversation.** Ask where something was filed and why, ask what arrived on
+  a topic, tell it to re-file, re-tag or re-summarise a note, or teach it a rule ("以后把配储政策归到
+  专题-配建储能"). Answers are grounded on the vault and the knowledge base and cite note paths.
+- **Obsidian is the editing desk.** Editing a note is the strongest feedback; ticking 认知 items is the
+  approval step.
+- **The librarian's standing instructions are a note:** `knowledge/librarian/守则.md` — what matters to
+  the owner, tagging and filing rules, trusted and distrusted sources, summary style. The librarian
+  reads it on every run. A rule taught in chat is appended there as a proposed line (marked 待确认)
+  that the owner can edit or delete; nothing else changes the librarian's behaviour.
+- **Weekly librarian report** (inside the Sunday 认知 draft): what it was unsure how to file, rules it
+  proposes, sources that produced nothing useful — as questions for the owner.
+
+Not chosen: a chat panel inside Obsidian (LLM calls cannot run from the Mac; they run on ECS), or a
+separate web chat app (one more service to run and pay for).
 
 ## Left to the builder
 
