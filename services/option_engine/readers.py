@@ -19,6 +19,7 @@ Every conversion is logged into ``PolicyLevers.notes``.
 """
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 import numpy as np
@@ -432,6 +433,8 @@ def read_hist_pf_per_kw_yr(eng, province: str, duration_h: float,
 # Renewable CF profile + price-volume correlation
 # ---------------------------------------------------------------------------
 
+logger = logging.getLogger(__name__)
+
 PROVINCE_NAME_MAP = {
     "内蒙古（蒙西）": "蒙西", "内蒙古(蒙西)": "蒙西",
     "内蒙古（蒙东）": "蒙东", "内蒙古(蒙东)": "蒙东",
@@ -447,7 +450,8 @@ def read_installed_capacity(eng, province: str, kind: str) -> pd.Series:
 
     ``province_installed_monthly`` uses Excel names; every name that maps to
     ``province`` through ``PROVINCE_NAME_MAP`` (plus ``province`` itself) is
-    read. Where several names carry the same month the maximum is used.
+    read. Where several names carry the same month the maximum is used; a >2x
+    disagreement is logged at WARNING.
     Units are NOT validated here — ``read_cf_profile`` rejects profiles whose
     CF exceeds 1.0.
     """
@@ -466,7 +470,12 @@ def read_installed_capacity(eng, province: str, kind: str) -> pd.Series:
         return pd.Series(dtype=float)
     df["year_month"] = pd.to_datetime(df["year_month"]).dt.to_period("M").dt.to_timestamp()
     df["mw"] = pd.to_numeric(df["mw"], errors="coerce")
-    return df.dropna(subset=["mw"]).groupby("year_month")["mw"].max().sort_index()
+    g = df.dropna(subset=["mw"]).groupby("year_month")["mw"]
+    lo, hi = g.min(), g.max()
+    for m in hi.index[(lo > 0) & (hi > 2.0 * lo)]:
+        logger.warning("installed capacity name conflict %s/%s %s: %s vs %s MW "
+                       "(max kept)", province, kind, m.date(), lo[m], hi[m])
+    return hi.sort_index()
 
 
 def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
@@ -477,7 +486,8 @@ def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
     forward-filled for at most 3 months past the last row). Hours before the
     first installed row, or beyond the 3-month fill, are excluded. Month-hour
     means of CF; row index is ``month % 12`` (row 0 = December — the
-    curves/renewable_models convention). Missing cells are filled with the
+    curves/renewable_models convention). Timestamps are bucketed in CST (Asia/Shanghai), so the hour axis is CST.
+    Missing cells are filled with the
     hour's mean over the months present; hours never observed become 0.0.
 
     None when installed capacity is missing/non-positive, when fewer than 6
@@ -492,7 +502,7 @@ def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
     if inst is None or inst.empty:
         return None
     sql = text(f"""
-        SELECT datetime, {col} AS mw
+        SELECT datetime AT TIME ZONE 'Asia/Shanghai' AS datetime, {col} AS mw
         FROM marketdata.spot_fundamentals_hourly
         WHERE province = :province AND {col} IS NOT NULL
         ORDER BY datetime
@@ -502,8 +512,6 @@ def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
     if df.empty:
         return None
     df["datetime"] = pd.to_datetime(df["datetime"])
-    if df["datetime"].dt.tz is not None:
-        df["datetime"] = df["datetime"].dt.tz_localize(None)
     df["mw"] = pd.to_numeric(df["mw"], errors="coerce")
     df = df.dropna(subset=["mw"])
     if df.empty:
@@ -515,10 +523,9 @@ def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
     full = pd.date_range(inst.index.min(),
                          inst.index.max() + pd.DateOffset(months=_INSTALLED_FFILL_MONTHS),
                          freq="MS")
-    # forward-fill, but only up to 3 months past the latest row (interior
-    # gaps are filled too; out-of-range months are simply absent)
-    inst = inst.reindex(full.union(inst.index)).sort_index().ffill()
-    inst = inst.reindex(full)
+    # forward-fill at most 3 months after any row (interior gaps included);
+    # months beyond that, or before the first row, stay NaN -> hours excluded
+    inst = inst.reindex(full).ffill(limit=_INSTALLED_FFILL_MONTHS)
     df["installed"] = df["datetime"].dt.to_period("M").dt.to_timestamp().map(inst)
     df = df.dropna(subset=["installed"])
     if df.empty or df["datetime"].dt.to_period("M").nunique() < 6:

@@ -126,3 +126,61 @@ def test_installed_alias_mapping(monkeypatch):
     assert "冀南" in seen["names"] and "河北南网" in seen["names"]
     assert list(s.values) == [800.0, 900.0]
     assert s.index[0] == pd.Timestamp("2025-01-01")
+
+
+def test_cf_interior_gap_beyond_3_months_excluded(monkeypatch):
+    out = _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+    inst = pd.concat([_months("2025-01-01", 1, 1000), _months("2025-08-01", 5, 1000)])
+    _patch(monkeypatch, out, inst)  # Feb-Apr filled, May-Jul excluded
+    prof = readers.read_cf_profile(_Eng(), "蒙西", "wind")
+    assert prof[4, 0] == pytest.approx(0.3)   # Apr, filled (3rd month)
+    # May-Jul cells are hour-mean fills (all 0.3 anyway) -> check via excluded hours:
+    captured = {}
+    orig = readers.np.nanmax
+    def spy(a, *x, **k):
+        captured["prof"] = np.array(a)
+        return orig(a, *x, **k)
+    monkeypatch.setattr(readers.np, "nanmax", spy)
+    readers.read_cf_profile(_Eng(), "蒙西", "wind")
+    p = captured["prof"]
+    for m in (5, 6, 7):
+        assert np.isnan(p[m % 12]).all()
+    assert not np.isnan(p[4]).any()
+
+
+def test_cf_hours_before_first_installed_row_excluded(monkeypatch):
+    out = _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+    _patch(monkeypatch, out, _months("2025-04-01", 9, 1000))
+    captured = {}
+    orig = readers.np.nanmax
+    monkeypatch.setattr(readers.np, "nanmax",
+                        lambda a, *x, **k: (captured.update(p=np.array(a)), orig(a, *x, **k))[1])
+    assert readers.read_cf_profile(_Eng(), "蒙西", "wind") is not None
+    p = captured["p"]
+    for m in (1, 2, 3):
+        assert np.isnan(p[m]).all()
+
+
+def test_cf_sql_buckets_in_cst(monkeypatch):
+    sqls = []
+
+    def fake(sql, conn, params=None):
+        sqls.append(str(sql))
+        return _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+
+    monkeypatch.setattr(readers.pd, "read_sql", fake)
+    monkeypatch.setattr(readers, "read_installed_capacity",
+                        lambda *a: _months("2025-01-01", 12, 1000))
+    readers.read_cf_profile(_Eng(), "蒙西", "wind")
+    assert "AT TIME ZONE 'Asia/Shanghai'" in sqls[0]
+
+
+def test_installed_name_conflict_warns(monkeypatch, caplog):
+    df = pd.DataFrame({"year_month": pd.to_datetime(["2025-01-01"] * 2 + ["2025-02-01"] * 2),
+                       "mw": [100.0, 366070.0, 100.0, 120.0]})
+    monkeypatch.setattr(readers.pd, "read_sql", lambda *a, **k: df.copy())
+    with caplog.at_level("WARNING"):
+        s = readers.read_installed_capacity(_Eng(), "冀北", "wind")
+    assert s[pd.Timestamp("2025-01-01")] == 366070.0
+    msgs = [r.getMessage() for r in caplog.records]
+    assert len(msgs) == 1 and "冀北" in msgs[0] and "2025-01-01" in msgs[0]
