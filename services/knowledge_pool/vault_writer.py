@@ -154,7 +154,7 @@ _FREE_TEXT = {"title", "origin", "sender", "province", "category"}
 def _yq(key: str, value) -> str:
     """Free-text fields are always JSON-quoted (valid single-line YAML, no type coercion)."""
     if key in _FREE_TEXT:
-        return json.dumps(str(value), ensure_ascii=False)
+        return json.dumps(" ".join(str(value).split()), ensure_ascii=False)
     return str(value)
 
 
