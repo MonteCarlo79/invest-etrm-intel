@@ -23,7 +23,7 @@ def test_dispatch_list_opportunity_cards(monkeypatch):
              "validation": "confirmed", "scan_date": "2026-10-26",
              "thesis": "期" * 200}]
     monkeypatch.setattr(agent_tools._scout_store, "list_cards",
-                        lambda eng, status=None, kind=None: rows)
+                        lambda eng, status=None, kind=None, exclude_kinds=None: rows)
     payload = json.loads(agent_tools.dispatch_tool("list_opportunity_cards", {}))
     row = payload["rows"][0]
     assert row["id"] == 11 and row["kind"] == "permit" and row["province"] == "山西"
@@ -41,3 +41,16 @@ def test_dispatch_list_opportunity_cards_db_error(monkeypatch):
     monkeypatch.setattr(agent_tools._scout_store, "list_cards", boom)
     payload = json.loads(agent_tools.dispatch_tool("list_opportunity_cards", {}))
     assert "conn refused" in payload["error"]
+
+
+def test_list_opportunity_cards_excludes_signals_by_default(monkeypatch):
+    """Final review M-6."""
+    seen = []
+    monkeypatch.setattr(agent_tools, "_lazy_engine", lambda: object(), raising=False)
+    monkeypatch.setattr(agent_tools._scout_store, "list_cards",
+                        lambda eng, status=None, kind=None, exclude_kinds=None:
+                        seen.append((kind, exclude_kinds)) or [])
+    agent_tools.dispatch_tool("list_opportunity_cards", {})
+    agent_tools.dispatch_tool("list_opportunity_cards", {"include_signals": True})
+    agent_tools.dispatch_tool("list_opportunity_cards", {"kind": "signal"})
+    assert seen == [(None, ["signal"]), (None, None), ("signal", None)]

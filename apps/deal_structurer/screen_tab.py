@@ -375,6 +375,27 @@ def recent_signal_cards(eng, today=None) -> list[dict]:
         out.append(c)
     return out[:30]
 
+
+def signal_summary(card: dict) -> str:
+    """Expander text for a signal card: the thesis (first 80 chars) when present,
+    else ``scan_key`` plus up to 3 numeric evidence values."""
+    if card.get("thesis"):
+        return str(card["thesis"])[:80]
+    parts = (card.get("signature") or "").split("|")
+    out = [parts[3] if len(parts) >= 4 else "（无命题）"]
+    ev = card.get("evidence_json") or {}
+    if isinstance(ev, str):
+        try:
+            ev = json.loads(ev)
+        except Exception:
+            ev = {}
+    nums = [(k, v) for k, v in (ev if isinstance(ev, dict) else {}).items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v)]
+    out += [f"{k}={v:.4g}" for k, v in nums[:3]]
+    return " ".join(out)
+
+
 # DealBrief.asset_type Literal vocabulary — a card's asset_type outside it
 # (e.g. trading cards) falls back to 'bess' with an explicit note.
 _BRIEF_ASSET_TYPES = {"bess", "wind", "solar", "wind_bess", "solar_bess"}
@@ -525,7 +546,7 @@ def render() -> None:
                     "省份": c.get("province"),
                     "状态": c.get("status"),
                     "scan_date": None if c.get("scan_date") is None else str(c.get("scan_date")),
-                    "thesis": (c.get("thesis") or "")[:80] or "（无命题）",
+                    "thesis": signal_summary(c),
                 } for c in signals]), use_container_width=True, hide_index=True)
         if queue is None:
             st.caption("⚠️ 侦察审查队列不可用（option_opportunity_cards 表缺失或读取失败）"

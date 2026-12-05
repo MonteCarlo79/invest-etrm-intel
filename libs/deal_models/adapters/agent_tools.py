@@ -260,7 +260,9 @@ AGENT_TOOLS = [
             "filter (default 'new') selects the queue slice: 'new' = awaiting review, "
             "'approved'/'rejected'/'snoozed' = human review decisions, 'carried' = candidate "
             "re-fired but suppressed by the delta gate, 'promoted' = converted to a deal "
-            "brief. kind optionally narrows to one scan family ('trading', 'permit', 'mna'). "
+            "brief. kind optionally narrows to one scan family ('trading', 'permit', 'mna', "
+            "'signal'). Market-signal cards (kind 'signal', read-only context) are excluded "
+            "unless kind='signal' or include_signals=true. "
             "Each row: id, kind, province, asset_type, validation verdict "
             "(confirmed/weakened/no_evidence/pending), scan_date (the asof of the scan that "
             "produced the card), and thesis truncated to its first 120 chars (null when the "
@@ -273,7 +275,9 @@ AGENT_TOOLS = [
                                 "promoted"],
                        "description": "Queue slice (default 'new')"},
             "kind": {"type": "string",
-                     "description": "Optional scan-kind filter: trading|permit|mna"},
+                     "description": "Optional scan-kind filter: trading|permit|mna|signal"},
+            "include_signals": {"type": "boolean",
+                                "description": "Include kind 'signal' cards (default false)"},
         }},
     },
 ]
@@ -500,9 +504,12 @@ def _tool_list_opportunity_cards(inputs: dict) -> str:
     error string, never raise through dispatch_tool."""
     status = inputs.get("status") or "new"
     kind = inputs.get("kind") or None
+    # Signal cards are read-only market context: excluded unless asked for.
+    asked = bool(inputs.get("include_signals")) or kind == "signal"
     try:
         eng = _lazy_engine()
-        rows = _scout_store.list_cards(eng, status=status, kind=kind)
+        rows = _scout_store.list_cards(eng, status=status, kind=kind,
+                                       exclude_kinds=None if asked else ["signal"])
     except Exception as e:
         return _jo({"error": f"opportunity card read failed: {e}"})
     if not rows:

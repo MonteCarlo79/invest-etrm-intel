@@ -171,3 +171,16 @@ def test_recent_signals_new_or_carried_14_days_max_30(monkeypatch):
     out = screen_tab.recent_signal_cards(object(), today=today)
     assert len(out) == 30
     assert all(c["id"] not in (900, 901) for c in out)
+
+
+def test_signal_summary_scan_key_and_three_numbers_without_thesis():
+    """Final review M-5."""
+    from apps.deal_structurer import screen_tab
+    card = {"thesis": None, "signature": "signal|山东|market|price_level_rt",
+            "evidence_json": {"direction": "low", "week_value_yuan_mwh": 210.0,
+                              "trailing_median_yuan_mwh": 300.0, "percentile": 5.0,
+                              "n_weeks": 52, "ok": True}}
+    assert screen_tab.signal_summary(card) == (
+        "price_level_rt week_value_yuan_mwh=210 trailing_median_yuan_mwh=300 percentile=5")
+    assert screen_tab.signal_summary(dict(card, thesis="命" * 100)) == "命" * 80
+    assert screen_tab.signal_summary({"evidence_json": "{\"x\": 1.5}"}) == "（无命题） x=1.5"
