@@ -47,6 +47,23 @@ def test_render_pending_summary_and_yaml_safe_title():
 def test_write_returns_none_when_upload_fails(monkeypatch):
     monkeypatch.setattr(vw, "_client", lambda: None)
     assert vw.write_source_note(DOC, "s") is None
+    assert vw.last_error == "OneDrive not configured"
+
+
+def test_upload_error_text_is_kept_and_cleared_on_success(monkeypatch):
+    class Bad:
+        def upload_file(self, *a, **k):
+            raise Exception("invalid_grant: token expired")
+
+    class Good:
+        def upload_file(self, *a, **k):
+            return {"eTag": "e"}
+    monkeypatch.setattr(vw, "_client", lambda: Bad())
+    assert vw._upload_item("daily", "x.md", "t") is None
+    assert "invalid_grant" in vw.last_error
+    monkeypatch.setattr(vw, "_client", lambda: Good())
+    assert vw._upload_item("daily", "x.md", "t") is not None
+    assert vw.last_error is None
 
 
 def test_write_returns_path_and_etag(monkeypatch):

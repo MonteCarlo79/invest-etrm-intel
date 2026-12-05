@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 MAX_NOTES = 300
 MAX_OWN_SUMMARIES = 60
 START_KEY = "librarian_start"
+SUMMARY_MAX_CHARS = 600
 DAILY_AREA = "daily"
 
 _CST = timezone(timedelta(hours=8))
@@ -32,10 +33,17 @@ _DOC_COLS = ("id", "file_name", "category", "title", "created_at", "source_name"
              "province", "region_province", "published_at", "ai_summary", "active")
 
 _Q_LEDGER_READY = "SELECT to_regclass('staging.vault_notes')"
-_Q_ELIGIBLE = (
-    "SELECT id, created_at FROM staging.spot_knowledge_docs "
-    "WHERE created_at > %s AND active IS DISTINCT FROM FALSE ORDER BY created_at, id"
+_NEW_DOCS_FROM = (
+    "FROM staging.spot_knowledge_docs d "
+    "WHERE d.created_at > %s AND d.active IS DISTINCT FROM FALSE "
+    "AND NOT EXISTS (SELECT 1 FROM staging.vault_notes v WHERE v.doc_id = d.id)"
 )
+_Q_NEW_DOCS = (
+    f"SELECT {', '.join('d.' + c for c in _DOC_COLS)} {_NEW_DOCS_FROM} "
+    "ORDER BY d.created_at, d.id LIMIT %s"
+)
+_Q_NEW_COUNT = f"SELECT COUNT(*) {_NEW_DOCS_FROM}"
+_Q_SETTING = "SELECT value FROM hermes_settings WHERE key = %s"
 _Q_DOCS = f"SELECT {', '.join(_DOC_COLS)} FROM staging.spot_knowledge_docs WHERE id = ANY(%s)"
 _Q_KP = (
     "SELECT summary_text FROM staging.kp_doc_summaries "
@@ -105,7 +113,9 @@ def _as_utc(dt: datetime) -> datetime:
 
 
 def _start_ts(conn, now: datetime) -> datetime:
-    raw = vl.get_setting(conn, START_KEY)
+    """Raising read: a DB error must not reset the start (that would drop carry-over)."""
+    rows = _read(conn, _Q_SETTING, (START_KEY,))
+    raw = rows[0][0] if rows else None
     if raw:
         try:
             return _as_utc(datetime.fromisoformat(raw))
@@ -119,13 +129,24 @@ def _start_ts(conn, now: datetime) -> datetime:
 # ── Public pieces ────────────────────────────────────────────────────────────
 
 def select_new_docs(conn, start_ts: datetime, limit: int) -> tuple[list[dict], int]:
-    """Active docs created after start_ts with no ledger row, oldest first; + overflow count."""
-    eligible = sorted(_read(conn, _Q_ELIGIBLE, (start_ts,)), key=lambda r: (_as_utc(r[1]), r[0]))
-    noted = vl.noted_doc_ids(conn, [r[0] for r in eligible])
-    ids = [r[0] for r in eligible if r[0] not in noted]
-    take = ids[:limit]
-    docs = _load_docs(conn, take)
-    return [docs[i] for i in take if i in docs], len(ids) - len(take)
+    """Active docs created after start_ts with no ledger row, oldest first; + overflow count.
+
+    Raises on DB errors (dedup must never silently degrade to "nothing noted yet").
+    """
+    docs = [dict(zip(_DOC_COLS, r)) for r in _read(conn, _Q_NEW_DOCS, (start_ts, limit))]
+    total = _read(conn, _Q_NEW_COUNT, (start_ts,))[0][0]
+    return docs, max(int(total) - len(docs), 0)
+
+
+def _cap(text: str) -> str:
+    """Cap a stored summary at SUMMARY_MAX_CHARS, cutting at a sentence end when possible."""
+    text = text.strip()
+    if len(text) <= SUMMARY_MAX_CHARS:
+        return text
+    head = text[:SUMMARY_MAX_CHARS]
+    cut = max(head.rfind(ch) for ch in "。！？!?.\n")
+    head = head[:cut + 1] if cut > 0 else head
+    return head.rstrip() + "…"
 
 
 def resolve_summary(conn, doc: dict, client, budget: dict) -> Optional[str]:
@@ -133,11 +154,11 @@ def resolve_summary(conn, doc: dict, client, budget: dict) -> Optional[str]:
     try:
         rows = _read(conn, _Q_KP, (doc["id"],))
         if rows and (rows[0][0] or "").strip():
-            return rows[0][0].strip()
+            return _cap(rows[0][0])
     except Exception as exc:
         logger.warning("librarian: kp summary read failed (doc %s): %s", doc.get("id"), exc)
     if (doc.get("ai_summary") or "").strip():
-        return doc["ai_summary"].strip()
+        return _cap(doc["ai_summary"])
     if client is None or budget.get("own", 0) <= 0:
         return None
     try:
@@ -200,21 +221,18 @@ def render_daily_digest(day: str, written: list[dict], overflow: int, failures: 
 # ── Run ──────────────────────────────────────────────────────────────────────
 
 def _remote_etag(path: str) -> Optional[str]:
-    """Current eTag of a vault note via Graph; None when it cannot be read."""
-    try:
-        client = vw._client()
-        if client is None:
-            return None
-        enc = quote(f"{vw.VAULT_ROOT}/{path}", safe="/")
-        meta = client._get(f"{_GRAPH}/me/drive/root:/{enc}", params={"$select": "eTag"})
-        return meta.get("eTag")
-    except Exception as exc:
-        logger.warning("librarian: eTag read failed (%s): %s", path, exc)
-        return None
+    """Current eTag of a vault note via Graph. Raises when it cannot be read."""
+    client = vw._client()
+    if client is None:
+        raise RuntimeError("OneDrive not configured")
+    enc = quote(f"{vw.VAULT_ROOT}/{path}", safe="/")
+    meta = client._get(f"{_GRAPH}/me/drive/root:/{enc}", params={"$select": "eTag"})
+    return meta.get("eTag")
 
 
 class _Outcome:
-    """Failure counter bookkeeping: bump per failure, clear on success after a failure."""
+    """Failure counter bookkeeping: bump per failure; the first success clears a stale counter,
+    but once this run has failed nothing clears it (so its failures stay visible to patrol/alerts)."""
 
     def __init__(self, conn, stats):
         self.conn, self.stats, self.need_clear = conn, stats, True
@@ -224,11 +242,20 @@ class _Outcome:
             vl.clear_failures(self.conn)
             self.need_clear = False
 
-    def fail(self, what: str, count: bool = True):
+    def fail(self, error: str, count: bool = True):
         if count:
             self.stats["failed"] += 1
-        vl.bump_failure(self.conn, f"vault upload failed: {what}")
-        self.need_clear = True
+        vl.bump_failure(self.conn, error)
+        self.need_clear = False
+
+    def upload_failed(self, what: str, count: bool = True):
+        self.fail(f"vault upload failed ({what}): {vw.last_error or 'unknown error'}", count)
+
+    def record(self, path, doc_id, channel, origin, sender, etag, state) -> bool:
+        if vl.record(self.conn, path, doc_id, channel, origin, sender, etag, state):
+            return True
+        self.fail(f"ledger record failed: {path}")
+        return False
 
 
 def _complete_pending(conn, client, budget, outcome, stats) -> None:
@@ -242,12 +269,15 @@ def _complete_pending(conn, client, budget, outcome, stats) -> None:
         if row is None or doc is None or doc.get("active") is False:
             continue
         path, doc_id, channel, origin, sender, etag = row
-        remote = _remote_etag(path)
-        if remote is None:
-            continue  # cannot verify the note is untouched: retry next run
+        try:
+            remote = _remote_etag(path)
+        except Exception as exc:
+            # Cannot verify the note is untouched: count it, retry next run.
+            outcome.fail(f"eTag read failed ({path}): {type(exc).__name__}: {exc}"[:300])
+            continue
         if not etag or remote != etag:
             # Owner edited the note: leave it alone, stop retrying.
-            vl.record(conn, path, doc_id, channel, origin, sender, etag, "done")
+            outcome.record(path, doc_id, channel, origin, sender, etag, "done")
             continue
         summary = resolve_summary(conn, doc, client, budget)
         if not summary:
@@ -256,9 +286,10 @@ def _complete_pending(conn, client, budget, outcome, stats) -> None:
         text = vw.render_source_note(doc, summary, channel or "other", origin or "", sender or "")
         item = vw._upload_item(area, filename, text)
         if not item:
-            outcome.fail(path)
+            outcome.upload_failed(path)
             continue
-        vl.record(conn, path, doc_id, channel, origin, sender, item.get("etag"), "done")
+        if not outcome.record(path, doc_id, channel, origin, sender, item.get("etag"), "done"):
+            continue
         stats["completed"] += 1
         outcome.ok()
 
@@ -269,10 +300,11 @@ def _write_new(conn, docs, client, budget, outcome, stats) -> None:
         channel, origin = vw.derive_channel(doc)
         item = vw.write_source_note(doc, summary, channel=channel, origin=origin)
         if not item:
-            outcome.fail(f"doc {doc['id']}")
+            outcome.upload_failed(f"doc {doc['id']}")
             continue
         state = "done" if summary else "pending"
-        vl.record(conn, item["path"], doc["id"], channel, origin, "", item.get("etag"), state)
+        if not outcome.record(item["path"], doc["id"], channel, origin, "", item.get("etag"), state):
+            continue
         stats["written"] += 1
         if state == "pending":
             stats["pending_summary"] += 1
@@ -295,7 +327,7 @@ def _write_digest(conn, now: datetime, outcome, stats) -> None:
     filename = f"{day}-入库.md"
     item = vw._upload_item(DAILY_AREA, filename, text)
     if not item:
-        outcome.fail(f"{DAILY_AREA}/{filename}", count=False)
+        outcome.upload_failed(f"{DAILY_AREA}/{filename}", count=False)
         return
     stats["digest_path"] = item["path"]
     outcome.ok()

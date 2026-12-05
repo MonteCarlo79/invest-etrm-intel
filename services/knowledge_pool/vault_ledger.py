@@ -70,7 +70,8 @@ def ensure_table(conn) -> None:
         _rollback(conn)
 
 
-def record(conn, path, doc_id, channel, origin, sender, etag, summary_state) -> None:
+def record(conn, path, doc_id, channel, origin, sender, etag, summary_state) -> bool:
+    """Upsert a ledger row; True once committed, False on any error. written_at keeps its first value."""
     try:
         _exec(
             conn,
@@ -79,13 +80,15 @@ def record(conn, path, doc_id, channel, origin, sender, etag, summary_state) -> 
             "VALUES (%s,%s,%s,%s,%s,%s,%s,NOW()) "
             "ON CONFLICT (path) DO UPDATE SET doc_id=EXCLUDED.doc_id, channel=EXCLUDED.channel, "
             "origin=EXCLUDED.origin, sender=EXCLUDED.sender, etag=EXCLUDED.etag, "
-            "summary_state=EXCLUDED.summary_state, written_at=NOW()",
+            "summary_state=EXCLUDED.summary_state",
             (path, doc_id, channel, origin, sender, etag, summary_state),
             write=True,
         )
+        return True
     except Exception as e:
         logger.warning("vault_ledger.record failed for %s: %s", path, e)
         _rollback(conn)
+        return False
 
 
 def noted_doc_ids(conn, doc_ids) -> set:

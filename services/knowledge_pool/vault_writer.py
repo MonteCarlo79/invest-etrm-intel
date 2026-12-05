@@ -53,18 +53,26 @@ def _frontmatter(**fields) -> str:
     return "\n".join(lines)
 
 
+# Text of the most recent upload failure (None after a success) — callers surface it.
+last_error: Optional[str] = None
+
+
 def _upload_item(area: str, filename: str, text: str) -> Optional[dict]:
-    """Upload and return {"path", "etag"}; None on any failure."""
+    """Upload and return {"path", "etag"}; None on any failure (reason in `last_error`)."""
+    global last_error
     client = _client()
     if client is None:
+        last_error = "OneDrive not configured"
         logger.debug("vault write skipped (%s/%s) — OneDrive not configured", area, filename)
         return None
     folder = f"{VAULT_ROOT}/{area}"
     try:
         resp = client.upload_file(folder, filename, text.encode("utf-8"), conflict_behavior="replace")
     except Exception as exc:
+        last_error = f"{type(exc).__name__}: {exc}"[:300]
         logger.warning("vault note upload failed (%s/%s): %s", area, filename, exc)
         return None
+    last_error = None
     etag = resp.get("eTag") if isinstance(resp, dict) else None
     return {"path": f"{area}/{filename}", "etag": etag}
 
@@ -216,5 +224,7 @@ def write_source_note(doc: dict, summary: Optional[str], channel: Optional[str] 
         text = render_source_note(doc, summary, channel, origin or "", sender)
         return _upload_item(area, filename, text)
     except Exception as exc:
+        global last_error
+        last_error = f"{type(exc).__name__}: {exc}"[:300]
         logger.warning("source note write failed (doc %s): %s", doc.get("id"), exc)
         return None

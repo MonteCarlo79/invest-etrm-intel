@@ -25,12 +25,21 @@ class FakeCursor:
             raise RuntimeError("db down")
         s = " ".join(sql.split())
         c.calls.append(s)
+        for frag in c.fail_on:
+            if frag in s:
+                raise RuntimeError(f"injected failure on {frag}")
         if s.startswith("SELECT to_regclass"):
             self._rows = [("staging.vault_notes" if c.ledger_ready else None,)]
-        elif s.startswith("SELECT id, created_at FROM staging.spot_knowledge_docs"):
-            start = params[0]
-            self._rows = [(d["id"], d["created_at"]) for d in c.docs
-                          if d["created_at"] > start and d.get("active") is not False]
+        elif s.startswith("SELECT d.id, d.file_name") or s.startswith("SELECT COUNT(*) FROM staging.spot_knowledge_docs"):
+            assert "NOT EXISTS (SELECT 1 FROM staging.vault_notes v WHERE v.doc_id = d.id)" in s
+            noted = {r["doc_id"] for r in c.ledger.values()}
+            hits = sorted((d for d in c.docs if d["created_at"] > params[0]
+                           and d.get("active") is not False and d["id"] not in noted),
+                          key=lambda d: (d["created_at"], d["id"]))
+            if s.startswith("SELECT COUNT"):
+                self._rows = [(len(hits),)]
+            else:
+                self._rows = [tuple(d.get(k) for k in lib._DOC_COLS) for d in hits[: params[1]]]
         elif s.startswith("SELECT id, file_name"):
             ids = set(params[0])
             self._rows = [tuple(d.get(k) for k in lib._DOC_COLS) for d in c.docs if d["id"] in ids]
@@ -56,8 +65,9 @@ class FakeCursor:
         # ledger (vault_ledger SQL)
         elif s.startswith("INSERT INTO staging.vault_notes"):
             path, doc_id, channel, origin, sender, etag, state = params
+            first = c.ledger.get(path, {}).get("written_at", c.clock)  # kept on conflict
             c.ledger[path] = dict(doc_id=doc_id, channel=channel, origin=origin, sender=sender,
-                                  etag=etag, summary_state=state, written_at=c.clock)
+                                  etag=etag, summary_state=state, written_at=first)
             c.records += 1
         elif s.startswith("SELECT doc_id FROM staging.vault_notes"):
             noted = {r["doc_id"] for r in c.ledger.values()}
@@ -97,6 +107,7 @@ class FakeConn:
         self.broken = False
         self.records = 0
         self.closed = False
+        self.fail_on = []  # SQL fragments that raise
 
     def cursor(self):
         return FakeCursor(self)
@@ -283,10 +294,12 @@ def test_pending_notes_completed_before_new_docs_only_if_etag_current(env, monke
     }
     monkeypatch.setattr(lib, "_remote_etag", lambda path: {"sources/x-1.md": "E1"}.get(path, "EDITED"))
     llm = FakeLLM("补全摘要")
-    out = _run(env, client=llm)
+    c.clock = NOW + timedelta(hours=30)  # completion on a later day keeps the first written_at
+    out = _run(env, client=llm, now=c.clock)
     completed = [u for u in env.uploads if u["path"] == "sources/x-1.md"]
     assert len(completed) == 1 and "补全摘要" in completed[0]["text"] and "张三" in completed[0]["text"]
     assert c.ledger["sources/x-1.md"]["summary_state"] == "done"
+    assert c.ledger["sources/x-1.md"]["written_at"] == old
     assert not any(u["path"] == "sources/x-2.md" for u in env.uploads)  # owner edited: left alone
     assert out["completed"] == 1 and out["written"] == 1  # doc 3 is the only new doc
 
@@ -299,3 +312,68 @@ def test_missing_ledger_table_or_db_down_returns_error_without_writing(env):
     env.conn.ledger_ready, env.conn.broken = True, True
     out = _run(env)
     assert "error" in out and env.notes == []
+
+
+def test_summaries_from_kb_are_capped_at_a_sentence_end(env):
+    c = env.conn
+    long_kp = "第一句话说明背景。" * 40 + "尾巴"  # 362 chars
+    c.kp = {1: long_kp * 2}
+    s = lib.resolve_summary(c, _doc(1, NOW), None, {"own": 0})
+    assert len(s) <= lib.SUMMARY_MAX_CHARS + 1 and s.endswith("。…")
+    s2 = lib.resolve_summary(c, _doc(2, NOW, ai_summary="x" * 900), None, {"own": 0})
+    assert s2 == "x" * lib.SUMMARY_MAX_CHARS + "…"
+    assert lib.resolve_summary(c, _doc(3, NOW, ai_summary="短摘要"), None, {"own": 0}) == "短摘要"
+
+
+def test_start_read_error_is_fatal_and_start_not_reset(env):
+    env.conn.settings[lib.START_KEY] = (NOW - timedelta(days=3)).isoformat()
+    env.conn.fail_on = ["SELECT value FROM hermes_settings"]
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s")]
+    out = _run(env)
+    assert "error" in out and env.notes == []
+    assert env.conn.settings[lib.START_KEY] == (NOW - timedelta(days=3)).isoformat()
+
+
+def test_selection_read_error_is_fatal_and_writes_nothing(env):
+    env.conn.fail_on = ["NOT EXISTS"]
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s")]
+    out = _run(env)
+    assert "error" in out and env.notes == [] and out["written"] == 0
+
+
+def test_ledger_record_failure_is_counted(env):
+    env.conn.fail_on = ["INSERT INTO staging.vault_notes"]
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s")]
+    out = _run(env)
+    assert out["failed"] == 1 and out["written"] == 0
+    assert "ledger record failed" in env.conn.settings["vault_write_last_error"]
+
+
+def test_upload_exception_text_reaches_failure_state(monkeypatch):
+    conn = FakeConn()
+    conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s")]
+
+    class Bad:
+        def upload_file(self, *a, **k):
+            raise Exception("invalid_grant: token expired")
+    monkeypatch.setattr(vw, "_client", lambda: Bad())
+    monkeypatch.setattr(lib, "_connect", lambda pg_url: conn)
+    out = lib.run("postgresql://fake", "", now=NOW)
+    assert out["failed"] == 1
+    assert "invalid_grant" in conn.settings["vault_write_last_error"]
+
+
+def test_etag_read_failure_is_counted(env, monkeypatch):
+    c = env.conn
+    old = NOW - timedelta(days=2)
+    c.settings[lib.START_KEY] = (NOW - timedelta(days=3)).isoformat()
+    c.docs = [_doc(1, old, ai_summary="s")]
+    c.ledger = {"sources/x-1.md": dict(doc_id=1, channel="news", origin="o", sender="",
+                                       etag="E1", summary_state="pending", written_at=old)}
+
+    def boom(path):
+        raise RuntimeError("401 Unauthorized")
+    monkeypatch.setattr(lib, "_remote_etag", boom)
+    out = _run(env)
+    assert out["failed"] == 1 and c.ledger["sources/x-1.md"]["summary_state"] == "pending"
+    assert "401" in c.settings["vault_write_last_error"]

@@ -80,9 +80,10 @@ def broken_conn():
 
 
 def test_record_is_an_upsert_on_path(fake_conn):
-    vl.record(fake_conn, "sources/a.md", 7, "news", "o", "s", "e1", "done")
+    assert vl.record(fake_conn, "sources/a.md", 7, "news", "o", "s", "e1", "done") is True
     sql, params = fake_conn.calls[-1]
     assert "ON CONFLICT (path) DO UPDATE" in sql
+    assert "written_at" not in sql.split("DO UPDATE")[1]  # first write time is kept
     assert params == ("sources/a.md", 7, "news", "o", "s", "e1", "done")
     assert fake_conn.commits == 1
 
@@ -144,7 +145,7 @@ def test_ensure_table_executes_ddl(fake_conn):
 
 def test_helpers_swallow_db_errors(broken_conn):
     assert vl.ensure_table(broken_conn) is None
-    assert vl.record(broken_conn, "p", 1, "c", "o", "s", "e", "done") is None
+    assert vl.record(broken_conn, "p", 1, "c", "o", "s", "e", "done") is False
     assert vl.noted_doc_ids(broken_conn, [1]) == set()
     assert vl.pending_summaries(broken_conn, 5) == []
     assert vl.get_setting(broken_conn, "k") is None
