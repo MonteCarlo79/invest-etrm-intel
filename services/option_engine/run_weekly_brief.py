@@ -319,7 +319,11 @@ def _stage_investment(eng, ctx):
                    and abs(r["irr_change_pp"]) >= MOVER_PP],
         "dropped": rank.get("dropped") or [],
     }
-    return {"reason": _errors_reason(sw), "asof": ctx["asof"]["snapshot"]}
+    # The IRR table is computed independently of the sweep, so sweep errors are a
+    # warning here (⚠️ line), never a failed stage that would hide the table.
+    n = len(sw.get("errors") or [])
+    return {"reason": f"{n} scan/candidate error(s)" if n else None,
+            "asof": ctx["asof"]["snapshot"]}
 
 
 def _count(ctx, res: dict) -> None:

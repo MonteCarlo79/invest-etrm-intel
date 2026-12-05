@@ -186,7 +186,10 @@ def test_all_errors_stage_is_failed(stubs, monkeypatch):
     st = row["stages"]
     assert st["signals"] == {"status": "failed", "reason": "2 scan/candidate error(s)", "asof": None}
     assert st["trading"] == {"status": "failed", "reason": "3 scan/candidate error(s)", "asof": None}
-    assert st["investment"] == {"status": "failed", "reason": "1 scan/candidate error(s)", "asof": None}
+    # investment: sweep errors only warn — the independently computed IRR table still renders
+    assert st["investment"]["status"] == "ok"
+    assert st["investment"]["reason"] == "1 scan/candidate error(s)"
+    assert row["content"]["investment"]["top"]
     assert st["brief"]["status"] == "ok"
 
 
