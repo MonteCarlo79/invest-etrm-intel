@@ -45,10 +45,13 @@ with `python /tmp/run.py tmp/<batch>/`. Each file ingests in its own child proce
 OOM loses one file, not the batch); embedding and synthesis run synchronously; the S3
 copy is deleted after success.
 
-## Weekly re-sync (launchd `ai.pjh-etrm.feishu-weekly`, Sundays 01:30)
+## Re-sync (launchd: `ai.pjh-etrm.feishu-weekly` Sundays 01:30 `--mode full`; `ai.pjh-etrm.feishu-daily` Mon-Sat 01:30 `--mode daily`)
 
-`bash services/feishu_ingest/setup_weekly_launchd.sh` registers it (`remove` to unregister); log:
-`~/feishu-ingest/logs/weekly_sync.log`; manual run: `python services/feishu_ingest/weekly_sync.py [--dry-run]`.
+`--mode daily` re-lists every folder except 官方-各省披露文件 (4-5 h listing, Sunday only); otherwise identical.
+Both modes wait up to 20 min for the network first and exit 2 if offline.
+
+`bash services/feishu_ingest/setup_weekly_launchd.sh` registers it (registers both; `remove` unregisters both); log:
+`~/feishu-ingest/logs/weekly_sync.log`; manual run: `python services/feishu_ingest/weekly_sync.py [--mode full|daily] [--dry-run]`.
 
 1. Session check on both tenants (Envision + the Tradingthink cross-tenant share). Expired -> Mac
    notification, stop; re-run `login.py` / `login_tenant.py <tradingthink file url>`.

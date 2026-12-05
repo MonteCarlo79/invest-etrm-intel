@@ -9,7 +9,8 @@
 5. Stage + ingest in AWS (stage_ingest.py; the pre-step replaces a changed document's old KB entry),
    re-run once if any file failed, then notify with a summary.
 
-Usage: python weekly_sync.py [--dry-run] [--reuse-guanfang <tree.json>]
+Usage: python weekly_sync.py [--mode full|daily] [--dry-run] [--reuse-guanfang <tree.json>]
+  --mode daily: every folder except 官方-各省披露文件 (its listing takes 4-5 h; stays in the Sunday full run)
   --dry-run: steps 1-3 only (selection written to logs/weekly/<date>/selected.json)
 """
 from __future__ import annotations
@@ -34,6 +35,14 @@ REPORT = re.compile(r"季度|季报|上半年|年度|年报")
 NATIVE = {"docx", "doc", "sheets", "slides", "wiki", "base"}
 MON = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
 LOG = H / "logs/weekly_sync.log"
+
+
+def folders_for_mode(mode: str, folders: list[str]) -> list[str]:
+    if mode == "full":
+        return list(folders)
+    if mode == "daily":
+        return [f for f in folders if f != GUANFANG]
+    raise ValueError(f"unknown mode {mode!r} (full|daily)")
 
 
 def log(msg: str) -> None:
@@ -239,6 +248,13 @@ def ingest(batch: str) -> str:
 
 def main() -> int:
     dry = "--dry-run" in sys.argv
+    mode = sys.argv[sys.argv.index("--mode") + 1] if "--mode" in sys.argv else "full"
+    folders_for_mode(mode, [])  # reject an unknown mode up front
+    sys.path.insert(0, str(HERE.parents[1]))
+    from services.wecom_nominations.run_daily import wait_for_network  # launchd may fire at a no-network DarkWake
+    if not wait_for_network():
+        log("STOP: no network after 20 min; exit")
+        return 2
     lock = open(H / "logs/weekly.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -258,11 +274,13 @@ def main() -> int:
     log("listing folders")
     prev_dir = sorted(d for d in (H / "logs/weekly").glob("*") if d != wk and (d / "tree_main.json").exists())
     prev_main = json.load(open(prev_dir[-1] / "tree_main.json")) if prev_dir else json.load(open(H / "logs/tree_scope.json"))
-    prev_gf = json.load(open(prev_dir[-1] / "tree_guanfang.json")) if prev_dir and (prev_dir[-1] / "tree_guanfang.json").exists() \
-        else json.load(open(H / "logs/tree_guanfang.json"))
+    gf_dirs = [d for d in prev_dir if (d / "tree_guanfang.json").exists()]  # daily runs leave no 官方 listing
+    prev_gf = json.load(open(gf_dirs[-1] / "tree_guanfang.json")) if gf_dirs else json.load(open(H / "logs/tree_guanfang.json"))
     try:
-        main_tree = list_tree(root, 4, ",".join(SCOPE), wk / "tree_main.json", prev_main)
-        if "--reuse-guanfang" in sys.argv:  # testing: skip the multi-hour 官方 walk, reuse a saved listing
+        main_tree = list_tree(root, 4, ",".join(folders_for_mode(mode, SCOPE)), wk / "tree_main.json", prev_main)
+        if mode == "daily":
+            gf_tree = []
+        elif "--reuse-guanfang" in sys.argv:  # testing: skip the multi-hour 官方 walk, reuse a saved listing
             gf_tree = json.load(open(sys.argv[sys.argv.index("--reuse-guanfang") + 1]))
         else:
             gf_tree = list_tree(root, 7, GUANFANG, wk / "tree_guanfang.json", prev_gf)

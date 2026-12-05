@@ -1,0 +1,35 @@
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+_p = Path(__file__).resolve().parents[2] / "services/feishu_ingest/weekly_sync.py"
+_s = importlib.util.spec_from_file_location("weekly_sync", _p)
+ws = importlib.util.module_from_spec(_s)
+sys.modules["weekly_sync"] = ws
+_s.loader.exec_module(ws)
+
+FOLDERS = ["内部-各省专题研究", "官方-各省披露文件", "对内-项目测算情况"]
+
+
+def test_daily_drops_only_guanfang():
+    assert ws.folders_for_mode("daily", FOLDERS) == ["内部-各省专题研究", "对内-项目测算情况"]
+
+
+def test_full_returns_all():
+    assert ws.folders_for_mode("full", FOLDERS) == FOLDERS
+
+
+def test_unknown_mode_raises():
+    with pytest.raises(ValueError):
+        ws.folders_for_mode("hourly", FOLDERS)
+
+
+def test_offline_exits_2_before_feishu(monkeypatch, tmp_path):
+    monkeypatch.setattr(ws, "LOG", tmp_path / "w.log")
+    import services.wecom_nominations.run_daily as rd
+    monkeypatch.setattr(rd, "wait_for_network", lambda *a, **k: False)
+    monkeypatch.setattr(ws, "sessions_ok", lambda *a: pytest.fail("touched Feishu"))
+    monkeypatch.setattr(sys, "argv", ["weekly_sync.py", "--mode", "daily"])
+    assert ws.main() == 2
