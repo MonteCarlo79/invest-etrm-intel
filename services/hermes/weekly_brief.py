@@ -18,6 +18,8 @@ _CAP = 8
 _QUEUE_URL = "https://www.pjh-etrm.ai/deal-structurer/"
 _START_CMD = "svc.sh start deal-structurer"
 _NOTE_AREA = "briefs"
+_THESIS_CARD_CHARS = 60
+_DIRECTION = {"high": "偏高", "low": "偏低", "up": "上升", "down": "下降"}
 
 
 def _connect(pg_url: str):
@@ -43,8 +45,8 @@ def _to_row(t) -> dict:
 
 
 def latest_brief(conn) -> dict | None:
-    """Newest row with week_end >= today_cst - 10 days, else None."""
-    cutoff = (datetime.now(_CST) - timedelta(days=10)).date()
+    """Newest row with week_end >= today_cst - 7 days, else None."""
+    cutoff = (datetime.now(_CST) - timedelta(days=7)).date()
     with conn.cursor() as cur:
         cur.execute(f"SELECT {_COLS} FROM reports.weekly_brief WHERE week_end >= %s "
                     "ORDER BY week_end DESC LIMIT 1", (cutoff,))
@@ -73,17 +75,25 @@ def _ev(evidence: dict, n: int = 4) -> str:
     return " ".join(f"{k}={_num(v)}" for k, v in list((evidence or {}).items())[:n])
 
 
-def _card_line(c: dict, link=lambda p: p) -> str:
-    parts = [f"{link(c.get('province') or '—')} · {c.get('scan_key') or ''}"]
+def _card_line(c: dict, link=lambda p: p, thesis_max: int | None = None) -> str:
+    head = f"{link(c.get('province') or '—')} · {c.get('scan_key') or ''}"
+    if c.get("direction"):
+        head += f" {_DIRECTION.get(c['direction'], c['direction'])}"
+    parts = [head]
     if c.get("advice"):
         parts.append(f"建议 {c['advice']}")
     ev = _ev(c.get("evidence"))
     if ev:
         parts.append(ev)
     if c.get("thesis"):
-        parts.append(str(c["thesis"]))
+        t = str(c["thesis"])
+        if thesis_max is not None and len(t) > thesis_max:
+            t = t[:thesis_max] + "…"
+        parts.append(t)
     line = " ｜ ".join(parts)
-    return line + ("（沿用）" if c.get("status") == "carried" else "")
+    if c.get("status") == "carried":
+        line += f"（沿用 {c['scan_date']}）" if c.get("scan_date") else "（沿用）"
+    return line
 
 
 def _inv_line(e: dict, link=lambda p: p, with_prev: bool = True) -> str:
@@ -120,32 +130,48 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
     c, st = row.get("content") or {}, row.get("stages") or {}
     out: list[tuple[str, list[str]]] = []
 
+    thesis_max = _THESIS_CARD_CHARS if cap is not None else None
+
+    def title(base, stage):
+        asof = (st.get(stage) or {}).get("asof")
+        return f"{base}（数据截至 {asof}）" if asof else base
+
+    def warned(stage) -> list[str]:
+        s = st.get(stage) or {}
+        return [f"⚠️ {s['reason']}"] if s.get("status") == "ok" and s.get("reason") else []
+
     def listed(stage, items, fmt, empty):
         f = _failed(st, stage)
         if f:
             return [f]
         if (st.get(stage) or {}).get("status") == "skipped":
             return [f"⏭ {stage}：{(st.get(stage) or {}).get('reason') or '已跳过'}"]
-        return _capped([fmt(i) for i in items], cap) or [empty]
+        return warned(stage) + (_capped([fmt(i) for i in items], cap) or [empty])
 
-    out.append(("本周信号", listed("signals", c.get("signals") or [],
-                                   lambda x: _card_line(x, link), "本周无新信号")))
-    out.append(("交易机会", listed("trading", c.get("trading") or [],
-                                   lambda x: _card_line(x, link), "本周无交易机会")))
+    def card_fmt(x):
+        return _card_line(x, link, thesis_max)
+
+    out.append((title("本周信号", "signals"),
+                listed("signals", c.get("signals") or [], card_fmt, "本周无新信号")))
+    out.append((title("交易机会", "trading"),
+                listed("trading", c.get("trading") or [], card_fmt, "本周无交易机会")))
 
     inv = c.get("investment") or {}
     f = _failed(st, "investment")
     if f:
         lines = [f]
     else:
-        lines = _capped([_inv_line(e, link) for e in inv.get("top") or []], cap) or ["本周无达标投资机会"]
+        # Movers first (spec), then the ranked top, then cells that dropped out.
+        lines = warned("investment")
         movers = [_inv_line(e, link) for e in inv.get("movers") or []]
         if movers:
             lines += ["周环比变动："] + _capped(movers, cap)
+        top = _capped([_inv_line(e, link) for e in inv.get("top") or []], cap)
+        lines += (["达标排名："] + top) if top else ["本周无达标投资机会"]
         dropped = [_dropped_line(e, link) for e in inv.get("dropped") or []]
         if dropped:
             lines += ["本周跌出："] + _capped(dropped, cap)
-    out.append(("投资机会", lines))
+    out.append((title("投资机会", "investment"), lines))
 
     a = c.get("assumptions") or {}
     if a.get("source") == "vault":
@@ -215,6 +241,14 @@ def render_note(row: dict) -> str:
 
 # ── delivery ─────────────────────────────────────────────────────────────────
 
+def _fmt_ts(v) -> str:
+    if isinstance(v, datetime):
+        if v.tzinfo is not None:
+            v = v.astimezone(_CST)
+        return v.strftime("%Y-%m-%d %H:%M")
+    return str(v)
+
+
 def _missing_reason(conn) -> str:
     try:
         newest = _newest_brief(conn)
@@ -271,6 +305,12 @@ def send_weekly_brief(pg_url: str, feishu, owner_open_id: str) -> str:
         conn = _connect(pg_url)
         row = latest_brief(conn)
         conn.rollback()  # no transaction left idle across the upload and the send
+        if row is not None and row.get("sent_at"):
+            # Already delivered: never re-send last week's card as this week's.
+            text = (f"⚠️ 本周市场与机会周报未生成（最新为 {row['iso_week']}，"
+                    f"已于 {_fmt_ts(row['sent_at'])} 发送）")
+            ok = _send_text(feishu, owner_open_id, text)
+            return text if ok else f"send failed: {text}"
         if row is None:
             text = f"⚠️ 本周市场与机会周报未生成（{_missing_reason(conn)}）"
             ok = _send_text(feishu, owner_open_id, text)

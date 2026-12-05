@@ -66,7 +66,7 @@ def test_card_sections_and_caps():
     card = wb.build_card(row)
     assert card["header"]["title"]["content"] == "📊 市场与机会周报 2026-W49（2026-11-28–2026-12-04）"
     body = card["elements"][0]["text"]["content"]
-    order = [body.index(s) for s in ("本周信号", "交易机会", "投资机会", "投资假设", "数据截至")]
+    order = [body.index(s) for s in ("本周信号", "交易机会", "投资机会", "投资假设", "数据截至 / 失败阶段")]
     assert order == sorted(order)
     assert "另 4 条见笔记" in body
     assert body.count("命题") == 8
@@ -283,3 +283,93 @@ def test_skipped_stage_and_skips_rendered():
     assert "跳过 1 个省份/指标" in body and "5/7 days" not in body
     note = wb.render_note(row)
     assert "5/7 days of data in week" in note and "[[provinces/山东]]" in note
+
+
+# ── final review fixes ───────────────────────────────────────────────────────
+
+def test_ok_stage_with_reason_renders_warning_line():
+    """I-1: an ok stage with a reason shows ⚠️ <reason> inside its section."""
+    row = _row(stages=_stages(
+        signals={"status": "ok", "reason": "2 scan/candidate error(s)", "asof": "2026-12-04"},
+        investment={"status": "ok", "reason": "1 scan/candidate error(s)", "asof": "2026-12-05"}))
+    body = wb.build_card(row)["elements"][0]["text"]["content"]
+    sig = body[body.index("本周信号"):body.index("交易机会")]
+    assert "⚠️ 2 scan/candidate error(s)" in sig and "命题1" in sig
+    inv = body[body.index("投资机会"):body.index("投资假设")]
+    assert "⚠️ 1 scan/candidate error(s)" in inv
+    trade = body[body.index("交易机会"):body.index("投资机会")]
+    assert "⚠️" not in trade
+
+
+def test_failed_signals_stage_never_reads_as_no_signal():
+    """I-1: the runner marks an all-errors stage failed → the card shows the failure."""
+    row = _row(stages=_stages(signals={"status": "failed",
+                                       "reason": "3 scan/candidate error(s)", "asof": None}))
+    row["content"]["signals"] = []
+    body = wb.build_card(row)["elements"][0]["text"]["content"]
+    assert "⚠️ signals：3 scan/candidate error(s)" in body and "本周无新信号" not in body
+
+
+def test_already_sent_row_sends_notice_not_card(monkeypatch, env):
+    """I-2: the newest in-window row was already sent → notice, no second card, no update."""
+    from datetime import datetime, timezone
+    sent = _row(sent_at=datetime(2026, 12, 7, 1, 30, tzinfo=timezone.utc))
+    conn = _Conn(window_row=_tuple(sent))
+    _patch_conn(monkeypatch, conn)
+    fs = _Feishu()
+    res = wb.send_weekly_brief("postgresql://x", fs, "ou_1")
+    assert fs.cards == [] and env["uploads"] == []
+    assert fs.texts[0][1] == ("⚠️ 本周市场与机会周报未生成（最新为 2026-W49，"
+                              "已于 2026-12-07 09:30 发送）")
+    assert not any(c[0].startswith("UPDATE") for c in conn.calls) and res
+
+
+def test_stale_row_outside_seven_days_sends_notice(monkeypatch, env):
+    """I-2: cutoff is today_cst − 7 days; a row older than that is missing."""
+    from datetime import datetime, timedelta
+    today = datetime.now(wb._CST).date()
+    stale = _row(week_end=today - timedelta(days=8), iso_week="2026-W48")
+
+    class _CutoffConn(_Conn):
+        def cursor(self):
+            conn = self
+
+            class C(_Cur):
+                def fetchone(self):
+                    sql, params = conn.calls[-1]
+                    if "WHERE week_end" in sql:
+                        return _tuple(stale) if stale["week_end"] >= params[0] else None
+                    return None
+            return C(self)
+
+    conn = _CutoffConn()
+    _patch_conn(monkeypatch, conn)
+    fs = _Feishu()
+    wb.send_weekly_brief("postgresql://x", fs, "ou_1")
+    window = [p for s, p in conn.calls if "WHERE week_end" in s][0]
+    assert window == (today - timedelta(days=7),)
+    assert fs.cards == [] and fs.texts[0][1] == "⚠️ 本周市场与机会周报未生成（无记录）"
+
+
+def test_investment_movers_first_then_top_then_dropped():
+    """M-1."""
+    body = wb.build_card(_row())["elements"][0]["text"]["content"]
+    inv = body[body.index("投资机会"):body.index("投资假设")]
+    assert inv.index("周环比变动") < inv.index("达标排名") < inv.index("本周跌出")
+
+
+def test_carried_scan_date_titles_asof_direction_and_thesis_cap():
+    """M-2, M-3, M-4."""
+    row = _row()
+    long = "长" * 70
+    row["content"]["signals"] = [dict(_sig(1), thesis=long, direction="low")]
+    row["content"]["trading"] = [dict(_trade(1), scan_date="2026-11-30")]
+    row["stages"]["signals"]["asof"] = "2026-12-04"
+    body = wb.build_card(row)["elements"][0]["text"]["content"]
+    assert "本周信号（数据截至 2026-12-04）" in body
+    assert "投资机会（数据截至 2026-12-05）" in body
+    assert "山东 · price_level_rt 偏低" in body
+    assert "（沿用 2026-11-30）" in body
+    assert ("长" * 60 + "…") in body and ("长" * 61) not in body
+    note = wb.render_note(row)
+    assert long in note
