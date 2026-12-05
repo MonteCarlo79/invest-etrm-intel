@@ -302,7 +302,7 @@ def test_hours_out_of_band_unverified_not_ranked():
     hu = {h["province"]: h for h in out["hours_unverified"]}
     assert set(hu) == {"冀北", "青海", "甘肃"}
     assert hu["冀北"] == {"province": "冀北", "asset_type": "wind", "full_load_hours": 0.5,
-                          "band": [1000, 3800]}
+                          "band": [1000, 3800], "reason": "band"}
     assert hu["青海"]["band"] == [700, 2200]
 
 
