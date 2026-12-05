@@ -155,8 +155,9 @@ def test_draft_render(env):
     assert "- [ ] (B-2026W49-01) 结论1 · 置信度:高 · → 认知/省份-山东" in text
     assert "(B-2026W49-02)" in text
     assert "[[sources/2026/12/a]]" in text and "KB#11" in text and "#新增" in text
-    assert llm.calls[0]["model"] == "claude-sonnet-4-6" and llm.calls[0]["max_tokens"] == 6000
+    assert llm.calls[0]["model"] == "claude-sonnet-4-6" and llm.calls[0]["max_tokens"] == 12000
     assert "山东页" in llm.calls[0]["messages"][0]["content"]
+    assert "最多 25 条" in llm.calls[0]["messages"][0]["content"]
 
 
 def test_json_fences_stripped(env):
@@ -169,6 +170,15 @@ def test_bad_json_sets_error(env):
     env.conn.insights = [_ins(1)]
     out = bl.build_weekly_draft("pg", "", now=NOW, client=FakeLLM("not json"))
     assert out["error"] and not env.uploads
+
+
+def test_truncated_output_sets_error(env):
+    env.conn.insights = [_ins(1)]
+    llm = FakeLLM('{"items":[{"statement":"截')
+    llm._create = lambda **kw: SimpleNamespace(content=[SimpleNamespace(text='{"items":[')], stop_reason="max_tokens")
+    llm.messages = SimpleNamespace(create=llm._create)
+    out = bl.build_weekly_draft("pg", "", now=NOW, client=llm)
+    assert out["error"] == "LLM 输出被截断（max_tokens）" and not env.uploads
 
 
 def test_draft_respects_rules(env):

@@ -22,7 +22,7 @@ DRAFT_AREA = "认知/_drafts"
 ARCHIVE_AREA = "认知/_archive"
 PAGE_AREA = "认知"
 MODEL = "claude-sonnet-4-6"
-MAX_TOKENS = 6000
+MAX_TOKENS = 12000
 MAX_PAGES = 10
 PAGE_CHARS = 2000
 UNFILED_LINKS = 10
@@ -50,6 +50,7 @@ _PROMPT = (
     "请提炼成可审核的“认知”条目：每条一句完整陈述，指明归入哪个页面。\n"
     "页面只能从允许列表中选；已有认知页中已有的内容不要重复；与已有内容冲突时 tag 用“矛盾”，"
     "补充/改写已有结论用“修订”，全新结论用“新增”。confidence 用 高|中|低。\n"
+    "最多 {max_items} 条，按重要性排序；每条 statement 不超过 80 字；report 每类最多 5 条。\n"
     "只输出 JSON，不要代码块：\n"
     '{{"items":[{{"statement":"","confidence":"高|中|低","page":"省份-山东","tag":"新增|修订|矛盾",'
     '"insight_ids":[1]}}],"report":{{"unsure":[],"proposed_rules":[],"useless_sources":[]}}}}\n'
@@ -193,6 +194,7 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
         provs = sorted({i["province"] for i in insights.values() if i["province"]})
         existing = _existing_pages(vclient, provs) if vclient else {}
         prompt = _PROMPT.format(
+            max_items=rules.params["belief_max_items"],
             rules=lr.prompt_block(rules),
             pages="\n".join(f"- {p}" for p in allowed),
             existing="\n\n".join(f"### {k}\n{v}" for k, v in existing.items()) or "(无)",
@@ -200,6 +202,9 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
                                f"{i['text']}" for i in insights.values()))
         resp = client.messages.create(model=MODEL, max_tokens=MAX_TOKENS,
                                       messages=[{"role": "user", "content": prompt}])
+        if getattr(resp, "stop_reason", None) == "max_tokens":
+            res["error"] = "LLM 输出被截断（max_tokens）"
+            return res
         data = _parse_json(resp.content[0].text)
         raw_items = data.get("items") if isinstance(data.get("items"), list) else []
         llm_rep = data.get("report") if isinstance(data.get("report"), dict) else {}
