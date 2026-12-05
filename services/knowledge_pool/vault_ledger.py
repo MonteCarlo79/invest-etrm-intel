@@ -1,0 +1,147 @@
+"""Ledger of vault notes Hermes wrote + vault write-failure counter.
+
+All functions take a psycopg2 connection, commit their own writes, roll back on
+error, log, and return a safe default - they never raise.
+"""
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+_DDL_PATH = Path(__file__).resolve().parents[2] / "db" / "ddl" / "staging" / "vault_notes.sql"
+_FAIL_COUNT_KEY = "vault_write_failures"
+_FAIL_ERR_KEY = "vault_write_last_error"
+
+_UPSERT_SETTING = (
+    "INSERT INTO hermes_settings (key, value, updated_at) VALUES (%s,%s,NOW()) "
+    "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()"
+)
+
+
+def _rollback(conn) -> None:
+    try:
+        conn.rollback()
+    except Exception:
+        pass
+
+
+def _exec(conn, sql, params=None, fetch=False, write=False):
+    cur = conn.cursor()
+    try:
+        cur.execute(sql, params)
+        rows = cur.fetchall() if fetch else None
+    finally:
+        try:
+            cur.close()
+        except Exception:
+            pass
+    if write:
+        conn.commit()
+    return rows
+
+
+def ensure_table(conn) -> None:
+    try:
+        _exec(conn, _DDL_PATH.read_text(encoding="utf-8"), write=True)
+    except Exception as e:
+        logger.warning("vault_ledger.ensure_table failed: %s", e)
+        _rollback(conn)
+
+
+def record(conn, path, doc_id, channel, origin, sender, etag, summary_state) -> None:
+    try:
+        _exec(
+            conn,
+            "INSERT INTO staging.vault_notes "
+            "(path, doc_id, channel, origin, sender, etag, summary_state, written_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,NOW()) "
+            "ON CONFLICT (path) DO UPDATE SET doc_id=EXCLUDED.doc_id, channel=EXCLUDED.channel, "
+            "origin=EXCLUDED.origin, sender=EXCLUDED.sender, etag=EXCLUDED.etag, "
+            "summary_state=EXCLUDED.summary_state, written_at=NOW()",
+            (path, doc_id, channel, origin, sender, etag, summary_state),
+            write=True,
+        )
+    except Exception as e:
+        logger.warning("vault_ledger.record failed for %s: %s", path, e)
+        _rollback(conn)
+
+
+def noted_doc_ids(conn, doc_ids) -> set:
+    if not doc_ids:
+        return set()
+    try:
+        rows = _exec(conn, "SELECT doc_id FROM staging.vault_notes WHERE doc_id = ANY(%s)",
+                     (list(doc_ids),), fetch=True)
+        return {r[0] for r in rows}
+    except Exception as e:
+        logger.warning("vault_ledger.noted_doc_ids failed: %s", e)
+        _rollback(conn)
+        return set()
+
+
+def pending_summaries(conn, limit: int) -> list:
+    try:
+        rows = _exec(
+            conn,
+            "SELECT path, doc_id FROM staging.vault_notes "
+            "WHERE summary_state = 'pending' AND doc_id IS NOT NULL "
+            "ORDER BY written_at ASC LIMIT %s",
+            (limit,), fetch=True)
+        return [{"path": r[0], "doc_id": r[1]} for r in rows]
+    except Exception as e:
+        logger.warning("vault_ledger.pending_summaries failed: %s", e)
+        _rollback(conn)
+        return []
+
+
+def get_setting(conn, key):
+    try:
+        rows = _exec(conn, "SELECT value FROM hermes_settings WHERE key = %s", (key,), fetch=True)
+        return rows[0][0] if rows else None
+    except Exception as e:
+        logger.warning("vault_ledger.get_setting(%s) failed: %s", key, e)
+        _rollback(conn)
+        return None
+
+
+def set_setting(conn, key, value) -> None:
+    try:
+        _exec(conn, _UPSERT_SETTING, (key, value), write=True)
+    except Exception as e:
+        logger.warning("vault_ledger.set_setting(%s) failed: %s", key, e)
+        _rollback(conn)
+
+
+def _count(conn) -> int:
+    try:
+        return int(get_setting(conn, _FAIL_COUNT_KEY) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def bump_failure(conn, error: str) -> int:
+    try:
+        n = _count(conn) + 1
+        _exec(conn, _UPSERT_SETTING, (_FAIL_COUNT_KEY, str(n)))
+        _exec(conn, _UPSERT_SETTING, (_FAIL_ERR_KEY, (error or "")[:300]))
+        conn.commit()
+        return n
+    except Exception as e:
+        logger.warning("vault_ledger.bump_failure failed: %s", e)
+        _rollback(conn)
+        return 0
+
+
+def clear_failures(conn) -> None:
+    try:
+        _exec(conn, _UPSERT_SETTING, (_FAIL_COUNT_KEY, "0"))
+        _exec(conn, _UPSERT_SETTING, (_FAIL_ERR_KEY, ""))
+        conn.commit()
+    except Exception as e:
+        logger.warning("vault_ledger.clear_failures failed: %s", e)
+        _rollback(conn)
+
+
+def failure_state(conn) -> dict:
+    last = get_setting(conn, _FAIL_ERR_KEY)
+    return {"count": _count(conn), "last_error": last or None}
