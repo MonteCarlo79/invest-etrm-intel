@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 
 import numpy as np
+import pytest
 import pandas as pd
 
 from services.option_engine.scout import scans_signals as ss
@@ -119,3 +120,101 @@ def test_low_coverage_skipped():
     assert cands == []
     assert any("coverage" in s["reason"] for s in skips)
     assert {s["scan_key"] for s in skips} >= {"wind_yoy_ytd", "load_yoy_ytd"}
+
+
+# ── Task 3: action layer ───────────────────────────────────────────────────
+
+def _sig(prov, key, direction="low", pct=5.0, val=250.0):
+    return {"kind": "signal", "province": prov, "asset_type": "market",
+            "scan_key": key, "evidence": {"direction": direction,
+            "week_value_yuan_mwh": val, "percentile": pct}}
+
+
+def test_retail_card_uses_spot_name():
+    assert "河北南网" in ss.RETAIL_PROVINCES and "冀南" not in ss.RETAIL_PROVINCES
+    cards, skips = ss.compute_trading_actions(
+        [_sig("河北南网", "price_level_rt")], {"河北南网": 250.0},
+        {"河北南网": 300.0}, {})
+    assert [(c["province"], c["asset_type"], c["scan_key"]) for c in cards] == \
+        [("河北南网", "retail", "retail_spot_share")]
+    ev = cards[0]["evidence"]
+    assert ev["gap_yuan_mwh"] == 50.0 and ev["signal_ref"] == "price_level_rt"
+    assert not skips
+
+
+def test_retail_no_contract_price_skipped():
+    cards, skips = ss.compute_trading_actions(
+        [_sig("浙江", "price_level_rt")], {"浙江": 250.0}, {}, {})
+    assert not cards and skips[0]["reason"] == "无可用合同价"
+
+
+def test_retail_advice_thresholds():
+    for gap, adv in ((35, "执行"), (15, "观察"), (5, "放弃")):
+        cards, _ = ss.compute_trading_actions(
+            [_sig("浙江", "price_level_rt")], {"浙江": 300.0 - gap}, {"浙江": 300.0}, {})
+        assert cards[0]["evidence"]["advice"] == adv
+
+
+def test_retail_rt_above_contract_skipped():
+    cards, skips = ss.compute_trading_actions(
+        [_sig("浙江", "price_level_rt")], {"浙江": 320.0}, {"浙江": 300.0}, {})
+    assert not cards and skips[0]["reason"] == "现货未低于合同价"
+
+
+def test_bess_spread_card_needs_fleet():
+    sigs = [_sig("山东", "intraday_spread", "high", 95.0, 400.0)]
+    cards, skips = ss.compute_trading_actions(sigs, {}, {}, {"山东": 200.0})
+    assert cards[0]["asset_type"] == "bess" and cards[0]["evidence"]["advice"] == "执行"
+    assert cards[0]["evidence"]["fleet_mw"] == 200.0
+    cards, skips = ss.compute_trading_actions(sigs, {}, {}, {})
+    assert not cards and skips
+    low = [_sig("山东", "intraday_spread", "low", 5.0, 100.0)]
+    cards, _ = ss.compute_trading_actions(low, {}, {}, {"山东": 50.0})
+    assert cards[0]["evidence"]["advice"] == "观察"
+
+
+def test_no_book_no_trading_card():
+    cards, skips = ss.compute_trading_actions(
+        [_sig("云南", "price_level_rt"), _sig("云南", "price_level_rt", "high", 95.0)],
+        {"云南": 100.0}, {"云南": 300.0}, {})
+    assert cards == [] and skips == []
+
+
+def test_weekly_rt_from_daily_needs_six_days():
+    d = _daily("浙江", 2, cur_rt=0.4)
+    assert ss.weekly_rt_from_daily(d, WS, WE)["浙江"] == pytest.approx(400.0)
+    d5 = _daily("浙江", 2, cur_days=5, cur_rt=0.4)
+    assert ss.weekly_rt_from_daily(d5, WS, WE) == {}
+
+
+class _Eng:
+    def __init__(self, *results):
+        self.results, self.calls = list(results), []
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, q, params=None):
+        self.calls.append((str(q), params))
+        rows = self.results.pop(0)
+        return type("R", (), {"fetchall": lambda s: rows})()
+
+
+def test_read_bess_fleet_dedups_by_name():
+    eng = _Eng([("A 站", "山东", 100), ("B", "内蒙古（蒙西）", 50)],
+               [("a站", "山东", 100), ("C", "山东", 20)])
+    out = ss.read_bess_fleet(eng)
+    assert out == {"山东": 120.0, ss.map_province("内蒙古（蒙西）"): 50.0}
+
+
+def test_read_retail_contract_price_weighted_and_aliased():
+    eng = _Eng([("冀南", 300, 100), ("冀南", 400, 300), ("浙江", None, 5)])
+    out = ss.read_retail_contract_price(eng, WE)
+    assert out == {"河北南网": 375.0}
+    assert eng.calls[0][1] == {"we": WE}

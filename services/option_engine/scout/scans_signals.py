@@ -25,6 +25,19 @@ from sqlalchemy import text
 
 from services.option_engine.scout.scans_trading import map_province
 
+try:
+    from services.retail_risk.schemas import LOAD_BOOK_PROVINCES, spot_province
+except ImportError:     # pytest puts tests/ on sys.path: tests/services/retail_risk shadows the package
+    import importlib.util
+    import sys
+    from pathlib import Path
+    _spec = importlib.util.spec_from_file_location(
+        "_retail_schemas", Path(__file__).resolve().parents[2] / "retail_risk" / "schemas.py")
+    _mod = importlib.util.module_from_spec(_spec)
+    sys.modules["_retail_schemas"] = _mod
+    _spec.loader.exec_module(_mod)
+    LOAD_BOOK_PROVINCES, spot_province = _mod.LOAD_BOOK_PROVINCES, _mod.spot_province
+
 MIN_DAYS = 6            # of 7, for a week to count (this week or history)
 MIN_HISTORY_WEEKS = 26
 TRAIL_WEEKS = 52
@@ -36,6 +49,10 @@ _PRICE_METRICS = (("price_level_rt", "rt_avg"), ("price_level_da", "da_avg"),
                   ("intraday_spread", "spread"))
 _OUTPUT_COLS = (("wind", "wind_mw", True), ("solar", "solar_mw", True),
                 ("load", "load_mw", False))
+
+RETAIL_PROVINCES = frozenset(map_province(spot_province(p)) for p in LOAD_BOOK_PROVINCES)
+DEFAULT_ACTION_THRESHOLDS = {"retail_gap_execute": 30, "retail_gap_watch": 10,
+                             "bess_pct_hi": 90, "bess_pct_lo": 10}
 
 
 def brief_week(run_date: date) -> tuple[date, date, str]:
@@ -236,3 +253,128 @@ def scan_signals(eng, run_date: date) -> tuple[list[dict], list[dict]]:
     c1, s1 = compute_price_signals(daily, ws, we)
     c2, s2 = compute_output_signals(hourly, ws, we)
     return c1 + c2, s1 + s2
+
+
+# ── action layer: signals -> trading cards for books that can act ──────────
+
+def weekly_rt_from_daily(daily: pd.DataFrame, week_start, week_end) -> dict[str, float]:
+    """Province -> week mean RT (yuan/MWh); provinces with >= MIN_DAYS days."""
+    if daily is None or daily.empty:
+        return {}
+    df = daily.copy()
+    df["report_date"] = pd.to_datetime(df["report_date"])
+    df = df[(df["report_date"] >= pd.Timestamp(week_start))
+            & (df["report_date"] <= pd.Timestamp(week_end))
+            & df["rt_avg"].notna()]
+    out: dict[str, float] = {}
+    for prov, g in df.groupby("province", sort=True):
+        g = g.drop_duplicates("report_date", keep="last")
+        if len(g) >= MIN_DAYS:
+            out[prov] = float(g["rt_avg"].mean() * 1000)
+    return out
+
+
+def read_retail_contract_price(eng, week_end: date) -> dict[str, float]:
+    """Volume-weighted active fixed-price contract price (yuan/MWh) by spot
+    province, contracts covering ``week_end``."""
+    with eng.connect() as con:
+        rows = con.execute(text(
+            "SELECT c.province, k.price_cny_mwh, k.annual_forecast_mwh "
+            "FROM marketdata.rm_customer_contracts k "
+            "JOIN marketdata.rm_customers c ON c.id = k.customer_id "
+            "WHERE k.contract_type = 'fixed' AND k.contract_status = 'active' "
+            "AND k.start_date <= :we AND k.end_date >= :we"),
+            {"we": week_end}).fetchall()
+    num: dict[str, float] = {}
+    den: dict[str, float] = {}
+    for prov, price, vol in rows:
+        if price is None or vol is None or float(vol) <= 0:
+            continue
+        p = map_province(spot_province(prov))
+        num[p] = num.get(p, 0.0) + float(price) * float(vol)
+        den[p] = den.get(p, 0.0) + float(vol)
+    return {p: num[p] / den[p] for p in num}
+
+
+def _norm_name(name) -> str:
+    return "".join(str(name or "").split()).lower()
+
+
+def read_bess_fleet(eng) -> dict[str, float]:
+    """BESS MW by province: rm_assets (active) + asset_registry (operating),
+    one count per normalised name."""
+    with eng.connect() as con:
+        a = con.execute(text(
+            "SELECT name, province, capacity_mw FROM marketdata.rm_assets "
+            "WHERE asset_type = 'bess' AND status = 'active'")).fetchall()
+        b = con.execute(text(
+            "SELECT plant_name, province, capacity_mw FROM marketdata.asset_registry "
+            "WHERE asset_type = 'bess' AND status = 'operating'")).fetchall()
+    seen: set[str] = set()
+    out: dict[str, float] = {}
+    for name, prov, mw in list(a) + list(b):
+        key = _norm_name(name)
+        if key in seen or prov is None or mw is None:
+            continue
+        seen.add(key)
+        p = map_province(prov)
+        out[p] = out.get(p, 0.0) + float(mw)
+    return out
+
+
+def _advice_retail(gap: float, th: dict) -> str:
+    if gap >= th["retail_gap_execute"]:
+        return "执行"
+    if gap >= th["retail_gap_watch"]:
+        return "观察"
+    return "放弃"
+
+
+def compute_trading_actions(signals: list[dict], weekly_rt: dict[str, float],
+                            contract_price: dict[str, float],
+                            fleet_mw: dict[str, float], thresholds: dict | None = None
+                            ) -> tuple[list[dict], list[dict]]:
+    th = {**DEFAULT_ACTION_THRESHOLDS, **(thresholds or {})}
+    cards: list[dict] = []
+    skips: list[dict] = []
+    for sig in signals:
+        key, prov, ev = sig.get("scan_key"), sig.get("province"), sig.get("evidence", {})
+        if sig.get("kind") != "signal":
+            continue
+        if key == "price_level_rt" and ev.get("direction") == "low" \
+                and prov in RETAIL_PROVINCES:
+            cp = contract_price.get(prov)
+            if cp is None:
+                skips.append({"province": prov, "scan_key": "retail_spot_share",
+                              "reason": "无可用合同价"})
+                continue
+            rt = weekly_rt.get(prov, ev.get("week_value_yuan_mwh"))
+            if rt is None or rt >= cp:
+                skips.append({"province": prov, "scan_key": "retail_spot_share",
+                              "reason": "现货未低于合同价"})
+                continue
+            gap = cp - rt
+            cards.append({"kind": "trading", "province": prov, "asset_type": "retail",
+                          "scan_key": "retail_spot_share", "evidence": {
+                              "week_rt_yuan_mwh": round(rt, 2),
+                              "contract_yuan_mwh": round(cp, 2),
+                              "gap_yuan_mwh": round(gap, 2),
+                              "percentile": ev.get("percentile"),
+                              "advice": _advice_retail(gap, th),
+                              "signal_ref": key, "thresholds": th}})
+        elif key == "intraday_spread":
+            pct = ev.get("percentile")
+            if pct is None or not (pct >= th["bess_pct_hi"] or pct <= th["bess_pct_lo"]):
+                continue
+            mw = fleet_mw.get(prov)
+            if not mw:
+                skips.append({"province": prov, "scan_key": "bess_spread_regime",
+                              "reason": "无在运储能容量"})
+                continue
+            cards.append({"kind": "trading", "province": prov, "asset_type": "bess",
+                          "scan_key": "bess_spread_regime", "evidence": {
+                              "spread_yuan_mwh": ev.get("week_value_yuan_mwh"),
+                              "percentile": pct, "fleet_mw": round(mw, 1),
+                              "advice": "执行" if pct >= th["bess_pct_hi"] else "观察",
+                              "signal_ref": key, "thresholds": th}})
+    return cards, skips
