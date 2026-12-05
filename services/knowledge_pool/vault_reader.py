@@ -22,6 +22,7 @@ AREAS = {
     "provinces": "spot_market/02_provinces",
     "concepts": "spot_market/03_concepts",
     "briefings": "hermes/briefings",
+    "beliefs": "认知",
 }
 
 _LIST_CACHE: dict[str, tuple[float, list[str]]] = {}
@@ -91,6 +92,19 @@ def search_notes(query: str = "", province: str = "", date: str = "", limit: int
             if name == f"{prov}.md":
                 _add("provinces", name)
 
+    # 2b. belief pages (reviewed 认知/): province page + topic pages by stem or Q<n> label
+    for name in _list_area("beliefs"):
+        stem = name[:-3] if name.endswith(".md") else name
+        if prov and stem == f"省份-{prov}":
+            _add("beliefs", name)
+        elif stem.startswith("专题-"):
+            topic = stem[3:]
+            m = re.match(r"(Q\d+)", topic)
+            if topic in query or (
+                m and re.search(rf"(?<![A-Za-z0-9]){m.group(1)}(?!\d)", query, re.I)
+            ):
+                _add("beliefs", name)
+
     # 3. theme keyword → concept note
     for name in _list_area("concepts"):
         stem = name[:-3] if name.endswith(".md") else name
@@ -121,11 +135,11 @@ _OWNER_ONLY_SEGMENTS = {"inbox", "sources", "daily"}
 
 
 def _agent_readable(path: str) -> bool:
-    """Owner-only areas (path segments, not substrings): inbox/, sources/, daily/, 认知/_drafts/."""
+    """Owner-only areas (path segments, not substrings): inbox/, sources/, daily/, 认知/_drafts/, 认知/_archive/."""
     segs = path.split("/")
     if _OWNER_ONLY_SEGMENTS.intersection(segs):
         return False
-    return not any(a == "认知" and b == "_drafts" for a, b in zip(segs, segs[1:]))
+    return not any(a == "认知" and b in ("_drafts", "_archive") for a, b in zip(segs, segs[1:]))
 
 
 def read_note(path: str, max_chars: int = 2000) -> str:

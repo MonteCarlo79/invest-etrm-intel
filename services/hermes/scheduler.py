@@ -256,6 +256,37 @@ def build_task_card(
     }
 
 
+def _librarian_digest_line() -> str:
+    """'📚 昨日入库 …' from setting librarian_last_run; '' on any problem."""
+    conn = None
+    try:
+        import json
+        import os
+        import psycopg2
+        from services.knowledge_pool import vault_ledger
+        pg_url = os.environ.get("PGURL") or os.environ.get("HERMES_DB_URL", "")
+        if not pg_url:
+            return ""
+        conn = psycopg2.connect(pg_url.replace("postgresql+psycopg2://", "postgresql://", 1),
+                                connect_timeout=5)
+        raw = vault_ledger.get_setting(conn, "librarian_last_run")
+        conn.rollback()
+        if not raw:
+            return ""
+        d = json.loads(raw)
+        return (f"📚 昨日入库 {int(d['written'])} 篇（待补摘要 {int(d.get('pending_summary', 0))}）"
+                f"→ knowledge/{d['digest_path']}")
+    except Exception as exc:
+        logger.debug("librarian digest line skipped: %s", exc)
+        return ""
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def _card_to_markdown(card: dict) -> str:
     """Flatten a Feishu card into plain markdown for vault persistence."""
     parts = []
@@ -302,6 +333,9 @@ def send_morning_briefing(
     weekly    = _get_shanghai_weekly_forecast() if is_monday else ""
 
     card = build_task_card(open_tasks, now, weather_line=weather, weekly_line=weekly)
+    digest_line = _librarian_digest_line()
+    if digest_line:
+        card["elements"].insert(-1, {"tag": "div", "text": {"tag": "lark_md", "content": digest_line}})
 
     try:
         feishu.send_card(open_id=feishu_owner_open_id, card=card)

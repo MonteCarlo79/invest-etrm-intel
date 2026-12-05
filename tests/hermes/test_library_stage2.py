@@ -226,3 +226,113 @@ def test_merge_forward_asks_to_paste(ws_handle):
     time.sleep(0.2)
     assert sent == [("ou_a", "合并转发的消息我暂时读不到，请把内容直接粘贴给我（可加「记一下」）。")]
     assert handled == []
+
+
+# ── Task 5: library find, teach a rule, briefing digest line ───────────────
+
+def test_library_find_formats_and_empty(monkeypatch):
+    import psycopg2
+    from datetime import date
+    from services.knowledge_pool import library_find
+
+    calls = {}
+
+    class _Cur:
+        def __init__(self, rows): self.rows = rows
+        def execute(self, sql, params=None): calls.update(sql=sql, params=params)
+        def fetchall(self): return self.rows
+        def close(self): pass
+
+    class _Conn:
+        closed_flag = False
+        def __init__(self, rows): self.rows = rows
+        def cursor(self): return _Cur(self.rows)
+        def rollback(self): pass
+        def close(self): calls["closed"] = True
+
+    rows = [("山东现货月报", "sd.pdf", "sources/a.md", "wechat", datetime(2026, 12, 3, 9, 0, tzinfo=timezone.utc))]
+    monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: _Conn(rows))
+    out = library_find.find("postgresql://x", "山东 月报", days=30)
+    assert out == "• 山东现货月报 → sources/a.md（wechat，2026-12-03）"
+    assert calls["sql"].count("ILIKE") >= 2 and "山东" not in calls["sql"]
+    assert "%山东%" in calls["params"] and "%月报%" in calls["params"]
+    assert calls["closed"]
+
+    monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: _Conn([]))
+    assert library_find.find("postgresql://x", "山东", days=7) == "没有找到相关入库记录（近 7 天）。"
+    assert library_find.find("postgresql://x", "  ", days=7) == "没有找到相关入库记录（近 7 天）。"
+
+
+def test_router_library_find_dispatch(monkeypatch):
+    from services.knowledge_pool import library_find
+    monkeypatch.setenv("PGURL", "postgresql://fake")
+    seen = {}
+    monkeypatch.setattr(library_find, "find",
+                        lambda pg, q, days=30, limit=10: seen.update(pg=pg, q=q, days=days) or "RESULT")
+    a = _agent()
+    assert a.execute(Action(action="LIBRARY_FIND", params={"query": "山东", "days": "9999"})) == "RESULT"
+    assert seen["q"] == "山东" and seen["days"] == 365
+    a.execute(Action(action="LIBRARY_FIND", params={"query": "山东", "days": "abc"}))
+    assert seen["days"] == 30
+    a.execute(Action(action="LIBRARY_FIND", params={"query": "山东", "days": 0}))
+    assert seen["days"] == 1
+
+
+def test_router_librarian_rule_dispatch(monkeypatch):
+    from services.knowledge_pool import librarian_rules
+    got = {}
+    monkeypatch.setattr(librarian_rules, "append_proposed_rule",
+                        lambda rule, today: got.update(rule=rule, today=today) or "knowledge/librarian/守则.md")
+    a = _agent()
+    out = a.execute(Action(action="LIBRARIAN_RULE", params={"rule": "以后山东月报归入 sources"}))
+    assert out == "已记入守则（待确认）：knowledge/librarian/守则.md — 在 Obsidian 删除「待确认」标记即生效，或直接删掉这一行。"
+    assert got["rule"] == "以后山东月报归入 sources"
+    import re
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", got["today"])
+    monkeypatch.setattr(librarian_rules, "append_proposed_rule", lambda rule, today: None)
+    assert a.execute(Action(action="LIBRARIAN_RULE", params={"rule": "x"})) == "⚠️ 守则写入失败，请稍后再试。"
+
+
+def test_router_prompt_lists_new_actions():
+    from services.hermes.agent import SYSTEM_PROMPT
+    assert SYSTEM_PROMPT.count("LIBRARY_FIND") >= 2
+    assert SYSTEM_PROMPT.count("LIBRARIAN_RULE") >= 2
+
+
+def _briefing_card(monkeypatch, setting):
+    import psycopg2
+    from services.hermes import scheduler
+    from services.knowledge_pool import vault_ledger, vault_writer
+    monkeypatch.setenv("PGURL", "postgresql://fake")
+
+    class _C:
+        def rollback(self): pass
+        def close(self): pass
+
+    if isinstance(setting, Exception):
+        def _connect(*a, **k): raise setting
+    else:
+        def _connect(*a, **k): return _C()
+    monkeypatch.setattr(psycopg2, "connect", _connect)
+    monkeypatch.setattr(vault_ledger, "get_setting", lambda conn, key: setting)
+    monkeypatch.setattr(scheduler, "_retry_list_open_cards", lambda t: [])
+    monkeypatch.setattr(scheduler, "_get_shanghai_weather", lambda: "")
+    monkeypatch.setattr(scheduler, "_get_shanghai_weekly_forecast", lambda: "")
+    monkeypatch.setattr(vault_writer, "write_briefing_note", lambda *a, **k: None)
+    sent = []
+    feishu = SimpleNamespace(send_card=lambda open_id, card: sent.append(card),
+                             send_text=lambda **k: None)
+    scheduler.send_morning_briefing(None, feishu, "ou_1",
+                                    now=datetime(2026, 12, 7, 8, 0, tzinfo=timezone.utc))
+    return json.dumps(sent[0], ensure_ascii=False)
+
+
+def test_briefing_has_digest_line(monkeypatch):
+    s = json.dumps({"written": 12, "pending_summary": 3, "digest_path": "daily/2026-12-06-入库.md"})
+    card = _briefing_card(monkeypatch, s)
+    assert "📚 昨日入库 12 篇（待补摘要 3）→ knowledge/daily/2026-12-06-入库.md" in card
+
+
+@pytest.mark.parametrize("setting", [None, "not json", RuntimeError("no db")])
+def test_briefing_no_line_without_setting(monkeypatch, setting):
+    assert "📚" not in _briefing_card(monkeypatch, setting)

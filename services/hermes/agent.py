@@ -124,6 +124,8 @@ CAPABILITY AREAS — understand which domain the user is working in:
   INGEST_NEXT_FILE → add file to knowledge base.
   CLASSIFY_NEXT_FILE → AI-classify market fundamentals documents.
   INGEST_URL → fetch URL and add to knowledge base.
+  LIBRARY_FIND → look up where a document was filed / what arrived on a topic.
+  LIBRARIAN_RULE → record a filing/tagging/summary rule the owner teaches.
 
 Given a message, decide what to do and respond in JSON matching exactly this schema:
 {"action": "...", "params": {...}, "reply": "..."}
@@ -267,6 +269,12 @@ RECORD_FACT — record a one-sentence field/research fact into structured tables
         The fact is extracted, written as DRAFT rows (user confirms with 「确认」),
         added to the knowledge base and memory. NOT for tasks (CREATE),
         files (INGEST_NEXT_FILE), or dev requests (WRITE_DEV_REQUEST).
+
+LIBRARY_FIND — params {"query": "...", "days": 30} — use when the owner asks where something was filed / what arrived on a topic
+  reply: you will generate after seeing results
+
+LIBRARIAN_RULE — params {"rule": "..."} — use when the owner teaches a filing/tagging/summary rule (以后…/规则…)
+  reply: you will generate after seeing results
 
 EXPORT_ANSWER — export the last assistant answer to a file and save to OneDrive
   params: {"title": "document title", "fmt": "docx|pdf|png", "folder": "/OneDrive path (default /Hermes Exports)"}
@@ -884,6 +892,23 @@ class HermesAgent:
             elif action.action == "RECORD_FACT":
                 return self._record_fact(action.params.get("text", ""),
                                          sender=action.params.get("_sender", ""))
+            elif action.action == "LIBRARY_FIND":
+                from services.knowledge_pool import library_find
+                try:
+                    days = int(action.params.get("days", 30))
+                except (TypeError, ValueError):
+                    days = 30
+                days = max(1, min(365, days))
+                return library_find.find(
+                    os.environ.get("PGURL") or os.environ.get("HERMES_DB_URL", ""),
+                    str(action.params.get("query", "")), days=days)
+            elif action.action == "LIBRARIAN_RULE":
+                from datetime import datetime, timezone, timedelta
+                from services.knowledge_pool import librarian_rules
+                today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+                if librarian_rules.append_proposed_rule(str(action.params.get("rule", "")), today):
+                    return "已记入守则（待确认）：knowledge/librarian/守则.md — 在 Obsidian 删除「待确认」标记即生效，或直接删掉这一行。"
+                return "⚠️ 守则写入失败，请稍后再试。"
             elif action.action == "EXPORT_ANSWER":
                 return self._export_answer(
                     title=action.params.get("title", "Hermes Answer"),
