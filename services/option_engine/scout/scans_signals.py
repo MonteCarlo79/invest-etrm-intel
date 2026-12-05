@@ -44,6 +44,7 @@ TRAIL_WEEKS = 52
 MIN_COVERAGE = 0.90
 YOY_THRESHOLD = 0.10
 MIN_YTD_WEEKS = 8       # strongest-week rank is trivial with fewer weeks
+MIN_YOY_SPAN_DAYS = 28  # YTD yoy on < 4 weeks is noise
 
 _PRICE_METRICS = (("price_level_rt", "rt_avg"), ("price_level_da", "da_avg"),
                   ("intraday_spread", "spread"))
@@ -196,6 +197,10 @@ def compute_output_signals(hourly: pd.DataFrame, week_start, week_end
                             "window": window, "coverage": round(cov, 3)}))
 
             key = f"{name}_yoy_ytd"
+            if (week_end - jan1).days + 1 < MIN_YOY_SPAN_DAYS:
+                skips.append({"province": prov, "scan_key": key,
+                              "reason": "YTD不足4周"})
+                continue
             cur, c1 = _span(jan1, week_end, hours, h)
             prev, c0 = _span(ly_start, ly_end, hours, h)
             if c1 < MIN_COVERAGE or c0 < MIN_COVERAGE:

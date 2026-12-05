@@ -170,6 +170,48 @@ def test_brief_includes_carried_cards(stubs):
     assert stubs["sweeps"] == ["trading", "investment"]
 
 
+def test_all_errors_stage_is_failed(stubs, monkeypatch):
+    """Final review I-1: errors and nothing saved or carried → failed with the reason."""
+    def process(eng, sweep, scan, cands, kwargs, client=None, scan_date=None):
+        return {"saved": 0, "carried": 0, "skipped": 2,
+                "errors": [{"candidate": "a", "error": "x"}, {"candidate": "b", "error": "y"}],
+                "card_ids": [], "carried_ids": []}
+    monkeypatch.setattr(wb.scout, "process_candidates", process)
+
+    def sweep(eng, name, client=None, provinces=None, scan_date=None):
+        return {"saved": 0, "carried": 0, "skipped": 0, "errors": [{"scan": "s", "error": "e"}],
+                "scans_ran": 0, "card_ids": [], "carried_ids": []}
+    monkeypatch.setattr(wb.scout, "run_sweep", sweep)
+    row = wb.run(None, RUN_DATE, client=None)
+    st = row["stages"]
+    assert st["signals"] == {"status": "failed", "reason": "2 scan/candidate error(s)", "asof": None}
+    assert st["trading"] == {"status": "failed", "reason": "3 scan/candidate error(s)", "asof": None}
+    assert st["investment"] == {"status": "failed", "reason": "1 scan/candidate error(s)", "asof": None}
+    assert st["brief"]["status"] == "ok"
+
+
+def test_partial_errors_stage_stays_ok_with_reason(stubs, monkeypatch):
+    def process(eng, sweep, scan, cands, kwargs, client=None, scan_date=None):
+        return {"saved": 1, "carried": 0, "skipped": 1, "errors": [{"candidate": "a", "error": "x"}],
+                "card_ids": [11], "carried_ids": []}
+    monkeypatch.setattr(wb.scout, "process_candidates", process)
+    row = wb.run(None, RUN_DATE, client=None)
+    assert row["stages"]["signals"]["status"] == "ok"
+    assert row["stages"]["signals"]["reason"] == "1 scan/candidate error(s)"
+
+
+def test_entry_carries_scan_date_and_direction(stubs, monkeypatch):
+    rows = dict(CARD_ROWS)
+    rows[11] = dict(rows[11], scan_date=date(2026, 12, 7))
+    monkeypatch.setattr(wb, "_read_cards",
+                        lambda eng, ids: [rows[i] for i in ids if i in rows])
+    row = wb.run(None, RUN_DATE, client=None)
+    sig = {e["card_id"]: e for e in row["content"]["signals"]}
+    assert sig[11]["scan_date"] == "2026-12-07" and sig[11]["direction"] == "low"
+    assert sig[12]["scan_date"] is None and sig[12]["direction"] is None
+    assert "direction" not in sig[11]["evidence"]
+
+
 def test_extract_and_score_marked_skipped(stubs):
     row = wb.run(None, RUN_DATE, client=None)
     st = row["stages"]

@@ -122,6 +122,20 @@ def test_low_coverage_skipped():
     assert {s["scan_key"] for s in skips} >= {"wind_yoy_ytd", "load_yoy_ytd"}
 
 
+def test_yoy_skipped_when_ytd_under_four_weeks():
+    """Final review T2: a January week has < 28 days YTD → no yoy signal, a skip reason."""
+    from datetime import date
+    ws, we = date(2026, 1, 10), date(2026, 1, 16)
+
+    def wind(t):
+        return 300.0 if t.year == 2026 else 100.0
+    cands, skips = ss.compute_output_signals(_hourly("蒙西", wind), ws, we)
+    assert not any(c["scan_key"].endswith("_yoy_ytd") for c in cands)
+    reasons = {s["scan_key"]: s["reason"] for s in skips}
+    assert reasons["wind_yoy_ytd"] == "YTD不足4周"
+    assert reasons["load_yoy_ytd"] == "YTD不足4周"
+
+
 # ── Task 3: action layer ───────────────────────────────────────────────────
 
 def _sig(prov, key, direction="low", pct=5.0, val=250.0):

@@ -118,7 +118,7 @@ def _read_cards(eng, ids: list[int]) -> list[dict]:
         return []
     with eng.connect() as conn:
         rows = conn.execute(text(
-            "SELECT id, kind, province, asset_type, thesis, evidence_json, signature "
+            "SELECT id, kind, province, asset_type, thesis, evidence_json, signature, scan_date "
             "FROM marketdata.option_opportunity_cards "
             "WHERE id = ANY(CAST(:ids AS bigint[]))"),
             {"ids": [int(i) for i in ids]}).mappings().fetchall()
@@ -172,6 +172,10 @@ def _entry(row: dict, status: str) -> dict:
             ev = {}
     sig = row.get("signature") or ""
     parts = sig.split("|")
+    sd = row.get("scan_date")
+    if sd is not None and hasattr(sd, "isoformat"):
+        sd = sd.isoformat()
+    direction = ev.get("direction")
     return {
         "card_id": row.get("id"),
         "kind": row.get("kind"),
@@ -179,9 +183,11 @@ def _entry(row: dict, status: str) -> dict:
         "asset_type": row.get("asset_type"),
         "scan_key": parts[3] if len(parts) >= 4 else None,
         "advice": ev.get("advice"),
+        "direction": direction if isinstance(direction, str) else None,
         "thesis": row.get("thesis"),
         "evidence": _compact_evidence(ev),
         "status": status,
+        "scan_date": None if sd is None else str(sd)[:10],
     }
 
 
@@ -322,8 +328,15 @@ def _count(ctx, res: dict) -> None:
 
 
 def _errors_reason(*results) -> str | None:
+    """Reason for a stage with errors; raises StageFailed when nothing was
+    saved or carried — an all-errors stage must not read as ``ok``."""
     n = sum(len(r.get("errors") or []) for r in results)
-    return f"{n} scan/candidate error(s)" if n else None
+    if not n:
+        return None
+    reason = f"{n} scan/candidate error(s)"
+    if sum(int(r.get("saved") or 0) + int(r.get("carried") or 0) for r in results) == 0:
+        raise StageFailed(reason)
+    return reason
 
 
 # ── entry points ─────────────────────────────────────────────────────────────
