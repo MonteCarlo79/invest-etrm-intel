@@ -68,6 +68,8 @@ class PatrolReport:
     def has_alerts(self) -> bool:
         if any(s.status in ("stale", "missing") for s in self.sources):
             return True
+        if self.vault_failures > 0:
+            return True
         return bool(self.ingest_ops and self.ingest_ops.has_failures)
 
 

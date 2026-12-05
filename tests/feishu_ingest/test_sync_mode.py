@@ -51,3 +51,27 @@ def test_lock_contention(monkeypatch, tmp_path, mode, code, notified):
     monkeypatch.setattr(sys, "argv", ["weekly_sync.py", "--mode", mode])
     assert ws.main() == code
     assert bool(msgs) == notified
+
+
+@pytest.mark.parametrize("mode,notified", [("full", True), ("daily", False)])
+def test_nothing_new_notifies_only_in_full_mode(monkeypatch, tmp_path, mode, notified):
+    import json
+    import services.wecom_nominations.run_daily as rd
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "config.json").write_text(json.dumps({"shared_root": "R"}))
+    (tmp_path / "logs/tree_scope.json").write_text("[]")
+    (tmp_path / "logs/tree_guanfang.json").write_text("[]")
+    monkeypatch.setattr(ws, "H", tmp_path)
+    monkeypatch.setattr(ws, "LOG", tmp_path / "w.log")
+    monkeypatch.setattr(ws, "KNOWN", tmp_path / "logs/known_urls.json")
+    monkeypatch.setattr(rd, "wait_for_network", lambda *a, **k: True)
+    monkeypatch.setattr(ws, "sessions_ok", lambda *a: (True, ""))
+    monkeypatch.setattr(ws, "list_tree", lambda *a: [])
+    monkeypatch.setattr(ws, "exported", lambda: {})
+    monkeypatch.setattr(ws, "known_urls", lambda: set())
+    monkeypatch.setattr(ws, "select", lambda *a: ([], {"new": 0, "changed": 0, "unparsed": 0}))
+    msgs = []
+    monkeypatch.setattr(ws, "notify", msgs.append)
+    monkeypatch.setattr(sys, "argv", ["weekly_sync.py", "--mode", mode])
+    assert ws.main() == 0
+    assert msgs == (["No new or changed documents this week"] if notified else [])

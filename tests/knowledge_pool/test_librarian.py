@@ -28,7 +28,9 @@ class FakeCursor:
         for frag in c.fail_on:
             if frag in s:
                 raise RuntimeError(f"injected failure on {frag}")
-        if s.startswith("SELECT to_regclass"):
+        if s == "SELECT NOW()":
+            self._rows = [(c.clock + timedelta(seconds=1),)]  # the DB clock has moved on
+        elif s.startswith("SELECT to_regclass"):
             self._rows = [("staging.vault_notes" if c.ledger_ready else None,)]
         elif s.startswith("SELECT d.id, d.file_name") or s.startswith("SELECT COUNT(*) FROM staging.spot_knowledge_docs"):
             assert "NOT EXISTS (SELECT 1 FROM staging.vault_notes v WHERE v.doc_id = d.id)" in s
@@ -160,8 +162,18 @@ def env(monkeypatch):
     monkeypatch.setattr(vw, "write_source_note", fake_write)
     monkeypatch.setattr(vw, "_upload_item", fake_upload)
     monkeypatch.setattr(lib, "_connect", lambda pg_url: conn)
-    env = SimpleNamespace(conn=conn, notes=notes, uploads=uploads, upload_ok=True)
+    monkeypatch.setattr(lib, "_existing_etag",
+                        lambda path: (path in env.existing, env.existing.get(path)))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("BEDROCK_REGION", raising=False)
+    env = SimpleNamespace(conn=conn, notes=notes, uploads=uploads, upload_ok=True, existing={})
     return env
+
+
+class _HTTPError(Exception):
+    def __init__(self, status):
+        super().__init__(f"{status} error")
+        self.response = SimpleNamespace(status_code=status)
 
 
 def _run(env, client=None, now=NOW):
@@ -354,6 +366,9 @@ def test_upload_exception_text_reaches_failure_state(monkeypatch):
     conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s")]
 
     class Bad:
+        def _get(self, *a, **k):  # the note does not exist yet
+            raise _HTTPError(404)
+
         def upload_file(self, *a, **k):
             raise Exception("invalid_grant: token expired")
     monkeypatch.setattr(vw, "_client", lambda: Bad())
@@ -377,3 +392,146 @@ def test_etag_read_failure_is_counted(env, monkeypatch):
     out = _run(env)
     assert out["failed"] == 1 and c.ledger["sources/x-1.md"]["summary_state"] == "pending"
     assert "401" in c.settings["vault_write_last_error"]
+
+
+# ── Final fix wave ───────────────────────────────────────────────────────────
+
+def _ledger_row(doc_id, written_at, channel="news", state="done", etag="E"):
+    return dict(doc_id=doc_id, channel=channel, origin="o", sender="", etag=etag,
+                summary_state=state, written_at=written_at)
+
+
+def test_digest_covers_rows_since_the_previous_run(env):
+    """I-1: an interactive note written 10:00 CST yesterday lands in this morning's digest."""
+    c = env.conn
+    prev_run = NOW - timedelta(hours=24)                     # 02:40 CST 12-05
+    c.settings[lib.START_KEY] = prev_run.isoformat()
+    c.settings[lib.DIGEST_KEY] = prev_run.isoformat()
+    c.settings[lib.DIGEST_FROM_KEY] = (prev_run - timedelta(hours=24)).isoformat()
+    c.docs = [_doc(1, prev_run - timedelta(hours=2)), _doc(2, prev_run + timedelta(hours=7))]
+    c.ledger = {
+        "sources/2026/12/old-1.md": _ledger_row(1, datetime(2026, 12, 4, 17, 0, tzinfo=UTC)),  # 01:00 CST
+        "sources/2026/12/new-2.md": _ledger_row(2, datetime(2026, 12, 5, 2, 0, tzinfo=UTC),    # 10:00 CST
+                                                channel="hermes_url"),
+    }
+    out = _run(env)
+    (digest,) = [u for u in env.uploads if u["path"].startswith("daily/")]
+    assert digest["path"] == "daily/2026-12-06-入库.md" == out["digest_path"]
+    assert "|文档2]] · hermes_url" in digest["text"] and "文档1" not in digest["text"]
+    assert c.settings[lib.DIGEST_FROM_KEY] == prev_run.isoformat()
+    assert c.settings[lib.DIGEST_KEY] == (NOW + timedelta(seconds=1)).isoformat()
+
+
+def test_digest_first_run_uses_last_24h(env):
+    c = env.conn
+    c.settings[lib.START_KEY] = NOW.isoformat()
+    c.docs = [_doc(1, NOW - timedelta(hours=30)), _doc(2, NOW - timedelta(hours=3))]
+    c.ledger = {"sources/a-1.md": _ledger_row(1, NOW - timedelta(hours=30)),
+                "sources/b-2.md": _ledger_row(2, NOW - timedelta(hours=3))}
+    _run(env)
+    (digest,) = [u for u in env.uploads if u["path"].startswith("daily/")]
+    assert "文档2" in digest["text"] and "文档1" not in digest["text"]
+    assert c.settings[lib.DIGEST_FROM_KEY] == (NOW - timedelta(hours=24)).isoformat()
+
+
+def test_failed_digest_upload_keeps_the_window(env):
+    env.upload_ok = False
+    env.conn.settings[lib.START_KEY] = NOW.isoformat()
+    _run(env)
+    assert lib.DIGEST_KEY not in env.conn.settings
+
+
+def test_stuck_pending_rows_do_not_block_completable_ones(env, monkeypatch):
+    """I-2: 61 stuck rows (missing/inactive doc, nothing to summarise) + 1 completable row."""
+    c = env.conn
+    old = NOW - timedelta(days=2)
+    c.settings[lib.START_KEY] = NOW.isoformat()
+    for i in range(61):
+        kind = i % 3   # 0: doc row missing, 1: doc inactive, 2: no kp/ai_summary/chunks
+        if kind == 1:
+            c.docs.append(_doc(i, old, active=False))
+        elif kind == 2:
+            c.docs.append(_doc(i, old))
+        c.ledger[f"sources/s-{i}.md"] = _ledger_row(i, old + timedelta(seconds=i), state="pending")
+    c.docs.append(_doc(100, old, ai_summary="可补全"))
+    c.ledger["sources/ok-100.md"] = _ledger_row(100, old + timedelta(minutes=5), state="pending")
+    monkeypatch.setattr(lib, "_remote_etag", lambda path: "E")
+    out = _run(env, client=FakeLLM())
+    assert out["completed"] == 1
+    assert [u["path"] for u in env.uploads if u["path"].startswith("sources/")] == ["sources/ok-100.md"]
+    assert all(r["summary_state"] == "done" for r in c.ledger.values())
+
+
+def test_pending_row_waiting_for_own_summary_budget_stays_pending(env, monkeypatch):
+    c = env.conn
+    old = NOW - timedelta(days=2)
+    c.settings[lib.START_KEY] = NOW.isoformat()
+    c.docs = [_doc(1, old)]
+    c.chunks = {1: ["正文"]}
+    c.ledger = {"sources/p-1.md": _ledger_row(1, old, state="pending")}
+    monkeypatch.setattr(lib, "_remote_etag", lambda path: "E")
+    out = _run(env, client=None)  # no LLM: the own summary has to wait
+    assert out["completed"] == 0 and c.ledger["sources/p-1.md"]["summary_state"] == "pending"
+
+
+def test_existing_note_is_not_overwritten_and_ledgered_done(env):
+    """I-3: the target path already exists in OneDrive -> no upload, ledger row with its eTag."""
+    c = env.conn
+    c.docs = [_doc(5, NOW - timedelta(hours=1), ai_summary="s"),
+              _doc(6, NOW - timedelta(hours=1), ai_summary="s")]
+    area, fn = vw.source_note_path(c.docs[0])
+    env.existing = {f"{area}/{fn}": "OWNER-ETAG"}
+    out = _run(env)
+    assert [n["doc_id"] for n in env.notes] == [6]
+    row = c.ledger[f"{area}/{fn}"]
+    assert row["etag"] == "OWNER-ETAG" and row["summary_state"] == "done" and row["doc_id"] == 5
+    assert out["existing"] == 1 and out["written"] == 1
+
+
+def test_existing_etag_via_graph(monkeypatch):
+    calls = []
+
+    class G:
+        def __init__(self, result):
+            self.result = result
+
+        def _get(self, url, params=None):
+            calls.append(url)
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+    monkeypatch.setattr(vw, "_client", lambda: G({"eTag": "X"}))
+    assert lib._existing_etag("sources/2026/12/a-1.md") == (True, "X")
+    assert calls[-1].endswith("/me/drive/root:/etrm/bess-platform/knowledge/sources/2026/12/a-1.md")
+    monkeypatch.setattr(vw, "_client", lambda: G(_HTTPError(404)))
+    assert lib._existing_etag("sources/2026/12/a-1.md") == (False, None)
+    monkeypatch.setattr(vw, "_client", lambda: G(_HTTPError(500)))
+    with pytest.raises(_HTTPError):
+        lib._existing_etag("sources/2026/12/a-1.md")
+
+
+def test_existence_check_failure_is_counted_and_nothing_uploaded(env, monkeypatch):
+    def boom(path):
+        raise _HTTPError(401)
+    monkeypatch.setattr(lib, "_existing_etag", boom)
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s")]
+    out = _run(env)
+    assert out["failed"] == 1 and env.notes == [] and env.conn.ledger == {}
+    assert "existence check failed" in env.conn.settings["vault_write_last_error"]
+
+
+def test_llm_client_gated_on_is_llm_available(env, monkeypatch):
+    """M-1: Bedrock-only deployments (no api key) still get own summaries."""
+    import shared.anthropic_client as ac
+    llm = FakeLLM()
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1))]
+    env.conn.chunks = {1: ["正文"]}
+    monkeypatch.setattr(ac, "make_client", lambda key: llm)
+    monkeypatch.setattr(ac, "is_llm_available", lambda key=None: True)
+    out = _run(env)  # api_key ""
+    assert len(llm.calls) == 1 and out["pending_summary"] == 0
+    monkeypatch.setattr(ac, "is_llm_available", lambda key=None: False)
+    monkeypatch.setattr(ac, "make_client", lambda key: pytest.fail("client without LLM config"))
+    env.conn.docs.append(_doc(2, NOW - timedelta(minutes=30)))
+    env.conn.chunks[2] = ["正文"]
+    assert _run(env)["pending_summary"] == 1

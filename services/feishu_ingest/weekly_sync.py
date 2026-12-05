@@ -300,7 +300,7 @@ def main() -> int:
     if not dry:  # everything listed now is "known" from here on
         json.dump(sorted(known_urls() | {x["url"] for x in main_tree + gf_tree}), open(KNOWN, "w"))
     if dry or not picks:
-        if not picks:
+        if not picks and mode == "full":  # an empty daily run is the normal case: stay quiet
             notify("No new or changed documents this week")
         return 0
     ex = export(picks, wk)

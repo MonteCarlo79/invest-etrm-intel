@@ -498,3 +498,13 @@ def test_run_patrol_fills_vault_fields(monkeypatch):
     monkeypatch.setattr(dp, "check_vault_state", lambda pg: (4, "invalid_grant", "boom"))
     r = dp.run_patrol("postgresql://test", feishu=None, owner_open_id="", api_key="")
     assert (r.vault_failures, r.vault_last_error, r.librarian_error) == (4, "invalid_grant", "boom")
+
+
+def test_vault_failures_turn_the_card_orange():
+    from services.hermes.data_patrol import build_summary_card, PatrolReport
+    s = SourceStatus(name="x", table="t", last_date=date.today(), days_behind=0, status="fresh", group="auto")
+    r = PatrolReport(sources=[s], kb_summaries=[])
+    assert r.has_alerts is False
+    r.vault_failures = 1
+    assert r.has_alerts is True
+    assert build_summary_card(r)["header"]["template"] == "orange"

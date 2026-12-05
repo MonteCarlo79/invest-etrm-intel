@@ -4,6 +4,7 @@ All functions take a psycopg2 connection, commit their own writes, roll back on
 error, log, and return a safe default - they never raise.
 """
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,8 @@ _FAIL_COUNT_KEY = "vault_write_failures"
 _FAIL_ERR_KEY = "vault_write_last_error"
 _AUTH_FLAG_KEY = "vault_auth_alerted"
 _AUTH_MARKERS = ("401", "invalid_grant", "token")
+# Vault note paths quoted in failure messages (areas: sources/, daily/, hermes/...)
+_NOTE_PATH_RE = re.compile(r"\b(?:sources|daily|hermes)/[^\s()]*")
 AUTH_ALERT_TEXT = "知识库写入失败（OneDrive 授权过期）— 运行 scripts/reauth_onedrive_hermes.py"
 
 _UPSERT_SETTING = (
@@ -184,7 +187,9 @@ def failure_state(conn) -> dict:
 
 
 def is_auth_error(error) -> bool:
-    err = (error or "").lower()
+    """Auth markers are matched against the error text only: vault note paths (also inside
+    Graph URLs, e.g. .../knowledge/sources/.../token-economics-1.md) are stripped first."""
+    err = _NOTE_PATH_RE.sub("", error or "").lower()
     return any(m in err for m in _AUTH_MARKERS)
 
 

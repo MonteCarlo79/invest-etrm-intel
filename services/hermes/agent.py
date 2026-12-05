@@ -374,8 +374,10 @@ def _write_vault_note(doc_id, summary, channel: str, origin: str, sender: str,
             vault_ledger.bump_failure(conn, vault_writer.last_error or "source note write failed")
             vault_ledger.maybe_alert_auth(conn, alert)
             return ""
-        vault_ledger.record(conn, item["path"], doc_id, channel, origin, sender,
-                            item.get("etag"), "done" if summary else "pending")
+        if not vault_ledger.record(conn, item["path"], doc_id, channel, origin, sender,
+                                   item.get("etag"), "done" if summary else "pending"):
+            vault_ledger.bump_failure(conn, f"ledger record failed: {item['path']}")
+            vault_ledger.maybe_alert_auth(conn, alert)
         return f"\n📒 笔记：{item['path']}"
     except Exception as exc:
         logger.warning("vault source note failed for doc %s: %s", doc_id, exc)

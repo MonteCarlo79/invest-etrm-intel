@@ -153,3 +153,22 @@ def test_helpers_swallow_db_errors(broken_conn):
     assert vl.bump_failure(broken_conn, "e") == 0
     assert vl.clear_failures(broken_conn) is None
     assert vl.failure_state(broken_conn) == {"count": 0, "last_error": None}
+
+
+def test_auth_markers_ignore_the_note_path():
+    path = "sources/2026/12/2026-12-05-token-economics-12.md"
+    url = ("https://graph.microsoft.com/v1.0/me/drive/root:/etrm/bess-platform/knowledge/"
+           f"{path}:/content")
+    assert not vl.is_auth_error(f"vault upload failed ({path}): HTTPError: 500 Server Error "
+                                f"for url: {url} (query redacted)")
+    assert not vl.is_auth_error(f"ledger record failed: {path}")
+    assert vl.is_auth_error(f"vault upload failed ({path}): HTTPError: 401 Unauthorized")
+    assert vl.is_auth_error("vault upload failed (doc 3): HTTPError: 400 Bad Request for url: "
+                            "https://login.microsoftonline.com/consumers/oauth2/v2.0/token")
+
+
+def test_no_alert_for_a_500_on_a_token_named_note(fake_conn):
+    vl.bump_failure(fake_conn, "vault upload failed (sources/2026/12/2026-12-05-token-economics-12.md)"
+                               ": HTTPError: 500 Internal Server Error")
+    sent = []
+    assert vl.maybe_alert_auth(fake_conn, sent.append) is False and sent == []

@@ -141,6 +141,7 @@ def _vault_alert_sender(feishu, owner_open_id: str):
     return lambda text: feishu.send_text(open_id=owner_open_id, text=text)
 
 
+@_with_usage_tag("librarian")
 def _run_librarian_job(pg_url: str, api_key: str, feishu, owner_open_id: str) -> dict:
     """Scheduler wrapper: librarian.run + last-run stats in hermes_settings + auth alert.
     Never raises."""
@@ -156,7 +157,7 @@ def _run_librarian_job(pg_url: str, api_key: str, feishu, owner_open_id: str) ->
         stats = {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
     try:
-        conn = psycopg2.connect(dsn)
+        conn = psycopg2.connect(dsn, connect_timeout=5)
         try:
             vault_ledger.set_setting(conn, "librarian_last_run",
                                      _json.dumps(stats, ensure_ascii=False, default=str))

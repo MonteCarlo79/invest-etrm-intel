@@ -149,10 +149,19 @@ def _created_cst(doc: dict) -> datetime:
     return dt.astimezone(_CST)
 
 
+def _note_title(doc: dict) -> str:
+    """Doc title; an untitled doc falls back to its file_name stem ("" when neither)."""
+    title = " ".join((doc.get("title") or "").split())
+    if title:
+        return title
+    name = (doc.get("file_name") or "").rstrip("/").rsplit("/", 1)[-1]
+    return " ".join((name.rsplit(".", 1)[0] if "." in name else name).split())
+
+
 def source_note_path(doc: dict) -> tuple[str, str]:
     """(area, filename): sources/YYYY/MM, <CST date>-<slug>-<doc_id>.md."""
     dt = _created_cst(doc)
-    slug = _slug(doc.get("title") or "", 24)
+    slug = _slug(_note_title(doc), 24)
     return f"sources/{dt:%Y/%m}", f"{dt:%Y-%m-%d}-{slug}-{doc['id']}.md"
 
 
@@ -177,7 +186,7 @@ def render_source_note(doc: dict, summary: Optional[str], channel: str, origin: 
         ("note_type", "source"),
         ("doc_id", doc["id"]),
         ("channel", channel),
-        ("title", doc.get("title") or ""),
+        ("title", _note_title(doc)),
         ("province", province),
         ("category", doc.get("category") or ""),
         ("published", published or ""),
@@ -194,7 +203,7 @@ def render_source_note(doc: dict, summary: Optional[str], channel: str, origin: 
             continue
         lines.append(f"{k}: {_yq(k, v)}")
     lines.append("---")
-    title = " ".join((doc.get("title") or "").split()) or f"文档 {doc['id']}"
+    title = _note_title(doc) or f"文档 {doc['id']}"
     body = [
         "\n".join(lines), "", f"# {title}", "",
         "## 摘要", "", (summary or "").strip() or "（摘要待生成）", "",

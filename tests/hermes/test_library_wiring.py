@@ -158,6 +158,20 @@ def test_url_reply_includes_note_path_and_survives_note_failure(monkeypatch, not
     assert "核心观点：测试摘要" in reply3 and "📒" not in reply3
 
 
+def test_interactive_ledger_record_failure_is_counted_and_alerts(monkeypatch, note_env):
+    from services.knowledge_pool import vault_ledger
+    _patch_file_ingest(monkeypatch)
+    monkeypatch.setattr(vault_ledger, "record", lambda conn, *a: False)
+    alerts = []
+    monkeypatch.setattr(vault_ledger, "maybe_alert_auth",
+                        lambda conn, send: alerts.append(send) or False)
+    agent = _agent()
+    agent.vault_alert = "SEND"
+    agent.ingest_file_to_kb("a.pdf", b"x", note_origin="OneDrive/etrm/data", sender="ou_9")
+    assert note_env["bumps"] == ["ledger record failed: sources/2026/12/2026-12-05-新能源政策-42.md"]
+    assert alerts == ["SEND"]
+
+
 def test_url_already_in_kb_writes_no_note(monkeypatch, note_env):
     _patch_url_ingest(monkeypatch, is_new=False)
     reply = _agent().execute(Action(action="INGEST_URL", params={"url": "https://x/a"}))
@@ -423,6 +437,22 @@ def test_librarian_job_never_raises(monkeypatch):
     monkeypatch.setattr(psycopg2, "connect", _boom)
     monkeypatch.setattr(librarian, "run", lambda pg, key: {"error": "x"})
     assert happ._run_librarian_job("postgresql://fake", "k", None, "") == {"error": "x"}
+
+
+def test_librarian_job_is_usage_tagged_and_connects_with_timeout(monkeypatch):
+    import psycopg2
+    from services.hermes import app as happ
+    from services.knowledge_pool import librarian
+    from shared.usage_meter import current_caller
+    kwargs = []
+
+    def _connect(*a, **k):
+        kwargs.append(k)
+        raise psycopg2.OperationalError("down")
+    monkeypatch.setattr(psycopg2, "connect", _connect)
+    monkeypatch.setattr(librarian, "run", lambda pg, key: {"caller": current_caller()})
+    assert happ._run_librarian_job("postgresql://fake", "k", None, "") == {"caller": "librarian"}
+    assert kwargs == [{"connect_timeout": 5}]
 
 
 def test_librarian_job_registered_at_1840_utc():

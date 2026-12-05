@@ -25,7 +25,8 @@ def test_filename_is_one_safe_segment():
     bad = dict(DOC, title='a/b\\c:d*e?f"g<h>i|j\n😀' + "长" * 200)
     _, name = vw.source_note_path(bad)
     assert "/" not in name and "\\" not in name and "\n" not in name and len(name) <= 120
-    assert vw.source_note_path(dict(DOC, title=""))[1] == "2026-12-05-note-4711.md"
+    assert vw.source_note_path(dict(DOC, title=""))[1] == "2026-12-05-x-4711.md"  # file_name stem
+    assert vw.source_note_path(dict(DOC, title="", file_name=""))[1] == "2026-12-05-note-4711.md"
 
 
 def test_render_frontmatter_and_links():
@@ -84,3 +85,14 @@ def test_frontmatter_roundtrips_with_yaml(title):
     assert fm["doc_id"] == 4711 and fm["province"] == "山东"
     fm2 = yaml.safe_load(vw.render_source_note(DOC, "s", "other", "").split("---")[1])
     assert fm2["sender"] == "未知"
+
+
+def test_untitled_doc_falls_back_to_file_name_stem():
+    doc = dict(DOC, title=None, file_name="山东储能 补偿细则.pdf")
+    area, fn = vw.source_note_path(doc)
+    assert "山东储能-补偿细则" in fn
+    text = vw.render_source_note(doc, None, "other", "")
+    assert "\n# 山东储能 补偿细则\n" in text and 'title: "山东储能 补偿细则"' in text
+    bare = dict(DOC, title="", file_name="")
+    assert "-note-" in vw.source_note_path(bare)[1]
+    assert f"\n# 文档 {DOC['id']}\n" in vw.render_source_note(bare, None, "other", "")
