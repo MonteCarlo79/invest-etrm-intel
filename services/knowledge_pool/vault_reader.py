@@ -119,7 +119,7 @@ def search_notes(query: str = "", province: str = "", date: str = "", limit: int
 
 def read_note(path: str, max_chars: int = 2000) -> str:
     """Read a vault-relative note. '' on failure."""
-    if ".." in path or path.startswith("/") or "inbox" in path:
+    if ".." in path or path.startswith("/") or "inbox" in path.split("/"):
         return ""
     client = _client()
     if client is None:

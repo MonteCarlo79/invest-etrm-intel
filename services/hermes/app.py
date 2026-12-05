@@ -111,6 +111,68 @@ def _digest_spot_kb_docs(api_key: str, limit: int = 30) -> int:
 from shared.usage_meter import with_usage_tag as _with_usage_tag
 
 
+# ── Library v1: default document ingest + nightly librarian ──────────────────
+
+_AUTO_INGEST_EXTS = {"pdf", "docx", "doc", "pptx", "ppt", "txt", "md",
+                     "png", "jpg", "jpeg", "webp"}
+_VAULT_AUTH_ALERT = "知识库写入失败（OneDrive 授权过期）— 运行 scripts/reauth_onedrive_hermes.py"
+
+
+def _should_auto_ingest(filename: str) -> bool:
+    """Documents/images sent to Hermes go to the KB by default; spreadsheets never do."""
+    if "." not in filename:
+        return False
+    return filename.rsplit(".", 1)[-1].lower() in _AUTO_INGEST_EXTS
+
+
+def _vault_alert_needed(prev_count: int, state: dict) -> bool:
+    """Alert once: failures went 0 → >0 and the error looks like a Graph auth failure."""
+    if prev_count > 0 or int(state.get("count") or 0) <= 0:
+        return False
+    err = (state.get("last_error") or "").lower()
+    return any(k in err for k in ("401", "invalid_grant", "token"))
+
+
+def _run_librarian_job(pg_url: str, api_key: str, feishu, owner_open_id: str) -> dict:
+    """Scheduler wrapper: librarian.run + last-run stats in hermes_settings + auth alert.
+    Never raises."""
+    import psycopg2
+    from services.knowledge_pool import librarian, vault_ledger
+    _log = logging.getLogger(__name__)
+    dsn = pg_url.replace("postgresql+psycopg2://", "postgresql://", 1)
+
+    prev_count = None
+    try:
+        conn = psycopg2.connect(dsn)
+        try:
+            prev_count = vault_ledger.failure_state(conn)["count"]
+        finally:
+            conn.close()
+    except Exception as exc:
+        _log.warning("[librarian] failure state (before) unavailable: %s", exc)
+
+    try:
+        stats = librarian.run(pg_url, api_key)
+    except Exception as exc:  # librarian.run catches its own errors; belt and braces
+        _log.error("[librarian] run raised: %s", exc)
+        stats = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
+    try:
+        conn = psycopg2.connect(dsn)
+        try:
+            state = vault_ledger.failure_state(conn)
+            vault_ledger.set_setting(conn, "librarian_last_run",
+                                     _json.dumps(stats, ensure_ascii=False, default=str))
+        finally:
+            conn.close()
+        if (prev_count is not None and feishu and owner_open_id
+                and _vault_alert_needed(prev_count, state)):
+            feishu.send_text(open_id=owner_open_id, text=_VAULT_AUTH_ALERT)
+    except Exception as exc:
+        _log.error("[librarian] post-run bookkeeping failed: %s", exc)
+    return stats
+
+
 @_with_usage_tag("kb_digest")
 def _run_kb_digest(api_key: str, limit: int = 30) -> dict:
     """
@@ -918,6 +980,23 @@ def create_app() -> FastAPI:
             "cron",
             hour=18, minute=7,
             id="kb_digest_nightly",
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+
+        # Librarian: 18:40 UTC (02:40 Beijing) — after kb_digest; vault source notes
+        # + daily 入库 digest; alerts the owner once on a OneDrive auth failure.
+        scheduler.add_job(
+            _run_librarian_job,
+            "cron",
+            hour=18, minute=40,
+            kwargs={
+                "pg_url":        _mengxi_pg_url,
+                "api_key":       os.environ.get("ANTHROPIC_API_KEY", ""),
+                "feishu":        feishu,
+                "owner_open_id": os.environ.get("FEISHU_OWNER_OPEN_ID", ""),
+            },
+            id="librarian_nightly",
             max_instances=1,
             misfire_grace_time=3600,
         )
@@ -2596,12 +2675,15 @@ def _handle_file_message(
             feishu.send_text(open_id=sender_id, text=f"⚠️ 文件处理失败：{exc}")
         return  # do not fall through to other handlers
 
+    _note_origin = f"OneDrive/{folder.strip('/')}"  # vault source-note origin
+
     # Capcomp image ingest: KB + province_cap_comp ETL
     if sender_id in _pending_capcomp_ingest:
         try:
             pg_url = os.environ.get("PGURL") or os.environ.get("HERMES_DB_URL", "")
             api_key = os.environ.get("ANTHROPIC_API_KEY", "")
-            kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category="other")
+            kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category="other",
+                                               note_origin=_note_origin, sender=sender_id)
             capcomp_result = _capcomp_from_image(file_bytes, filename, api_key, pg_url)
             feishu.send_text(open_id=sender_id, text=kb_reply)
             feishu.send_text(open_id=sender_id, text=_capcomp_fmt(capcomp_result))
@@ -2616,12 +2698,14 @@ def _handle_file_message(
     # Knowledge base ingestion (explicit user request)
     elif sender_id in _pending_kb_ingest:
         category, hint = _pending_kb_ingest.pop(sender_id)
-        kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category=category)
+        kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category=category,
+                                           note_origin=_note_origin, sender=sender_id)
         feishu.send_text(open_id=sender_id, text=kb_reply)
     # Auto KB ingest via file rule
     elif matched_rule and matched_rule.get("auto_kb"):
         try:
-            kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category="research_report")
+            kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category="research_report",
+                                               note_origin=_note_origin, sender=sender_id)
             feishu.send_text(open_id=sender_id, text=kb_reply)
         except Exception as exc:
             logger.error("Auto KB ingest failed: %s", exc)
@@ -2629,10 +2713,23 @@ def _handle_file_message(
     # Survey mode KB ingest
     elif _survey_file_mode and _survey_file_mode[2]:  # kb_ingest flag
         try:
-            kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category="research_report")
+            kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category="research_report",
+                                               note_origin=_note_origin, sender=sender_id)
             feishu.send_text(open_id=sender_id, text=kb_reply)
         except Exception as exc:
             logger.error("Survey KB ingest failed: %s", exc)
+
+    # Default: documents/images go to the KB (spreadsheets keep rule-based routing).
+    # Spot monthly + exchange reports are skipped — their own handlers below ingest them.
+    elif (_should_auto_ingest(filename)
+          and not (is_spot_monthly_pdf(filename) and resource_type == "file")
+          and not is_exchange_report(filename)):
+        try:
+            kb_reply = agent.ingest_file_to_kb(filename, file_bytes,
+                                               note_origin=_note_origin, sender=sender_id)
+            feishu.send_text(open_id=sender_id, text=kb_reply)
+        except Exception as exc:
+            logger.error("Default KB ingest failed: %s", exc)
 
     # Auto digest via file rule
     if matched_rule and matched_rule.get("auto_digest"):
@@ -2746,7 +2843,8 @@ def _handle_file_message(
                 if _sm["warnings"]:
                     _sm_msg += f"\n⚠️ 校验提示：{'；'.join(_sm['warnings'][:3])}"
                 feishu.send_text(open_id=sender_id, text=_sm_msg)
-                kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category="research_report")
+                kb_reply = agent.ingest_file_to_kb(filename, file_bytes, category="research_report",
+                                                   note_origin=_note_origin, sender=sender_id)
                 feishu.send_text(open_id=sender_id, text=kb_reply)
         except Exception as exc:
             logger.error("Spot monthly ingest failed: %s", exc, exc_info=True)
@@ -4703,6 +4801,8 @@ Daily — Province BESS ranking report"""
                     feishu.send_text(open_id=msg.sender_id, text=_err)
             reply = ""  # already sent above
         else:
+            if action.action == "INGEST_URL":
+                action.params["_sender"] = msg.sender_id  # vault note sender (open_id; no display name here)
             extra = agent.execute(action)
             reply = extra if extra else action.reply
         logger.info("Action=%s reply_len=%s", action.action, len(reply) if reply else 0)

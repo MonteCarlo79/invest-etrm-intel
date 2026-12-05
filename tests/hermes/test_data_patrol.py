@@ -202,6 +202,7 @@ def test_run_patrol_returns_report(monkeypatch):
     monkeypatch.setattr(dp, "check_manual_uploads", lambda pg: [])
     monkeypatch.setattr(dp, "check_monthly_data", lambda pg: [])
     monkeypatch.setattr(dp, "check_kb_activity", lambda pg: [])
+    monkeypatch.setattr(dp, "check_vault_state", lambda pg: (0, None, None))
     result = dp.run_patrol("postgresql://test", feishu=None, owner_open_id="", api_key="")
     assert isinstance(result, dp.PatrolReport)
 
@@ -439,3 +440,61 @@ def test_summary_auto_line_not_green_when_sources_stale():
     text = str(build_summary_card(PatrolReport(sources=[s1, s2], kb_summaries=[])))
     assert "⚠️ 自动管道      1/2 正常" in text
     assert "✅ 自动管道" not in text
+
+
+# ── Library v1: vault write failures + librarian errors on the summary card ──
+
+def test_patrol_card_shows_vault_failures_only_when_present():
+    import services.hermes.data_patrol as dp
+    r = dp.PatrolReport(sources=[], kb_summaries=[])
+    assert r.vault_failures == 0 and r.vault_last_error is None
+    card_str = str(dp.build_summary_card(r))
+    assert "知识库写入失败" not in card_str and "知识库整理" not in card_str
+
+    long_err = "HTTPError: 400 invalid_grant " + "x" * 200
+    r = dp.PatrolReport(sources=[], kb_summaries=[], vault_failures=3, vault_last_error=long_err)
+    body = dp.build_summary_card(r)["elements"][0]["text"]["content"]
+    assert f"知识库写入失败 3 · {long_err[:80]}" in body
+    assert long_err[:81] not in body
+
+
+def test_patrol_card_shows_librarian_error():
+    import services.hermes.data_patrol as dp
+    err = "staging.vault_notes missing — librarian not started"
+    r = dp.PatrolReport(sources=[], kb_summaries=[], librarian_error=err)
+    body = dp.build_summary_card(r)["elements"][0]["text"]["content"]
+    assert f"知识库整理: {err[:80]}" in body
+
+
+def test_check_vault_state_reads_failures_and_last_run(monkeypatch):
+    import json
+    import services.hermes.data_patrol as dp
+    from services.knowledge_pool import vault_ledger
+    conn = MagicMock()
+    monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: conn)
+    monkeypatch.setattr(vault_ledger, "failure_state",
+                        lambda c: {"count": 2, "last_error": "401"})
+    monkeypatch.setattr(vault_ledger, "get_setting",
+                        lambda c, k: json.dumps({"written": 0, "error": "boom"})
+                        if k == "librarian_last_run" else None)
+    assert dp.check_vault_state("postgresql://x") == (2, "401", "boom")
+    assert conn.close.called
+
+    monkeypatch.setattr(vault_ledger, "get_setting", lambda c, k: json.dumps({"written": 5}))
+    assert dp.check_vault_state("postgresql://x") == (2, "401", None)
+
+    def _boom(*a, **k):
+        raise psycopg2.OperationalError("down")
+    monkeypatch.setattr(psycopg2, "connect", _boom)
+    assert dp.check_vault_state("postgresql://x") == (0, None, None)
+
+
+def test_run_patrol_fills_vault_fields(monkeypatch):
+    import services.hermes.data_patrol as dp
+    for fn in ("check_auto_pipelines", "check_manual_uploads", "check_monthly_data",
+               "check_kb_province_freshness", "check_kb_activity"):
+        monkeypatch.setattr(dp, fn, lambda pg: [])
+    monkeypatch.setattr(dp, "check_ingest_ops", lambda pg: dp.IngestOpsSummary())
+    monkeypatch.setattr(dp, "check_vault_state", lambda pg: (4, "invalid_grant", "boom"))
+    r = dp.run_patrol("postgresql://test", feishu=None, owner_open_id="", api_key="")
+    assert (r.vault_failures, r.vault_last_error, r.librarian_error) == (4, "invalid_grant", "boom")

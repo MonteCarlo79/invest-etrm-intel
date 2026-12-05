@@ -334,6 +334,56 @@ def _salvage_reply_text(raw: str) -> str:
     return partial
 
 
+_NOTE_DOC_SQL = (
+    "SELECT id, title, file_name, category, province, region_province, source_name, "
+    "published_at, created_at FROM staging.spot_knowledge_docs WHERE id = %s"
+)
+
+
+def _write_vault_note(doc_id, summary, channel: str, origin: str, sender: str) -> str:
+    """Write the doc's vault source note + ledger row for an interactive ingest.
+
+    Returns "\\n📒 笔记：<path>" on success, "" otherwise — never raises, so a
+    failed note never changes the rest of the reply. Upload failures are counted.
+    """
+    pg_url = os.environ.get("PGURL") or os.environ.get("HERMES_DB_URL", "")
+    if not pg_url:
+        return ""
+    conn = None
+    try:
+        import psycopg2
+        from services.knowledge_pool import vault_ledger, vault_writer
+        conn = psycopg2.connect(pg_url.replace("postgresql+psycopg2://", "postgresql://", 1))
+        cur = conn.cursor()
+        try:
+            cur.execute(_NOTE_DOC_SQL, (doc_id,))
+            row = cur.fetchone()
+            cols = [d[0] for d in cur.description]
+        finally:
+            cur.close()
+        conn.rollback()  # end the read transaction
+        if not row:
+            return ""
+        doc = dict(zip(cols, row))
+        item = vault_writer.write_source_note(doc, summary, channel=channel,
+                                              origin=origin, sender=sender)
+        if not item:
+            vault_ledger.bump_failure(conn, vault_writer.last_error or "source note write failed")
+            return ""
+        vault_ledger.record(conn, item["path"], doc_id, channel, origin, sender,
+                            item.get("etag"), "done" if summary else "pending")
+        return f"\n📒 笔记：{item['path']}"
+    except Exception as exc:
+        logger.warning("vault source note failed for doc %s: %s", doc_id, exc)
+        return ""
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 class HermesAgent:
     def __init__(
         self,
@@ -784,7 +834,8 @@ class HermesAgent:
                 )
                 return f"Uploaded: {result.get('name')} ({result.get('size', '?')} bytes)"
             elif action.action == "INGEST_URL":
-                return self._ingest_url(action.params.get("url", ""))
+                return self._ingest_url(action.params.get("url", ""),
+                                        sender=action.params.get("_sender", ""))
             elif action.action == "BAYESIAN_ANALYSIS":
                 return self._run_bayesian(
                     action.params.get("question", ""),
@@ -899,7 +950,7 @@ class HermesAgent:
             lines.append("回复「确认」将草稿标记为 confirmed(bess-map 只读 confirmed)。")
         return "\n".join(lines)
 
-    def _ingest_url(self, url: str) -> str:
+    def _ingest_url(self, url: str, sender: str = "") -> str:
         if not url:
             return "No URL provided."
         try:
@@ -949,7 +1000,9 @@ class HermesAgent:
                     messages=[{"role": "user", "content": f"文章标题：{doc_title}\n\n请总结以下文章：\n\n{full_text}"}],
                 )
                 summary = resp.content[0].text.strip()
-                return f"{status}\n\n{summary}"
+                note = (_write_vault_note(doc_id, summary, "hermes_url", url, sender)
+                        if is_new else "")
+                return f"{status}\n\n{summary}{note}"
         except Exception as exc:
             logger.warning("INGEST_URL summary failed for doc %s: %s", doc_id, exc)
 
@@ -1107,8 +1160,14 @@ class HermesAgent:
             logger.error("EXPORT_ANSWER failed: %s", exc)
             return f"Export failed: {exc}"
 
-    def ingest_file_to_kb(self, filename: str, file_bytes: bytes, category: str = "") -> str:
-        """Ingest a file into the knowledge base. Called from app.py on file receipt."""
+    def ingest_file_to_kb(self, filename: str, file_bytes: bytes, category: str = "",
+                          note_origin: str = "", sender: str = "") -> str:
+        """Ingest a file into the knowledge base. Called from app.py on file receipt.
+
+        note_origin (the OneDrive folder the file was saved to) marks an interactive
+        file: a new doc then gets its vault source note now (summary pending — the
+        nightly librarian completes it). Without it the librarian writes the note.
+        """
         try:
             from services.knowledge_pool.knowledge_docs import register_and_ingest
             doc_id, is_new, detected_category = register_and_ingest(
@@ -1120,7 +1179,9 @@ class HermesAgent:
                 synthesize=True,
             )
             if is_new:
-                return f"✅ 已添加到知识库：{filename}（分类：{detected_category}，doc_id={doc_id}）\n正在后台生成摘要和问答对…"
+                note = (_write_vault_note(doc_id, None, "hermes_file", note_origin, sender)
+                        if note_origin else "")
+                return f"✅ 已添加到知识库：{filename}（分类：{detected_category}，doc_id={doc_id}）\n正在后台生成摘要和问答对…{note}"
             else:
                 return f"ℹ️ 该文件已在知识库中（doc_id={doc_id}）"
         except Exception as exc:

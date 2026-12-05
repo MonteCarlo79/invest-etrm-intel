@@ -54,6 +54,9 @@ class PatrolReport:
     kb_summaries: list[KBSummary]
     generated_at: datetime = field(default_factory=lambda: datetime.now(_BJ))
     ingest_ops: Optional[IngestOpsSummary] = None
+    vault_failures: int = 0                 # hermes_settings vault_write_failures
+    vault_last_error: Optional[str] = None
+    librarian_error: Optional[str] = None   # "error" of the last librarian run, if any
 
     def count_by_status(self, status: str) -> int:
         return sum(1 for s in self.sources if s.status == status)
@@ -562,6 +565,11 @@ def build_summary_card(report: PatrolReport) -> dict:
         lines.append(f"📚 KB省份覆盖   {' · '.join(parts)}")
     if kb_line:
         lines.append(kb_line)
+    if report.vault_failures > 0:
+        err = f" · {report.vault_last_error[:80]}" if report.vault_last_error else ""
+        lines.append(f"🔴 知识库写入失败 {report.vault_failures}{err}")
+    if report.librarian_error:
+        lines.append(f"⚠️ 知识库整理: {report.librarian_error[:80]}")
 
     body = "\n".join(lines)
     template = "orange" if report.has_alerts else "green"
@@ -732,6 +740,30 @@ def build_fill_card(fill_table: str, fill_province: str, fill_month: str) -> dic
     }
 
 
+def check_vault_state(pg_url: str) -> tuple[int, Optional[str], Optional[str]]:
+    """(vault write failures, last write error, last librarian run error). (0, None, None) on any error."""
+    import json
+    import psycopg2
+    from services.knowledge_pool import vault_ledger
+    try:
+        conn = psycopg2.connect(pg_url)
+        try:
+            state = vault_ledger.failure_state(conn)
+            raw = vault_ledger.get_setting(conn, "librarian_last_run")
+        finally:
+            conn.close()
+        lib_err = None
+        if raw:
+            try:
+                lib_err = (json.loads(raw) or {}).get("error") or None
+            except (ValueError, AttributeError):
+                lib_err = None
+        return int(state.get("count") or 0), state.get("last_error"), lib_err
+    except Exception as exc:
+        logger.warning("check_vault_state: %s", exc)
+        return 0, None, None
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 # Cache last patrol result in memory so /hermes/patrol/status can return it
@@ -760,6 +792,7 @@ def run_patrol(
     ops = check_ingest_ops(pg_url)
 
     report = PatrolReport(sources=sources, kb_summaries=kb, ingest_ops=ops)
+    report.vault_failures, report.vault_last_error, report.librarian_error = check_vault_state(pg_url)
     _last_report = report
 
     if feishu and owner_open_id:
