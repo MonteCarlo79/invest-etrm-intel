@@ -113,6 +113,19 @@ def test_cf_none_when_cf_exceeds_one(monkeypatch):
     assert readers.read_cf_profile(_Eng(), "蒙西", "wind") is None
 
 
+def test_cf_single_bad_installed_month_dropped_not_province(monkeypatch, caplog):
+    """蒙西 2025-12 installed = 4,687 MW (×10 typo): drop that month, keep the profile."""
+    out = _hourly("2025-01-01", "2025-12-31 23:00", 300.0)
+    inst = pd.concat([_months("2025-01-01", 11, 1000), _months("2025-12-01", 1, 100)])
+    _patch(monkeypatch, out, inst)
+    with caplog.at_level("WARNING"):
+        prof = readers.read_cf_profile(_Eng(), "蒙西", "wind")
+    assert prof is not None
+    assert prof[1, 0] == pytest.approx(0.3)          # January kept
+    assert prof[0, 5] == pytest.approx(0.3)          # December = hour-mean fill, not 3.0
+    assert "2025-12" in caplog.text
+
+
 def test_installed_alias_mapping(monkeypatch):
     seen = {}
 

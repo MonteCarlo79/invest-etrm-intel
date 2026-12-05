@@ -443,6 +443,7 @@ PROVINCE_NAME_MAP = {
 }
 
 _INSTALLED_FFILL_MONTHS = 3
+_BAD_MONTH_CF = 1.2  # hourly CF above this in a month = bad installed row for that month
 
 
 def read_installed_capacity(eng, province: str, kind: str) -> pd.Series:
@@ -531,6 +532,16 @@ def read_cf_profile(eng, province: str, kind: str) -> np.ndarray | None:
     if df.empty or df["datetime"].dt.to_period("M").nunique() < 6:
         return None
     df["cf"] = df["mw"] / df["installed"]
+    # A single bad installed row (e.g. 蒙西 2025-12 = 4,687 MW, a ×10 typo) pushes that
+    # month's CF above 1: drop that calendar month, not the whole province.
+    ym = df["datetime"].dt.to_period("M")
+    bad = sorted(set(ym[df["cf"] > _BAD_MONTH_CF]))
+    if bad:
+        logger.warning("cf_profile %s/%s: dropped months with CF > %.1f (installed unit error?): %s",
+                       province, kind, _BAD_MONTH_CF, ", ".join(str(b) for b in bad))
+        df = df[~ym.isin(bad)]
+        if df.empty or df["datetime"].dt.to_period("M").nunique() < 6:
+            return None
 
     df["month"] = df["datetime"].dt.month
     df["hour"] = df["datetime"].dt.hour
