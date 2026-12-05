@@ -52,7 +52,15 @@ log = logging.getLogger(__name__)
 SWEEPS = ("investment", "trading")
 
 
-def _scan_plan(sweep: str, provinces: list[str] | None):
+def _load_assumptions(eng) -> dict:
+    """Owner investment assumptions (never raises; code defaults on failure).
+    Module-level so tests can monkeypatch it."""
+    from shared.investment_assumptions import load_from_db
+    return load_from_db(eng)
+
+
+def _scan_plan(sweep: str, provinces: list[str] | None,
+               assumptions: dict | None = None):
     """(name, callable, kwargs) per scan — resolved at CALL time (inside
     run_sweep) so test monkeypatches of the scan modules are picked up.
 
@@ -73,10 +81,18 @@ def _scan_plan(sweep: str, provinces: list[str] | None):
              {"z_threshold": 1.0}),
         ]
     if sweep == "investment":
+        from shared.investment_assumptions import DEFAULTS
+        d = {**DEFAULTS, **((assumptions or {}).get("defaults") or {})}
+        # permit_hunt has ONE renewable capex: solar's national default is
+        # used for wind too; wind/solar-specific values and province
+        # overrides apply only in irr_rank.
         return [
             ("permit_hunt", scans_investment.scan_permit_hunt,
-             {"capex_yuan_kwh_bess": 600.0, "capex_yuan_kw_renewable": 5500.0,
-              "hurdle": 0.08, "life_years": 15}),
+             {"capex_yuan_kwh_bess": float(d["capex_yuan_kwh_bess"]),
+              "capex_yuan_kw_renewable": float(d["capex_yuan_kw_solar"]),
+              "hurdle": float(d["hurdle_rate_pct"]) / 100.0,
+              "life_years": int(d["asset_life_years"])}),
+            ("irr_rank", scans_investment.scan_irr_rank, {}),
             ("underperformance", scans_investment.scan_underperformance,
              {"threshold_pp": -0.15}),
         ]
@@ -116,7 +132,8 @@ def run_sweep(eng, sweep: str, client=None, provinces: list[str] | None = None,
            "scans_ran": 0}
     run_date = scan_date or date.today()
 
-    for name, scan, kwargs in _scan_plan(sweep, provinces):
+    assumptions = _load_assumptions(eng) if sweep == "investment" else None
+    for name, scan, kwargs in _scan_plan(sweep, provinces, assumptions):
         print(f"[{sweep}] scan {name} ...", flush=True)
         try:
             candidates = scan(eng, **kwargs)

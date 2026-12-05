@@ -70,6 +70,7 @@ from sqlalchemy import text
 
 from apps.deal_structurer.screen_tab import implied_irr, read_latest_cells
 from libs.option_value.value_stack import annuitize
+from shared.investment_assumptions import for_cell, load_from_db
 from services.option_engine.scout import store
 
 log = logging.getLogger(__name__)
@@ -231,6 +232,131 @@ def scan_permit_hunt(eng, capex_yuan_kwh_bess: float = 600.0,
     return compute_permit_hunt(rows, capex_yuan_kwh_bess=capex_yuan_kwh_bess,
                                capex_yuan_kw_renewable=capex_yuan_kw_renewable,
                                hurdle=hurdle, life_years=life_years)
+
+
+# ---------------------------------------------------------------------------
+# 1b. IRR rank on the owner's assumptions (every snapshot cell)
+# ---------------------------------------------------------------------------
+
+_ADVICE_MARGIN_PP = 3.0  # margin over hurdle at/above which advice is 跟进
+
+
+def _cell_key(row: dict) -> tuple:
+    return (row.get("province"), row.get("asset_type"),
+            _f(row.get("duration_h")) or 0.0)
+
+
+_TWO_ASOF_PREV_SQL = """
+    SELECT DISTINCT ON (province, asset_type, duration_h) *
+    FROM marketdata.option_value_snapshot
+    WHERE asof_date <= (SELECT max(asof_date) FROM marketdata.option_value_snapshot)
+                       - CAST(:gap AS integer)
+    ORDER BY province, asset_type, duration_h, asof_date DESC
+"""
+
+
+def read_cells_two_asof(eng, min_gap_days: int = 5) -> tuple[list[dict], list[dict]]:
+    """(latest row per cell, per cell the latest row with asof_date <=
+    latest asof - min_gap_days). ``previous`` is [] when nothing is that old."""
+    latest = read_latest_cells(eng)
+    with eng.connect() as conn:
+        prev = [dict(r) for r in conn.execute(
+            text(_TWO_ASOF_PREV_SQL), {"gap": int(min_gap_days)}).mappings().fetchall()]
+    return latest, prev
+
+
+def _cell_value(row: dict) -> tuple[float | None, str]:
+    cap = _f(row.get("capture_adj_yuan_kw"))
+    if cap is not None:
+        return cap, "capture_adj"
+    return _f(row.get("total_yuan_kw")), "total"
+
+
+def cell_irr(row: dict, assumptions: dict) -> float | None:
+    """IRR of one snapshot cell on the owner's assumptions (per-province
+    overrides honoured). capex per kW: BESS capex_yuan_kwh_bess x duration_h,
+    solar/wind the per-kW key. Annual value (capture_adj, else total) minus
+    opex_pct_of_capex x capex. None when not computable."""
+    prov = row.get("province")
+    at = row.get("asset_type")
+    if at == "bess":
+        dur = _f(row.get("duration_h")) or 0.0
+        if dur <= 0:
+            return None
+        capex = for_cell(assumptions, prov, "capex_yuan_kwh_bess") * dur
+    elif at in ("solar", "wind"):
+        capex = for_cell(assumptions, prov, f"capex_yuan_kw_{at}")
+    else:
+        return None
+    v, _basis = _cell_value(row)
+    if v is None:
+        return None
+    annual = v - for_cell(assumptions, prov, "opex_pct_of_capex") / 100.0 * capex
+    life = int(for_cell(assumptions, prov, "asset_life_years"))
+    return implied_irr(annual, capex, life)
+
+
+def _rank_sort(rows: list[dict]) -> list[dict]:
+    # IRR desc, None last; stable on input order.
+    return sorted(rows, key=lambda r: (r["irr"] is None, -(r["irr"] or 0.0)))
+
+
+def compute_irr_rank(latest: list[dict], previous: list[dict],
+                     assumptions: dict) -> dict:
+    """Pure core. ``ranked`` = all latest cells by IRR desc; ``candidates`` =
+    cells with irr >= their hurdle (permit / irr_rank); ``dropped`` = cells
+    with irr_prev >= hurdle > irr (irr None counts as below)."""
+    prev_rows = []
+    for r in previous or []:
+        prev_rows.append({"key": _cell_key(r), "irr": cell_irr(r, assumptions)})
+    prev_sorted = _rank_sort(prev_rows)
+    prev_info = {r["key"]: (r["irr"], i + 1) for i, r in enumerate(prev_sorted)}
+
+    rows = []
+    for r in latest or []:
+        _v, basis = _cell_value(r)
+        rows.append({
+            "key": _cell_key(r), "province": r.get("province"),
+            "asset_type": r.get("asset_type"), "duration_h": _f(r.get("duration_h")) or 0.0,
+            "irr": cell_irr(r, assumptions), "value_basis": basis,
+            "asof": None if r.get("asof_date") is None else str(r.get("asof_date")),
+        })
+    ranked = _rank_sort(rows)
+    candidates, dropped = [], []
+    for i, r in enumerate(ranked):
+        r["rank"] = i + 1
+        irr_prev, rank_prev = prev_info.get(r["key"], (None, None))
+        r["irr_prev"], r["rank_prev"] = irr_prev, rank_prev
+        r["irr_change_pp"] = ((r["irr"] - irr_prev) * 100.0
+                              if r["irr"] is not None and irr_prev is not None else None)
+        hurdle = for_cell(assumptions, r["province"], "hurdle_rate_pct") / 100.0
+        r["hurdle"] = hurdle
+        del r["key"]
+        if irr_prev is not None and irr_prev >= hurdle and (r["irr"] is None or r["irr"] < hurdle):
+            dropped.append(dict(r))
+        if r["irr"] is not None and r["irr"] >= hurdle:
+            margin_pp = (r["irr"] - hurdle) * 100.0
+            evidence = {
+                "irr": r["irr"], "hurdle": hurdle, "margin_pp": margin_pp,
+                "irr_prev": irr_prev, "irr_change_pp": r["irr_change_pp"],
+                "rank": r["rank"], "rank_prev": rank_prev,
+                "rank_change": (rank_prev - r["rank"]) if rank_prev is not None else None,
+                "advice": "跟进" if margin_pp >= _ADVICE_MARGIN_PP else "观察",
+                "value_basis": r["value_basis"],
+                "assumption_source": (assumptions or {}).get("source"),
+                "asof": r["asof"],
+            }
+            candidates.append(_card("permit", r["province"], r["asset_type"],
+                                    "irr_rank", evidence))
+    return {"ranked": ranked, "candidates": candidates, "dropped": dropped}
+
+
+def scan_irr_rank(eng) -> list[dict]:
+    """Scout-plan scan: candidates only. Loads the owner assumptions itself
+    (never raises on a missing note — code defaults)."""
+    assumptions = load_from_db(eng)
+    latest, previous = read_cells_two_asof(eng)
+    return compute_irr_rank(latest, previous, assumptions)["candidates"]
 
 
 # ---------------------------------------------------------------------------
