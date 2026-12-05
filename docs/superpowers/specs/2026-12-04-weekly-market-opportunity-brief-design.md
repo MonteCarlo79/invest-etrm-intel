@@ -1,6 +1,6 @@
 # Weekly market & opportunity brief — design
 
-Date: 2026-12-04 · Umbrella: Investment product (Deal Structurer + Hermes) · Status: draft for owner approval
+Date: 2026-12-04 · Umbrella: Investment product (Deal Structurer + Hermes) · Status: approved (approach A); open questions answered 2026-12-05
 
 ## Intent
 
@@ -284,3 +284,19 @@ is assembled from card fields, the per-card thesis is the scout's existing LLM t
    any province differences)?
 2. **Which documents may change a number without review.** Proposed rule: official documents apply
    immediately (flagged 待审核); internal or third-party analyses only propose and wait for confirmation.
+
+## Owner decisions (2026-12-05)
+
+Owner: "don't worry too much about input parameters, which I could amend in obsidian".
+
+1. **Investment assumptions** live in the vault note `knowledge/investment/投资假设.md` (frontmatter
+   per asset type, optional per-province overrides), seeded with today's code values (BESS 600 ¥/kWh,
+   wind and solar 5,500 ¥/kW, opex 0 %, hurdle 8 %, life 15 years) and labelled "沿用代码现值，待主人修订"
+   — no new numbers from model knowledge. Hermes mirrors the parsed note into `hermes_settings`
+   (`investment_assumptions`) before the Sunday run; the brief task reads the DB copy (the deal-structurer
+   task has no OneDrive access) and prints the assumptions in force plus the note's as-of time. This
+   replaces the Stage 1 "reviewed config file"; Stage 2's `market_rule_params` keeps the per-province
+   policy parameters.
+2. **Document standing:** the proposed rule is adopted — official documents (发改委 / 能源局 / 交易中心)
+   apply at the next run flagged 待审核; internal or third-party analyses only propose and wait for
+   confirmation.
