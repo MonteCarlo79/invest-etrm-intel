@@ -263,7 +263,7 @@ aws ecs update-service --cluster bess-platform-cluster --service <svc> --task-de
 
 **jq-swap task-def edits (hermes, deal-structurer):** build the new revision from the service's CURRENT taskDefinitionArn (`aws ecs describe-services --cluster bess-platform-cluster --service <svc> --query 'services[0].taskDefinition' --output text`), never from the bare family name — family-latest can resolve to a terraform-registered revision that lacks hand-injected env vars (hermes td:176 incident 2026-09-07: lost FEISHU/TELEGRAM/ONEDRIVE/FENGXING env, bot deaf on Feishu for hours; see ERRORS.md).
 
-**Never move a service to an OLDER task-def revision.** A parallel session flipped hermes td:177→td:173 on 2026-09-08, silently dropping `WECHAT_PROXY_URL` for 7.6h (173 lacks it). Hermes must stay on the latest hand-injected revision (currently **td:209**: 31 env vars incl. FEISHU creds + WECHAT_PROXY_URL). Multiple Claude sessions share the terraform-admin identity — before touching a service you don't own, check its current tdArn and leave it as found. If a rollback is genuinely needed, diff the target revision's env list against the running one first.
+**Never move a service to an OLDER task-def revision.** A parallel session flipped hermes td:177→td:173 on 2026-09-08, silently dropping `WECHAT_PROXY_URL` for 7.6h (173 lacks it). Hermes must stay on the latest hand-injected revision (currently **td:221**: 31 env vars incl. FEISHU creds + WECHAT_PROXY_URL). Multiple Claude sessions share the terraform-admin identity — before touching a service you don't own, check its current tdArn and leave it as found. If a rollback is genuinely needed, diff the target revision's env list against the running one first.
 
 **All deployments require explicit in-session confirmation.** "You mentioned this earlier" is not confirmation.
 
@@ -346,6 +346,7 @@ When building a new agent, use the `/new-agent` skill. Name the base system cons
 - Images/charts: Claude vision at upload time
 - Conversation logging: every Q&A turn saved as daily `conversation_log_YYYY-MM-DD.md`
 - Bulk ingestion: `scripts/ingest_knowledge_bulk.py --dir /path/to/folder`
+- **Library v1 (hermes td:221, 2026-12-05):** every Hermes URL/file ingest writes a vault source note `knowledge/sources/YYYY/MM/<date>-<slug>-<id>.md` (`services/knowledge_pool/vault_writer.py`); ledger `staging.vault_notes` (`vault_ledger.py`); nightly `librarian_nightly` 18:40 UTC (`librarian.py`) notes new KB docs (≤300/night), completes pending summaries, writes `knowledge/daily/<date>-入库.md`. sources/ and daily/ are vault-only (gitignored). Feishu re-sync: launchd `ai.pjh-etrm.feishu-weekly` (Sun 01:30 full) + `ai.pjh-etrm.feishu-daily` (Mon–Sat 01:30, skips 官方).
 
 ---
 
