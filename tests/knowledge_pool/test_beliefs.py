@@ -487,11 +487,24 @@ def test_sync_deactivates_removed_beliefs(menv):
                               "- [x] (B-2026W49-02) 结论乙 · 置信度:高 · → 认知/省份-山西"]))
     _merge(menv)
     page = menv.g.files["认知/省份-山东.md"]
-    menv.g.put("认知/省份-山东.md", page.replace("B-2026W49-01", "已删"))
+    # Owner deletes only the bullet in Obsidian; the 变更记录 line keeps the id.
+    edited = "\n".join(ln for ln in page.split("\n") if not ln.startswith("- 结论甲（"))
+    assert "新增 B-2026W49-01" in edited and "结论甲（" not in edited
+    menv.g.put("认知/省份-山东.md", edited)
     menv.g.files.pop("认知/省份-山西.md")
     out = bl.sync_belief_memory(menv.conn)
     assert out["deactivated"] == 4
     assert not any(r["active"] for r in menv.conn.memory)
+
+
+def test_sync_page_without_belief_section_touches_nothing(menv):
+    menv.g.put(DRAFT, _draft(["- [x] (B-2026W49-01) 结论甲 · 置信度:高 · → 认知/省份-山东"]))
+    _merge(menv)
+    menv.g.put("认知/省份-山东.md", "# 省份-山东\n\n主人重写了整页\n")
+    assert bl.sync_belief_memory(menv.conn)["deactivated"] == 0
+    menv.g.put("认知/省份-山东.md", "")
+    assert bl.sync_belief_memory(menv.conn)["deactivated"] == 0
+    assert all(r["active"] for r in menv.conn.memory)
 
 
 def test_sync_page_read_error_touches_nothing(menv):

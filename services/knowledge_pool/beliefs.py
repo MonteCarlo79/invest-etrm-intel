@@ -520,6 +520,17 @@ def merge_reviewed(conn, today: Optional[str] = None) -> dict:
     return stats
 
 
+def _belief_section(text: str) -> Optional[str]:
+    """Body of the `## 认知` section (to the next `## ` line or EOF); None without the heading.
+    The 变更记录 lines keep every id, so presence is only judged inside this section."""
+    lines = text.split("\n")
+    idx = next((i for i, ln in enumerate(lines) if ln.strip() == "## 认知"), None)
+    if idx is None:
+        return None
+    end = next((i for i in range(idx + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[idx + 1:end])
+
+
 def sync_belief_memory(conn) -> dict:
     """Deactivate approved_belief rows whose id is no longer on their 认知 page (or whose page
     is gone). Does nothing when the 认知/ listing fails; never touches rows of an unreadable page."""
@@ -552,7 +563,10 @@ def sync_belief_memory(conn) -> dict:
             except Exception as exc:
                 logger.warning("beliefs sync: page read failed (%s): %s", page, exc)
                 continue
-            stale += [rid for rid, bid in prow if bid not in text]
+            section = _belief_section(text)
+            if section is None:
+                continue  # no `## 认知` heading (or empty page): leave its rows alone
+            stale += [rid for rid, bid in prow if bid not in section]
         if stale:
             cur = conn.cursor()
             try:
