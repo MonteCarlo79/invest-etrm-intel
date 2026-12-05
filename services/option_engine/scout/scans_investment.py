@@ -358,11 +358,17 @@ def compute_irr_rank(latest: list[dict], previous: list[dict],
                 unknown.append(dict(r))
         if r["irr"] is not None and r["irr"] >= hurdle:
             margin_pp = (r["irr"] - hurdle) * 100.0
+            # Week-on-week / rank fields sit in a nested dict: needs_draft
+            # compares top-level numbers only, so a rank shuffle alone (other
+            # cells moving) never forces a re-draft.
             evidence = {
                 "irr": r["irr"], "hurdle": hurdle, "margin_pp": margin_pp,
-                "irr_prev": irr_prev, "irr_change_pp": r["irr_change_pp"],
-                "rank": r["rank"], "rank_prev": rank_prev,
-                "rank_change": (rank_prev - r["rank"]) if rank_prev is not None else None,
+                "context": {
+                    "irr_prev": irr_prev, "irr_change_pp": r["irr_change_pp"],
+                    "rank": r["rank"], "rank_prev": rank_prev,
+                    "rank_change": ((rank_prev - r["rank"])
+                                    if rank_prev is not None else None),
+                },
                 "advice": "跟进" if margin_pp >= _ADVICE_MARGIN_PP else "观察",
                 "value_basis": r["value_basis"],
                 "irr_status": r["irr_status"],

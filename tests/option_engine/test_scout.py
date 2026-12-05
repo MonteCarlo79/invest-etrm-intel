@@ -135,3 +135,19 @@ def test_process_candidates_returns_ids(monkeypatch):
     assert out["saved"] == 1 and out["card_ids"] == [7]
     assert out["carried"] == 1 and out["carried_ids"] == [42]
     assert out["errors"] == [] and out["skipped"] == 0
+
+
+def test_signal_candidate_skips_thesis_draft(monkeypatch):
+    """Final review I-4: signal cards are evidence-only — no LLM call even with a client."""
+    monkeypatch.setattr(scout.store, "recent_same_signature", lambda *a, **k: None)
+    saved = {}
+    monkeypatch.setattr(scout.store, "save_card", lambda eng, card: saved.update(card) or 5)
+    monkeypatch.setattr(scout, "validate_candidate", lambda eng, c: ("no_evidence", {}))
+    client = MagicMock()
+    cand = {"kind": "signal", "province": "山东", "asset_type": "market",
+            "scan_key": "price_level_rt", "evidence": {"percentile": 5.0}}
+    res = scout.process_candidates(object(), "signals", "signals", [cand], {},
+                                   client=client)
+    assert res["card_ids"] == [5] and res["errors"] == []
+    assert not client.messages.create.called
+    assert saved["thesis"] is None and saved["evidence_json"] == {"percentile": 5.0}

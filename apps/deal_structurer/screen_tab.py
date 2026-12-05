@@ -346,12 +346,11 @@ _KIND_BADGES = {"permit": "🟦 许可", "mna": "🟨 并购", "trading": "🟩 
 
 
 def review_queue_cards(eng) -> list[dict]:
-    """New cards for the review queue. Signals are read-only context (shown in their own
-    expander), so they are filtered out here; the wider fetch keeps a burst of signal
-    cards from starving the queue."""
+    """New cards for the review queue, newest first, max 50. Signals are read-only
+    context (shown in their own expander), so they are excluded in SQL — a burst of
+    signal cards can never starve the queue."""
     from services.option_engine.scout import store as scout_store
-    cards = scout_store.list_cards(eng, status="new", limit=200)
-    return [c for c in cards if c.get("kind") != "signal"][:50]
+    return scout_store.list_cards(eng, status="new", limit=50, exclude_kinds=["signal"])
 
 
 def recent_signal_cards(eng, today=None) -> list[dict]:

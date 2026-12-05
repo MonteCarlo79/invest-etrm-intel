@@ -201,7 +201,11 @@ def _process(eng, cand: dict, client, sweep: str, scan_name: str,
                   "provinces": scan_kwargs.get("provinces"),
                   "thresholds": {k: v for k, v in scan_kwargs.items()
                                  if k != "provinces"}}
-        if client is not None:
+        if cand.get("kind") == "signal":
+            # The thesis prompt frames an investable opportunity; a market
+            # signal card is built from its evidence only.
+            thesis_text = None
+        elif client is not None:
             thesis_text = draft_thesis(client, cand)
         else:
             thesis_text = None

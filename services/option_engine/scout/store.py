@@ -167,9 +167,10 @@ def save_card(eng, card: dict) -> int:
 
 
 def list_cards(eng, status: str | None = None, kind: str | None = None,
-               limit: int = 100) -> list[dict]:
+               limit: int = 100, exclude_kinds: list[str] | None = None
+               ) -> list[dict]:
     """Cards newest-first (scan_date, then id), optionally filtered by
-    status and/or kind."""
+    status and/or kind; ``exclude_kinds`` drops those kinds in SQL."""
     sql = (
         f"SELECT {', '.join(_COLUMNS)}"
         " FROM marketdata.option_opportunity_cards"
@@ -181,6 +182,9 @@ def list_cards(eng, status: str | None = None, kind: str | None = None,
     if kind is not None:
         clauses.append("kind = :kind")
         params["kind"] = kind
+    if exclude_kinds:
+        clauses.append("kind <> ALL(CAST(:exclude_kinds AS text[]))")
+        params["exclude_kinds"] = [str(k) for k in exclude_kinds]
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY scan_date DESC, id DESC LIMIT :limit"

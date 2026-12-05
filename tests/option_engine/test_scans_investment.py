@@ -195,3 +195,26 @@ def test_read_cells_two_asof_sql_is_per_cell(monkeypatch):
     assert "GROUP BY province, asset_type, duration_h" in sql
     assert "s.asof_date <= c.max_asof - CAST(:gap AS integer)" in sql
     assert params == {"gap": 7}
+
+
+def test_irr_rank_rank_change_alone_does_not_need_draft(monkeypatch):
+    """Final review I-3: rank / week-on-week fields live in evidence["context"],
+    so a candidate whose only change is its rank carries (real needs_draft,
+    stubbed prior)."""
+    from services.option_engine.scout import store, thesis
+    a = _asm()
+    week1 = si.compute_irr_rank([_cell("甲", cap=200.0)], [], a)["candidates"][0]
+    # Next week: same cell value, but a new cell outranks it and a prior exists.
+    week2 = si.compute_irr_rank(
+        [_cell("乙", cap=300.0), _cell("甲", cap=200.0)],
+        [_cell("甲", cap=180.0, asof="2026-11-27")], a)["candidates"]
+    cand = next(c for c in week2 if c["province"] == "甲")
+    assert cand["evidence"]["context"]["rank"] == 2
+    assert cand["evidence"]["context"]["rank_prev"] == 1
+    assert cand["evidence"]["context"]["irr_change_pp"] is not None
+    for k in ("rank", "rank_prev", "rank_change", "irr_prev", "irr_change_pp"):
+        assert k not in cand["evidence"]
+    prior = {"id": 7, "evidence_json": week1["evidence"]}
+    monkeypatch.setattr(store, "recent_same_signature", lambda eng, sig: prior)
+    draft, got = thesis.needs_draft(object(), cand)
+    assert draft is False and got is prior

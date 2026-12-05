@@ -119,23 +119,41 @@ def test_promote_card_saves_unconfirmed_brief_and_sets_promoted(monkeypatch):
 
 # ── signals shown separately from the review queue ───────────────────────────
 
-def test_review_queue_excludes_signal_kind(monkeypatch):
+def test_review_queue_excludes_signal_kind_in_sql():
+    """Final review I-3: the kind filter is in SQL (recording stub through the
+    real store.list_cards), cap 50, newest first."""
     from apps.deal_structurer import screen_tab
-    from services.option_engine.scout import store as scout_store
-    cards = [{"id": i, "kind": "signal", "status": "new", "scan_date": "2026-12-04"}
-             for i in range(200, 100, -1)]
-    cards += [{"id": i, "kind": "permit", "status": "new", "scan_date": "2026-12-03"}
-              for i in range(60)]
-    seen = {}
+    calls = []
 
-    def _list(eng, status=None, kind=None, limit=100):
-        seen.update(status=status, kind=kind, limit=limit)
-        return cards[:limit]
+    class Res:
+        def mappings(self):
+            return self
 
-    monkeypatch.setattr(scout_store, "list_cards", _list)
-    q = screen_tab.review_queue_cards(object())
-    assert seen["status"] == "new" and seen["limit"] == 200
-    assert q and all(c["kind"] != "signal" for c in q) and len(q) == 50
+        def fetchall(self):
+            return [{"id": 9, "kind": "permit"}]
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, q, params=None):
+            calls.append((str(q), params))
+            return Res()
+
+    class Eng:
+        def connect(self):
+            return Conn()
+
+    q = screen_tab.review_queue_cards(Eng())
+    assert q == [{"id": 9, "kind": "permit"}]
+    sql, params = calls[-1]
+    assert "status = :status" in sql
+    assert "kind <> ALL(CAST(:exclude_kinds AS text[]))" in sql
+    assert "ORDER BY scan_date DESC, id DESC LIMIT :limit" in sql
+    assert params == {"status": "new", "exclude_kinds": ["signal"], "limit": 50}
     assert screen_tab._KIND_BADGES["signal"] == "🟪 信号"
 
 
