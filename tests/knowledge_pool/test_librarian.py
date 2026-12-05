@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.knowledge_pool import librarian as lib
+from services.knowledge_pool import librarian_rules as lr
 from services.knowledge_pool import vault_writer as vw
 
 UTC = timezone.utc
@@ -53,6 +54,10 @@ class FakeCursor:
         elif s.startswith("SELECT path, doc_id, channel"):
             self._rows = [(p, r["doc_id"], r["channel"], r["origin"], r["sender"], r["etag"])
                           for p, r in c.ledger.items() if p in params[0]]
+        elif s.startswith("SELECT v.path, v.doc_id, d.title"):
+            self._rows = [(p, r["doc_id"], d.get("title")) for p, r in sorted(c.ledger.items())
+                          if r["doc_id"] is not None
+                          for d in c.docs if d["id"] == r["doc_id"] and d.get("active") is False]
         elif s.startswith("SELECT v.path"):
             lo, hi = params
             out = []
@@ -155,7 +160,7 @@ def env(monkeypatch):
             return {"path": f"{area}/{fn}", "etag": f"e{doc['id']}"}
         return None
 
-    def fake_upload(area, filename, text):
+    def fake_upload(area, filename, text, if_match=None):
         uploads.append(dict(path=f"{area}/{filename}", text=text))
         return {"path": f"{area}/{filename}", "etag": "d1"} if env.upload_ok else None
 
@@ -164,9 +169,11 @@ def env(monkeypatch):
     monkeypatch.setattr(lib, "_connect", lambda pg_url: conn)
     monkeypatch.setattr(lib, "_existing_etag",
                         lambda path: (path in env.existing, env.existing.get(path)))
+    monkeypatch.setattr(lr, "load_rules", lambda: env.rules)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("BEDROCK_REGION", raising=False)
-    env = SimpleNamespace(conn=conn, notes=notes, uploads=uploads, upload_ok=True, existing={})
+    env = SimpleNamespace(conn=conn, notes=notes, uploads=uploads, upload_ok=True, existing={},
+                          rules=lr.Rules(dict(lr.DEFAULTS), "", None))
     return env
 
 
@@ -551,3 +558,33 @@ def test_llm_client_gated_on_is_llm_available(env, monkeypatch):
     env.conn.docs.append(_doc(2, NOW - timedelta(minutes=30)))
     env.conn.chunks[2] = ["正文"]
     assert _run(env)["pending_summary"] == 1
+
+
+def test_librarian_uses_rules_caps(env):
+    env.rules = lr.Rules({**lr.DEFAULTS, "max_notes": 2}, "", "e")
+    env.conn.docs = [_doc(i, NOW - timedelta(hours=1, minutes=i), ai_summary="s") for i in range(5)]
+    out = _run(env)
+    assert out["written"] == 2 and out["overflow"] == 3
+
+
+def test_summary_prompt_includes_rules_body(env):
+    env.rules = lr.Rules(dict(lr.DEFAULTS), "## 关注重点\n- 蒙西容量补偿", "e")
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1))]
+    env.conn.chunks = {1: ["正文"]}
+    llm = FakeLLM()
+    _run(env, client=llm)
+    prompt = llm.calls[0]["messages"][0]["content"]
+    assert "## 主人的整理守则" in prompt and "蒙西容量补偿" in prompt and "正文" in prompt
+
+
+def test_digest_lists_deactivated_once(env):
+    env.conn.docs = [_doc(1, NOW - timedelta(hours=1), ai_summary="s", title="停用文档")]
+    _run(env)
+    env.conn.docs[0]["active"] = False
+    out = _run(env)
+    text = [u for u in env.uploads if u["path"] == out["digest_path"]][-1]["text"]
+    assert text.count("## 来源已停用") == 1 and "停用文档" in text.split("## 来源已停用")[1]
+    assert env.conn.settings[lib.INACTIVE_KEY] == "[1]"
+    _run(env, now=NOW + timedelta(days=1))
+    text = [u for u in env.uploads if u["path"].startswith("daily/")][-1]["text"]
+    assert "## 来源已停用" not in text

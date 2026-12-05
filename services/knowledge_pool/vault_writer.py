@@ -57,7 +57,8 @@ def _frontmatter(**fields) -> str:
 last_error: Optional[str] = None
 
 
-def _upload_item(area: str, filename: str, text: str) -> Optional[dict]:
+def _upload_item(area: str, filename: str, text: str,
+                 if_match: Optional[str] = None) -> Optional[dict]:
     """Upload and return {"path", "etag"}; None on any failure (reason in `last_error`)."""
     global last_error
     client = _client()
@@ -67,7 +68,9 @@ def _upload_item(area: str, filename: str, text: str) -> Optional[dict]:
         return None
     folder = f"{VAULT_ROOT}/{area}"
     try:
-        resp = client.upload_file(folder, filename, text.encode("utf-8"), conflict_behavior="replace")
+        kw = {"if_match": if_match} if if_match else {}
+        resp = client.upload_file(folder, filename, text.encode("utf-8"),
+                                  conflict_behavior="replace", **kw)
     except Exception as exc:
         last_error = f"{type(exc).__name__}: {exc}"[:300]
         logger.warning("vault note upload failed (%s/%s): %s", area, filename, exc)

@@ -262,8 +262,12 @@ class OneDriveClient:
         filename: str,
         content: bytes,
         conflict_behavior: str = "replace",
+        if_match: Optional[str] = None,
     ) -> dict:
         """Upload (or replace) a file at *folder_path/filename*.
+
+        *if_match* (simple uploads only): send ``If-Match: <eTag>``; a 412 raises
+        ``requests.HTTPError`` with ``response.status_code == 412``.
 
         Uses a resumable upload session for files > 4 MB.
         """
@@ -284,6 +288,7 @@ class OneDriveClient:
                 headers={
                     **self._headers(),
                     "Content-Type": "application/octet-stream",
+                    **({"If-Match": if_match} if if_match else {}),
                 },
                 data=content,
                 timeout=60,

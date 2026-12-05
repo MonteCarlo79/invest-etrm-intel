@@ -5,21 +5,24 @@ transaction. Never raises: fatal problems come back as stats["error"].
 """
 from __future__ import annotations
 
+import json
 import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
 
+from services.knowledge_pool import librarian_rules as lr
 from services.knowledge_pool import vault_ledger as vl
 from services.knowledge_pool import vault_writer as vw
 
 logger = logging.getLogger(__name__)
 
-MAX_NOTES = 300
-MAX_OWN_SUMMARIES = 60
+MAX_NOTES = lr.DEFAULTS["max_notes"]
+MAX_OWN_SUMMARIES = lr.DEFAULTS["max_own_summaries"]
 START_KEY = "librarian_start"
 DIGEST_KEY = "librarian_digest_through"   # upper bound of the last digest's window
+INACTIVE_KEY = "librarian_inactive_listed"  # JSON list of doc ids already shown under 来源已停用
 DIGEST_FROM_KEY = "librarian_digest_from"  # its lower bound (a same-day re-run rewrites in full)
 SUMMARY_MAX_CHARS = 600
 DAILY_AREA = "daily"
@@ -69,10 +72,16 @@ _Q_DIGEST = (
     "ORDER BY v.written_at, v.path"
 )
 
+_Q_INACTIVE = (
+    "SELECT v.path, v.doc_id, d.title FROM staging.vault_notes v "
+    "JOIN staging.spot_knowledge_docs d ON d.id = v.doc_id "
+    "WHERE v.doc_id IS NOT NULL AND d.active = FALSE ORDER BY v.path"
+)
+
 _SUMMARY_PROMPT = (
     "请用中文概括以下文档，不超过120字，分两部分：\n"
     "核心观点：……\n关键数据：……（数字、电价、容量、日期；没有则写“无”）\n"
-    "只依据文档内容，不要补充外部信息。\n\n文档标题：{title}\n\n{text}"
+    "只依据文档内容，不要补充外部信息。\n\n{rules}文档标题：{title}\n\n{text}"
 )
 
 
@@ -154,7 +163,7 @@ def _cap(text: str) -> str:
 
 
 def resolve_summary(conn, doc: dict, client, budget: dict,
-                    info: Optional[dict] = None) -> Optional[str]:
+                    info: Optional[dict] = None, rules_block: str = "") -> Optional[str]:
     """kp_doc_summaries → ai_summary → own Haiku summary (budgeted) → None.
 
     On None, info["reason"] says why: "budget" (own summary needed but no budget or
@@ -183,7 +192,8 @@ def resolve_summary(conn, doc: dict, client, budget: dict,
         return None
     budget["own"] -= 1
     text = "\n\n".join(chunks[:_MAX_CHUNKS])[:_MAX_PROMPT_CHARS]
-    prompt = _SUMMARY_PROMPT.format(title=doc.get("title") or "", text=text)
+    prompt = _SUMMARY_PROMPT.format(rules=f"{rules_block}\n\n" if rules_block else "",
+                                    title=doc.get("title") or "", text=text)
     try:
         resp = client.messages.create(model=_HAIKU, max_tokens=300,
                                       messages=[{"role": "user", "content": prompt}])
@@ -197,7 +207,7 @@ def resolve_summary(conn, doc: dict, client, budget: dict,
 
 
 def render_daily_digest(day: str, written: list[dict], overflow: int, failures: int,
-                        by_channel: dict) -> str:
+                        by_channel: dict, inactive: Optional[list] = None) -> str:
     created = datetime.now(tz=_CST).isoformat(timespec="seconds")
     lines = ["---", "note_type: daily", f"date: {day}", f"created: {created}", "---", "",
              f"# {day} 入库", "", "## 概览", "",
@@ -231,6 +241,13 @@ def render_daily_digest(day: str, written: list[dict], overflow: int, failures: 
                 suffix = f" · {' · '.join(tags)}" if tags else ""
                 lines.append(f"- [[{target}|{title}]] · {w.get('channel') or 'other'}{suffix}")
             lines.append("")
+    if inactive:
+        lines += ["## 来源已停用", ""]
+        for r in inactive:
+            target = r["path"][:-3] if r["path"].endswith(".md") else r["path"]
+            title = " ".join((r.get("title") or "").split()).replace("|", "/").replace("]", ")")
+            lines.append(f"- [[{target}|{title or target.rsplit('/', 1)[-1]}]]")
+        lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -288,9 +305,10 @@ class _Outcome:
         return False
 
 
-def _complete_pending(conn, client, budget, outcome, stats) -> None:
+def _complete_pending(conn, client, budget, outcome, stats, max_notes=MAX_NOTES,
+                      rules_block: str = "") -> None:
     # Fetch past the own-summary budget: rows that need no LLM call must not starve behind it.
-    pend = vl.pending_summaries(conn, MAX_NOTES)
+    pend = vl.pending_summaries(conn, max_notes)
     if not pend:
         return
     rows = {r[0]: r for r in _read(conn, _Q_LEDGER_ROWS, ([p["path"] for p in pend],))}
@@ -315,7 +333,7 @@ def _complete_pending(conn, client, budget, outcome, stats) -> None:
             outcome.record(path, doc_id, channel, origin, sender, etag, "done")
             continue
         info: dict = {}
-        summary = resolve_summary(conn, doc, client, budget, info)
+        summary = resolve_summary(conn, doc, client, budget, info, rules_block)
         if not summary:
             if info.get("reason") == "empty":
                 # Nothing to summarise: keep the note as is, stop retrying.
@@ -334,7 +352,7 @@ def _complete_pending(conn, client, budget, outcome, stats) -> None:
         outcome.ok()
 
 
-def _write_new(conn, docs, client, budget, outcome, stats) -> None:
+def _write_new(conn, docs, client, budget, outcome, stats, rules_block: str = "") -> None:
     for doc in docs:
         channel, origin = vw.derive_channel(doc)
         area, filename = vw.source_note_path(doc)
@@ -350,7 +368,7 @@ def _write_new(conn, docs, client, budget, outcome, stats) -> None:
                 stats["existing"] += 1
                 outcome.ok()
             continue
-        summary = resolve_summary(conn, doc, client, budget)
+        summary = resolve_summary(conn, doc, client, budget, rules_block=rules_block)
         item = vw.write_source_note(doc, summary, channel=channel, origin=origin)
         if not item:
             outcome.upload_failed(f"doc {doc['id']}")
@@ -368,6 +386,23 @@ def _digest_rows(conn, lo: datetime, hi: datetime) -> list[dict]:
     rows = _read(conn, _Q_DIGEST, (lo, hi))
     keys = ("path", "doc_id", "channel", "summary_state", "title", "province", "category", "active")
     return [dict(zip(keys, r)) for r in rows]
+
+
+def _unlisted_inactive(conn) -> tuple[list[dict], list]:
+    """(ledger rows whose doc is deactivated and not yet listed, ids already listed)."""
+    try:
+        listed = json.loads(vl.get_setting(conn, INACTIVE_KEY) or "[]")
+        if not isinstance(listed, list):
+            listed = []
+    except ValueError:
+        listed = []
+    try:
+        rows = _read(conn, _Q_INACTIVE)
+    except Exception as exc:
+        logger.warning("librarian: inactive-source read failed: %s", exc)
+        return [], listed
+    fresh = [{"path": r[0], "doc_id": r[1], "title": r[2]} for r in rows if r[1] not in listed]
+    return fresh, listed
 
 
 def _parse_ts(raw) -> Optional[datetime]:
@@ -398,13 +433,18 @@ def _write_digest(conn, now: datetime, outcome, stats) -> None:
     lo, hi = _digest_window(conn, now)
     written = _digest_rows(conn, lo, hi)
     by_channel = dict(Counter(w.get("channel") or "other" for w in written))
-    text = render_daily_digest(day, written, stats["overflow"], stats["failed"], by_channel)
+    inactive, listed = _unlisted_inactive(conn)
+    text = render_daily_digest(day, written, stats["overflow"], stats["failed"], by_channel,
+                               inactive)
     filename = f"{day}-入库.md"
     item = vw._upload_item(DAILY_AREA, filename, text)
     if not item:
         outcome.upload_failed(f"{DAILY_AREA}/{filename}", count=False)
         return
     stats["digest_path"] = item["path"]
+    if inactive:
+        vl.set_setting(conn, INACTIVE_KEY,
+                       json.dumps(sorted(set(listed) | {r["doc_id"] for r in inactive})))
     vl.set_setting(conn, DIGEST_FROM_KEY, lo.isoformat())
     vl.set_setting(conn, DIGEST_KEY, hi.isoformat())
     outcome.ok()
@@ -430,11 +470,13 @@ def run(pg_url: str, api_key: str, now: Optional[datetime] = None, client=None) 
                 logger.warning("librarian: no LLM client, notes stay pending: %s", exc)
                 client = None
         start = _start_ts(conn, now)
-        budget = {"own": MAX_OWN_SUMMARIES}
+        rules = lr.load_rules()
+        block = lr.prompt_block(rules)
+        budget = {"own": rules.params["max_own_summaries"]}
         outcome = _Outcome(conn, stats)
-        _complete_pending(conn, client, budget, outcome, stats)
-        docs, stats["overflow"] = select_new_docs(conn, start, MAX_NOTES)
-        _write_new(conn, docs, client, budget, outcome, stats)
+        _complete_pending(conn, client, budget, outcome, stats, rules.params["max_notes"], block)
+        docs, stats["overflow"] = select_new_docs(conn, start, rules.params["max_notes"])
+        _write_new(conn, docs, client, budget, outcome, stats, block)
         _write_digest(conn, now, outcome, stats)
     except Exception as exc:
         logger.exception("librarian run failed")
