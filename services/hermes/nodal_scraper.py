@@ -3,21 +3,22 @@ Daily provincial nodal price scraper.
 
 Runs once per day (scheduled in Hermes) to fetch yesterday's 15-min nodal
 prices for each configured province from the Fengxing API and persist them as
-monthly CSV files on OneDrive.
+one CSV per province per day on OneDrive.
 
-OneDrive layout:
-    etrm/bess-platform/data/nodal/<province>_<YYYY-MM>.csv
+OneDrive layout (since 2026-12-07):
+    etrm/bess-platform/data/nodal/<province>/<province>_<YYYY-MM-DD>.csv
 
-Each monthly CSV accumulates rows day-by-day.  On each run the file is
-downloaded, the new day's rows are appended (dedup by metric_time + node_name),
-and the file is re-uploaded.  This means the OneDrive files are always the
-authoritative local store — no ECS disk writes needed.
+One file per day keeps memory flat: the old monthly CSV was downloaded and
+merged in memory on every run, ~8.6 M rows for 广东 by month-end, enough to
+kill the Hermes container. A re-fetched day merges only with that day's file
+(dedup by metric_time + node_name). Older monthly files
+(data/nodal/<province>_<YYYY-MM>.csv) are left as they are.
 
 Optionally upserts into RDS when pg_url is supplied (for the combined
 CSV→RDS ingest path).
 
 Province list: FENGXING_PROVINCES env var, comma-separated.
-Default: the 18 markets the Fengxing subscription returns data for (probe 2026-12-06):
+Default: the 19 markets the Fengxing subscription returns data for (probe 2026-12-06):
 蒙西,山西,山东,陕西,湖南,云南,贵州,广东,广西,海南,甘肃,安徽,辽宁,河北南网,湖北,黑龙江,江西,吉林,青海
 (浙江/新疆 return 0 rows; 河南/福建/江苏/蒙东/宁夏/冀北/上海/重庆 are not in the subscription).
 
@@ -46,7 +47,7 @@ _DEFAULT_PROVINCES = [
 ]
 
 _CST = timezone(timedelta(hours=8))
-# A day whose node count is below this share of the month's usual node count is "partial".
+# A day whose node count is below this share of the previous day's node count is "partial".
 _PARTIAL_NODE_SHARE = 0.5
 LAST_RUN_KEY = "nodal_scrape_last"
 
@@ -60,16 +61,10 @@ def _node_count(rows: list[dict]) -> int:
     return len({r.get("node_name") for r in rows})
 
 
-def _usual_node_count(existing: list[dict], target_date: date) -> int:
-    """Median per-day node count of the other days already in this month's CSV (0 if none)."""
-    per_day: dict[str, set] = {}
-    tag = target_date.isoformat()
-    for r in existing:
-        d = str(r.get("metric_time") or "")[:10]
-        if d and d != tag:
-            per_day.setdefault(d, set()).add(r.get("node_name"))
-    counts = sorted(len(v) for v in per_day.values())
-    return counts[len(counts) // 2] if counts else 0
+def _usual_node_count(onedrive, province: str, target_date: date) -> int:
+    """Node count of the previous day's CSV (0 if it does not exist)."""
+    folder, filename = _onedrive_path(province, target_date - timedelta(days=1))
+    return _node_count(_download_existing_csv(onedrive, folder, filename))
 
 _CSV_FIELDNAMES = ["node_name", "metric_time", "time_order_96", "market_name", "avg_node_price"]
 
@@ -82,13 +77,12 @@ def _get_provinces() -> list[str]:
 
 
 def _onedrive_path(province: str, target_date: date) -> tuple[str, str]:
-    """Return (folder_path, filename) for the monthly CSV on OneDrive."""
-    filename = f"{province}_{target_date.strftime('%Y-%m')}.csv"
-    return _ONEDRIVE_NODAL_DIR, filename
+    """Return (folder_path, filename) for the province's daily CSV on OneDrive."""
+    return f"{_ONEDRIVE_NODAL_DIR}/{province}", f"{province}_{target_date.isoformat()}.csv"
 
 
 def _download_existing_csv(onedrive, folder: str, filename: str) -> list[dict]:
-    """Download and parse an existing monthly CSV from OneDrive.
+    """Download and parse an existing daily CSV from OneDrive.
 
     Returns list of row dicts, or [] if the file doesn't exist yet.
     """
@@ -191,7 +185,7 @@ def scrape_date(
                 })
                 continue
 
-            # 2. Download existing monthly CSV from OneDrive
+            # 2. Download this day's existing CSV (re-fetch merges into it)
             folder, filename = _onedrive_path(province, target_date)
             existing = _download_existing_csv(onedrive, folder, filename)
 
@@ -201,7 +195,7 @@ def scrape_date(
             onedrive.upload_file(folder_path=folder, filename=filename, content=csv_bytes)
 
             n_new = len(merged) - len(existing)
-            nodes, usual = _node_count(new_rows), _usual_node_count(existing, target_date)
+            nodes, usual = _node_count(new_rows), _usual_node_count(onedrive, province, target_date)
             partial = bool(usual) and nodes < _PARTIAL_NODE_SHARE * usual
 
             # 4. Optionally upsert to RDS

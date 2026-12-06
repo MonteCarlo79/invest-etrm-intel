@@ -14,14 +14,17 @@ def _rows(day: str, nodes: int, prov: str = "甘肃") -> list[dict]:
 
 
 class _Drive:
-    def __init__(self, existing: list[dict]):
-        self.existing, self.uploads = existing, []
+    """Fake OneDrive keyed by path; missing paths raise like Graph's 404."""
+    def __init__(self, files: dict | None = None):
+        self.files, self.uploads = dict(files or {}), []
 
     def read_file_by_path(self, path):
-        return ns._rows_to_csv_bytes(self.existing)
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return ns._rows_to_csv_bytes(self.files[path])
 
     def upload_file(self, folder_path, filename, content):
-        self.uploads.append(filename)
+        self.uploads.append(f"{folder_path}/{filename}")
 
 
 def test_default_provinces_cover_subscription():
@@ -49,27 +52,34 @@ def test_scrape_daily_fetches_last_two_beijing_days(monkeypatch):
     assert seen == [date(2026, 12, 4), date(2026, 12, 5)]
 
 
+def test_daily_file_path():
+    assert ns._onedrive_path("甘肃", date(2026, 12, 4)) == (
+        "etrm/bess-platform/data/nodal/甘肃", "甘肃_2026-12-04.csv")
+
+
 def test_partial_day_flagged(monkeypatch):
-    existing = _rows("2026-12-01", 479) + _rows("2026-12-02", 479) + _rows("2026-12-03", 479)
+    prev = "etrm/bess-platform/data/nodal/甘肃/甘肃_2026-12-03.csv"
     import services.fengxing.nodal_price as fx
     monkeypatch.setattr(fx, "_fetch_day", lambda d, k, p: _rows("2026-12-04", 3))
-    out = ns.scrape_date(date(2026, 12, 4), _Drive(existing), "k", provinces=["甘肃"])
+    drive = _Drive({prev: _rows("2026-12-03", 479)})
+    out = ns.scrape_date(date(2026, 12, 4), drive, "k", provinces=["甘肃"])
+    assert drive.uploads == ["etrm/bess-platform/data/nodal/甘肃/甘肃_2026-12-04.csv"]
     assert out[0]["status"] == "partial"
     assert out[0]["nodes"] == 3 and out[0]["usual_nodes"] == 479
     assert "partial" in ns.format_summary(out)
 
 
-def test_full_day_ok_and_first_day_of_month_not_partial(monkeypatch):
+def test_full_day_ok_and_no_previous_file_not_partial(monkeypatch):
     import services.fengxing.nodal_price as fx
     monkeypatch.setattr(fx, "_fetch_day", lambda d, k, p: _rows("2026-12-01", 5))
-    out = ns.scrape_date(date(2026, 12, 1), _Drive([]), "k", provinces=["甘肃"])
-    assert out[0]["status"] == "ok"   # no other days in the month to compare with
+    out = ns.scrape_date(date(2026, 12, 1), _Drive(), "k", provinces=["甘肃"])
+    assert out[0]["status"] == "ok"   # no previous day's file to compare with
 
 
 def test_empty_province_reported(monkeypatch):
     import services.fengxing.nodal_price as fx
     monkeypatch.setattr(fx, "_fetch_day", lambda d, k, p: [])
-    out = ns.scrape_date(date(2026, 12, 4), _Drive([]), "k", provinces=["浙江"])
+    out = ns.scrape_date(date(2026, 12, 4), _Drive(), "k", provinces=["浙江"])
     assert out[0]["status"] == "empty"
     probs = ns.problems_for(out, date(2026, 12, 4))
     assert probs == [{"province": "浙江", "status": "empty", "nodes": None,
@@ -86,3 +96,12 @@ def test_patrol_line_and_alert():
     assert report.has_alerts
     body = dp.build_summary_card(report)["elements"][0]["text"]["content"]
     assert "⚠️ 节点电价 2026-12-05: 甘肃 部分(3/479节点) · 浙江 无数据" in body
+
+
+def test_refetch_merges_only_that_days_file(monkeypatch):
+    path = "etrm/bess-platform/data/nodal/甘肃/甘肃_2026-12-04.csv"
+    import services.fengxing.nodal_price as fx
+    monkeypatch.setattr(fx, "_fetch_day", lambda d, k, p: _rows("2026-12-04", 479))
+    drive = _Drive({path: _rows("2026-12-04", 3)})
+    out = ns.scrape_date(date(2026, 12, 4), drive, "k", provinces=["甘肃"])
+    assert out[0]["rows"] == 476          # 3 already in the day file, 476 new
