@@ -57,6 +57,8 @@ class PatrolReport:
     vault_failures: int = 0                 # hermes_settings vault_write_failures
     vault_last_error: Optional[str] = None
     librarian_error: Optional[str] = None   # "error" of the last librarian run, if any
+    nodal_problems: list = field(default_factory=list)  # Fengxing scrape: empty/partial/error provinces
+    nodal_date: Optional[str] = None
 
     def count_by_status(self, status: str) -> int:
         return sum(1 for s in self.sources if s.status == status)
@@ -69,6 +71,8 @@ class PatrolReport:
         if any(s.status in ("stale", "missing") for s in self.sources):
             return True
         if self.vault_failures > 0:
+            return True
+        if self.nodal_problems:
             return True
         return bool(self.ingest_ops and self.ingest_ops.has_failures)
 
@@ -572,6 +576,8 @@ def build_summary_card(report: PatrolReport) -> dict:
         lines.append(f"🔴 知识库写入失败 {report.vault_failures}{err}")
     if report.librarian_error:
         lines.append(f"⚠️ 知识库整理: {report.librarian_error[:80]}")
+    if report.nodal_problems:
+        lines.append(f"⚠️ 节点电价 {report.nodal_date or ''}: {nodal_problem_text(report.nodal_problems)}")
 
     body = "\n".join(lines)
     template = "orange" if report.has_alerts else "green"
@@ -766,6 +772,39 @@ def check_vault_state(pg_url: str) -> tuple[int, Optional[str], Optional[str]]:
         return 0, None, None
 
 
+_NODAL_STATUS_CN = {"empty": "无数据", "partial": "部分", "error": "失败"}
+
+
+def nodal_problem_text(problems: list) -> str:
+    """'甘肃 部分(3/479节点) · 浙江 无数据' for the patrol card."""
+    parts = []
+    for p in problems[:8]:
+        label = _NODAL_STATUS_CN.get(p.get("status"), p.get("status"))
+        if p.get("status") == "partial":
+            label += f"({p.get('nodes')}/{p.get('usual_nodes')}节点)"
+        parts.append(f"{p.get('province')} {label}")
+    more = f" 等{len(problems)}个" if len(problems) > 8 else ""
+    return " · ".join(parts) + more
+
+
+def check_nodal_scrape(pg_url: str) -> tuple[list, Optional[str]]:
+    """(problems, date) of the last Fengxing nodal scrape; ([], None) when absent or on any error."""
+    import json
+    import psycopg2
+    from services.knowledge_pool import vault_ledger
+    try:
+        conn = psycopg2.connect(pg_url, connect_timeout=5)
+        try:
+            raw = vault_ledger.get_setting(conn, "nodal_scrape_last")
+        finally:
+            conn.close()
+        data = json.loads(raw) if raw else {}
+        return list(data.get("problems") or []), data.get("date")
+    except Exception as exc:
+        logger.warning("check_nodal_scrape: %s", exc)
+        return [], None
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 # Cache last patrol result in memory so /hermes/patrol/status can return it
@@ -795,6 +834,7 @@ def run_patrol(
 
     report = PatrolReport(sources=sources, kb_summaries=kb, ingest_ops=ops)
     report.vault_failures, report.vault_last_error, report.librarian_error = check_vault_state(pg_url)
+    report.nodal_problems, report.nodal_date = check_nodal_scrape(pg_url)
     _last_report = report
 
     if feishu and owner_open_id:

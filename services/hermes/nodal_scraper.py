@@ -17,7 +17,9 @@ Optionally upserts into RDS when pg_url is supplied (for the combined
 CSV→RDS ingest path).
 
 Province list: FENGXING_PROVINCES env var, comma-separated.
-Default: 蒙西,山西,山东,陕西,湖南,浙江,云南,贵州,广东,广西,海南,甘肃
+Default: the 18 markets the Fengxing subscription returns data for (probe 2026-12-06):
+蒙西,山西,山东,陕西,湖南,云南,贵州,广东,广西,海南,甘肃,安徽,辽宁,河北南网,湖北,黑龙江,江西,吉林,青海
+(浙江/新疆 return 0 rows; 河南/福建/江苏/蒙东/宁夏/冀北/上海/重庆 are not in the subscription).
 
 Usage (called from Hermes scheduler / chat command):
     from services.hermes.nodal_scraper import scrape_daily, scrape_date
@@ -30,7 +32,8 @@ import csv
 import io
 import logging
 import os
-from datetime import date, timedelta
+import json
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -38,9 +41,35 @@ logger = logging.getLogger(__name__)
 _ONEDRIVE_NODAL_DIR = "etrm/bess-platform/data/nodal"
 
 _DEFAULT_PROVINCES = [
-    "蒙西", "山西", "山东", "陕西", "湖南",
-    "浙江", "云南", "贵州", "广东", "广西", "海南", "甘肃",
+    "蒙西", "山西", "山东", "陕西", "湖南", "云南", "贵州", "广东", "广西", "海南", "甘肃",
+    "安徽", "辽宁", "河北南网", "湖北", "黑龙江", "江西", "吉林", "青海",
 ]
+
+_CST = timezone(timedelta(hours=8))
+# A day whose node count is below this share of the month's usual node count is "partial".
+_PARTIAL_NODE_SHARE = 0.5
+LAST_RUN_KEY = "nodal_scrape_last"
+
+
+def _cst_today() -> date:
+    """Beijing date — the container clock is UTC, so date.today() at 23:30 UTC is a day behind."""
+    return datetime.now(_CST).date()
+
+
+def _node_count(rows: list[dict]) -> int:
+    return len({r.get("node_name") for r in rows})
+
+
+def _usual_node_count(existing: list[dict], target_date: date) -> int:
+    """Median per-day node count of the other days already in this month's CSV (0 if none)."""
+    per_day: dict[str, set] = {}
+    tag = target_date.isoformat()
+    for r in existing:
+        d = str(r.get("metric_time") or "")[:10]
+        if d and d != tag:
+            per_day.setdefault(d, set()).add(r.get("node_name"))
+    counts = sorted(len(v) for v in per_day.values())
+    return counts[len(counts) // 2] if counts else 0
 
 _CSV_FIELDNAMES = ["node_name", "metric_time", "time_order_96", "market_name", "avg_node_price"]
 
@@ -154,6 +183,7 @@ def scrape_date(
             # 1. Fetch from API
             new_rows = _fetch_day(target_date, api_key, province)
             if not new_rows:
+                logger.warning("Nodal scrape %s %s: API returned 0 rows", province, target_date)
                 results.append({
                     "province": province, "date": target_date,
                     "status": "empty", "rows": 0,
@@ -171,6 +201,8 @@ def scrape_date(
             onedrive.upload_file(folder_path=folder, filename=filename, content=csv_bytes)
 
             n_new = len(merged) - len(existing)
+            nodes, usual = _node_count(new_rows), _usual_node_count(existing, target_date)
+            partial = bool(usual) and nodes < _PARTIAL_NODE_SHARE * usual
 
             # 4. Optionally upsert to RDS
             rds_note = ""
@@ -184,11 +216,13 @@ def scrape_date(
 
             results.append({
                 "province": province, "date": target_date,
-                "status": "ok", "rows": n_new,
-                "msg": f"{n_new} new rows → {filename}{rds_note}",
+                "status": "partial" if partial else "ok", "rows": n_new,
+                "nodes": nodes, "usual_nodes": usual,
+                "msg": f"{n_new} new rows, {nodes} nodes → {filename}{rds_note}",
             })
-            logger.info("Nodal scrape %s %s: %d new rows (total %d in file)",
-                        province, target_date, n_new, len(merged))
+            log = logger.warning if partial else logger.info
+            log("Nodal scrape %s %s: %d new rows, %d nodes (usual %d)%s (total %d in file)",
+                province, target_date, n_new, nodes, usual, " PARTIAL" if partial else "", len(merged))
 
         except Exception as exc:
             logger.error("Nodal scrape failed %s %s: %s", province, target_date, exc)
@@ -205,19 +239,48 @@ def scrape_daily(
     api_key: str,
     provinces: Optional[list[str]] = None,
     pg_url: Optional[str] = None,
-    days_back: int = 1,
+    days_back: int = 2,
 ) -> list[ProvinceResult]:
-    """Scrape the last *days_back* days (default: yesterday only).
+    """Scrape the last *days_back* Beijing days (default: yesterday and the day before,
+    so a day Fengxing published only partially is filled on the next run; rows dedup).
 
-    Called from the Hermes daily scheduler.
+    Called from the Hermes daily scheduler. With pg_url, the problems of the newest
+    day (empty / partial / error per province) are stored in hermes_settings
+    ``nodal_scrape_last`` for the data patrol.
     """
     all_results: list[ProvinceResult] = []
+    today = _cst_today()
     for i in range(days_back, 0, -1):
-        target = date.today() - timedelta(days=i)
+        target = today - timedelta(days=i)
         day_results = scrape_date(target, onedrive, api_key,
                                   provinces=provinces, pg_url=pg_url)
         all_results.extend(day_results)
+    if pg_url:
+        _record_last_run(pg_url, all_results, today - timedelta(days=1))
     return all_results
+
+
+def problems_for(results: list[ProvinceResult], day: date) -> list[dict]:
+    """Per-province problems on *day*: status empty / partial / error."""
+    return [{"province": r["province"], "status": r["status"],
+             "nodes": r.get("nodes"), "usual_nodes": r.get("usual_nodes"),
+             "msg": str(r.get("msg") or "")[:120]}
+            for r in results if r.get("date") == day and r.get("status") != "ok"]
+
+
+def _record_last_run(pg_url: str, results: list[ProvinceResult], day: date) -> None:
+    try:
+        import psycopg2
+        from services.knowledge_pool import vault_ledger
+        payload = {"date": day.isoformat(), "provinces": len({r["province"] for r in results}),
+                   "problems": problems_for(results, day)}
+        conn = psycopg2.connect(pg_url, connect_timeout=5)
+        try:
+            vault_ledger.set_setting(conn, LAST_RUN_KEY, json.dumps(payload, ensure_ascii=False))
+        finally:
+            conn.close()
+    except Exception as exc:
+        logger.warning("nodal scrape: could not record last run: %s", exc)
 
 
 def format_summary(results: list[ProvinceResult]) -> str:
@@ -225,11 +288,16 @@ def format_summary(results: list[ProvinceResult]) -> str:
     ok    = [r for r in results if r["status"] == "ok"]
     empty = [r for r in results if r["status"] == "empty"]
     err   = [r for r in results if r["status"] == "error"]
+    part  = [r for r in results if r["status"] == "partial"]
 
     lines = []
     if ok:
         total_rows = sum(r["rows"] for r in ok)
         lines.append(f"✅ {len(ok)} province(s) saved — {total_rows:,} new rows")
+    if part:
+        names = ", ".join(f"{r['province']} {r['date']} ({r.get('nodes')}/{r.get('usual_nodes')} nodes)"
+                          for r in part)
+        lines.append(f"⚠️ {len(part)} partial: {names}")
     if empty:
         names = ", ".join(r["province"] for r in empty)
         lines.append(f"⚠️ {len(empty)} empty: {names}")
