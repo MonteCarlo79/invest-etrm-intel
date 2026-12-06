@@ -1021,3 +1021,12 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Topic notes don't refresh automatically — rebuild via ECS one-off (topic_notes.build_all, ~$2) after dossier adoptions.
 - Still open: LingFeng placeholder-day retry; `strategy_experiments.py` mean-of-ratios → pooled; RDS DSN with password printed to CloudWatch (remove + rotate).
 - Check Sunday 2026-12-06: dossier drafts 19:00 (only provinces with new KB docs), learning digest 20:00, Feishu sync 01:30.
+
+## Session Summary, 2026-12-02 → 2026-12-07 (LingFeng progress-skip fix)
+**Worked on:** Removing the `audit.province_progress` skip that silently dropped historical LingFeng backfills and old-file uploads.
+**Completed:**
+- d410da23: `run_all_provinces.py` no longer skips files older than the stored progress; progress upsert keeps the later timestamp (GREATEST). Tests in `tests/bess_map/test_run_all_provinces_progress.py` (a parallel session later added the legacy NULL-duration row handling).
+- Deployed lingfeng-ingest v19/td:21 and bess-map v88/td:127 (delta, pre-COPY hash = 9932489e); manifest 20640018. Both later superseded by parallel-session deploys (lingfeng v20/td:22, bess-map v89/td:128).
+**In progress:** none on the platform.
+**Decisions made:** remove the skip rather than add a bypass flag — price upserts are idempotent and the nightly run never hit the check.
+**Next session:** Feishu/Telegram trigger backfills still compute only ols_rt_time_v1 and naive_rt_ar17 (lingfeng entrypoint.py), not the default ols_fundamentals_v1.
