@@ -78,6 +78,9 @@ Province reference = per-interval median of all node prices in the province.
 | `price_gap` | mean(node − province median), ¥/MWh |
 | `midday_gap` | mean gap over 10:00–16:00 |
 | `evening_gap` | mean gap over 17:00–22:00 |
+| `night_gap` | mean gap over 00:00–06:00 |
+| `solar_beta` | slope of the node's hourly gap on provincial `solar_mw` (from `spot_fundamentals_hourly`, CST clock via `AT TIME ZONE 'UTC'`), daylight hours; negative = discount deepens with solar output |
+| `node_spread` | mean daily (max − min) node price vs the province's mean daily spread, ¥/MWh |
 | `separation_freq` | share of intervals with \|gap\| > 15 ¥/MWh |
 | `two_sided_freq` | min(share gap < −15, share gap > +15) — separation in both directions |
 | `congestion_mean`, `congestion_neg_share` | 蒙西 only, from `congestion_price` |
@@ -88,7 +91,8 @@ Province reference = per-interval median of all node prices in the province.
 
 ### Zone type (fixed rules, thresholds in an owner-editable note)
 
-- **送出受限 / 电源区**: `midday_gap ≤ −20` and `price_gap ≤ −10`; in 蒙西 also `congestion_neg_share ≥ 0.6`.
+- **送出受限 / 电源区**: discount at all hours — `night_gap ≤ −10` and `evening_gap ≤ −10` (and `midday_gap ≤ −20`); in 蒙西 also `congestion_neg_share ≥ 0.6`.
+- **光伏富集**: discount concentrated in daylight — `midday_gap ≤ −20`, `solar_beta < 0`, and `night_gap > −10` and `evening_gap > −10` (owner point 2026-12-06: a midday trough may simply mean lots of solar, not export congestion).
 - **负荷中心 / 受入**: `evening_gap ≥ +15` and `price_gap ≥ +5`; in 蒙西 also `congestion_mean > 0`.
 - **分区受限**: `two_sided_freq ≥ 0.10` (prices split both ways — exchange limit binds in both directions).
 - **平衡**: none of the above.
@@ -99,6 +103,7 @@ Province reference = per-interval median of all node prices in the province.
 | Zone type | Play | Grade rule |
 |---|---|---|
 | 负荷中心 | 现货套利 + 顶峰 (2 h baseline; 4 h if owner note says so) | A if `pf_rank_pct ≥ 75`, else B |
+| 光伏富集 | 午间低价充电、晚峰放电 (wide intraday spread); check curtailment and whether evening price holds | A if `pf_rank_pct ≥ 75` and `node_spread` > province, B otherwise; drops to C if also flagged 分区受限 |
 | 平衡 | 现货套利 | A if `pf_rank_pct ≥ 75`, B if ≥ 40, else C |
 | 分区受限 | 套利，注意调度/限电风险 | B if `pf_rank_pct ≥ 75`, else C |
 | 送出受限 | 回避套利；若省内调频价值高 → 调频候选 (压成本、提 K、容量补偿型配置) | C (调频候选 noted separately) |
@@ -146,7 +151,8 @@ Owner zone notes can override a node's type, play or grade, and add fields the d
 ## Risks
 
 - Price signature ≠ physical flow; a node can price low for reasons other than export congestion (losses,
-  local generation pattern). Hence the basis labels and owner overrides.
+  local solar or wind pattern — midday discounts are split by `solar_beta` and night/evening gaps, but a node with
+  both heavy solar and export congestion shows both signatures and is classed 送出受限). Hence the basis labels and owner overrides.
 - Provincial median is dominated by the many low-voltage nodes; nodes are compared within voltage class if the
   name parse allows (builder call).
 - 山东 history starts 2026-03, so the 90-day window has no winter/summer contrast yet.
