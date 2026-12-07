@@ -218,10 +218,13 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
             shown = list(nodes.items())[:cap] if cap is not None else list(nodes.items())
             for prov, d in shown:
                 g, k = d.get("grades") or {}, d.get("counts") or {}
-                lines.append(f"{link(prov)}：A {g.get('A', 0)} · B {g.get('B', 0)} · C {g.get('C', 0)}"
+                lines.append(f"{link(prov)}：A {g.get('A', '—')} · B {g.get('B', '—')} · C {g.get('C', '—')}"
                              f" · 送出受限 {k.get('送出受限', 0)} · 光伏富集 {k.get('光伏富集', 0)}")
             if len(nodes) > len(shown):
                 lines.append(f"另 {len(nodes) - len(shown)} 省见笔记")
+            if nodes:
+                wds = [d.get("window_days") for d in nodes.values() if d.get("window_days") is not None]
+                lines.append(f"依据：近{wds[0] if wds else '—'}天节点价格推断；owner_note 覆盖另注")
             chg = [f"变动：{prov} {e.get('node_name')} {e.get('prev_grade') or '—'}→{e.get('grade') or '—'}"
                    for prov, d in nodes.items() for e in d.get("changed") or []]
             lines += chg[:5] if cap is not None else chg

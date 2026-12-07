@@ -12,27 +12,36 @@ def _f(v) -> str:
     return "—" if v is None else f"{float(v):.1f}"
 
 
-def _rows(entries) -> list[str]:
-    head = ["| 节点 | 类型 | 打法 | 评级 | 价值分位 | 2h价差 | 午间差 | 晚峰差 | 夜间差 |",
-            "|---|---|---|---|---|---|---|---|---|"]
+def _rows(entries, changed: bool = False) -> list[str]:
+    head = ["| 节点 | 类型 | 打法 | 评级 | 依据 | 价值分位 | 2h价差 | 午间差 | 晚峰差 | 夜间差 |"
+            + (" 旧→新 |" if changed else ""),
+            "|---|---|---|---|---|---|---|---|---|---|" + ("---|" if changed else "")]
     return head + [
         f"| {e.get('node_name')} | {e.get('zone_type')} | {e.get('play') or '—'} | {e.get('grade') or '—'} "
+        f"| {e.get('basis') or 'inferred'} "
         f"| {_f(e.get('value_rank_pct'))} | {_f(e.get('spread_2h_yuan_mwh'))} | {_f(e.get('midday_gap'))} "
-        f"| {_f(e.get('evening_gap'))} | {_f(e.get('night_gap'))} |" for e in entries]
+        f"| {_f(e.get('evening_gap'))} | {_f(e.get('night_gap'))} |"
+        + (f" {e.get('prev_grade') or '—'}→{e.get('grade') or '—'} |" if changed else "")
+        for e in entries]
 
 
 def render_province_note(prov: str, data: dict, asof: str) -> str:
+    asof = data.get("asof") or asof
+    wd = data.get("window_days")
+    wd = wd if wd is not None else "—"
     out = ["---", "note_type: node_zones", f"province: {prov}", f"asof: {asof}",
            "review_status: draft", "---", "", f"# {prov} 节点分区", "",
+           f"分区类型与评级：按近{wd}天节点电价推断（inferred）；owner_note 标注的为主人覆盖；数值为实测（measured）。",
+           f"本笔记每周自动重写；修改请写入 [[zones/{prov}-电网分区]]", "",
            "## 分区计数", "", "| 类型 | 节点数 |", "|---|---|"]
     out += [f"| {k} | {v} |" for k, v in (data.get("counts") or {}).items()]
     g = data.get("grades") or {}
-    out += ["", "评级：" + " · ".join(f"{k} {g.get(k, 0)}" for k in "ABC"), ""]
+    out += ["", "评级：" + " · ".join(f"{k} {g.get(k, '—')}" for k in "ABC"), ""]
     for title, key in (("评级最高节点", "top"), ("送出受限节点", "bottom")):
         out += [f"## {title}", ""] + (_rows(data.get(key) or []) if data.get(key) else ["无"]) + [""]
     out += ["## 评级变动", ""]
     ch = data.get("changed") or []
-    out += [f"- {e.get('node_name')} {e.get('prev_grade') or '—'}→{e.get('grade') or '—'}" for e in ch] or ["无"]
+    out += _rows(ch, True) if ch else ["无"]
     out += ["", f"相关：[[zones/{prov}-电网分区]] · [[provinces/{prov}]]", "",
             "接入容量与备案排队：无数据", ""]
     return "\n".join(out)

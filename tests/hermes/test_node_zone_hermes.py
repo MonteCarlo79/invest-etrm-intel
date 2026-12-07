@@ -90,7 +90,7 @@ def _nodes(n=1):
     out = {}
     for i in range(n):
         out[f"省{i}"] = {"counts": {"送出受限": 2, "光伏富集": 3, "平衡": 5},
-                         "grades": {"A": 4, "B": 3, "C": 1},
+                         "grades": {"A": 4, "B": 3, "C": 1}, "window_days": 90, "asof": "2026-12-05",
                          "top": [_entry("n1")], "bottom": [_entry("n2", "送出受限", "C")],
                          "changed": [_entry("n3", grade="B", prev_grade="A")]}
     return out
@@ -125,10 +125,14 @@ def test_card_nodes_failed_stage():
 
 def test_vault_note_render():
     txt = nzn.render_province_note("省0", _nodes()["省0"], "2026-12-06")
-    assert txt.startswith("---\nnote_type: node_zones\nprovince: 省0\nasof: 2026-12-06\nreview_status: draft\n---")
+    assert txt.startswith("---\nnote_type: node_zones\nprovince: 省0\nasof: 2026-12-05\nreview_status: draft\n---")
     assert "| 送出受限 | 2 |" in txt and "n1" in txt and "n2" in txt and "A→B" in txt
     assert "[[zones/省0-电网分区]]" in txt and "[[provinces/省0]]" in txt
     assert "接入容量与备案排队：无数据" in txt
+    assert "分区类型与评级：按近90天节点电价推断（inferred）；owner_note 标注的为主人覆盖；数值为实测（measured）。" in txt
+    assert "本笔记每周自动重写；修改请写入 [[zones/省0-电网分区]]" in txt
+    assert "asof: 2026-12-05" in txt and "| 依据 |" in txt and "owner_note" in txt
+    assert "| 旧→新 |" in txt and "| A→B |" in txt
 
 
 def test_vault_note_written_per_province(monkeypatch):
@@ -139,3 +143,37 @@ def test_vault_note_written_per_province(monkeypatch):
     assert ups == [("nodes", "省0-节点分区.md"), ("nodes", "省1-节点分区.md")]
     monkeypatch.setattr(vw, "_upload_item", lambda *a, **k: None)
     assert nzn.write_province_notes(_brow(_nodes(2)))
+
+
+def test_card_basis_line():
+    assert "依据：近90天节点价格推断；owner_note 覆盖另注" in _card_text(wb.build_card(_brow(_nodes(1))))
+
+
+def test_grades_absent_renders_dash():
+    n = _nodes(1)
+    del n["省0"]["grades"]
+    assert "省0：A — · B — · C —" in _card_text(wb.build_card(_brow(n)))
+    assert "评级：A — · B — · C —" in nzn.render_province_note("省0", n["省0"], "x")
+
+
+def test_old_row_has_no_nodes_section():
+    r = _row()
+    assert "节点" not in _card_text(wb.build_card(r))
+
+
+def test_ok_stage_empty_nodes():
+    assert "本周无节点分区结果" in _card_text(wb.build_card(_brow({})))
+
+
+def test_send_survives_node_note_raise(monkeypatch):
+    import psycopg2
+    from tests.hermes.test_weekly_brief_delivery import _Conn, _Feishu, _tuple
+    from services.knowledge_pool import vault_writer as vw
+    monkeypatch.setattr(vw, "_upload_item", lambda *a, **k: {"path": "x"})
+    def boom(row): raise RuntimeError("kaput")
+    monkeypatch.setattr(nzn, "write_province_notes", boom)
+    conn = _Conn(window_row=_tuple(_brow(_nodes(1))))
+    monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: conn)
+    fs = _Feishu()
+    res = wb.send_weekly_brief("postgresql://x", fs, "ou_1")
+    assert len(fs.cards) == 1 and "kaput" in res and "kaput" in _card_text(fs.cards[0][1])

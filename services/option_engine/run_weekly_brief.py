@@ -284,6 +284,8 @@ def _stage_snapshot(eng, ctx):
 
 def _zone_entry(p: dict) -> dict:
     sig = p.get("signals") or {}
+    ov = p.get("override")
+    basis = "owner_note" if ov and "rejected" not in ov else "inferred"
 
     def num(v):
         return round(float(v), 1) if _is_num(v) and v == v else None
@@ -293,10 +295,10 @@ def _zone_entry(p: dict) -> dict:
             "spread_2h_yuan_mwh": num(sig.get("spread_2h_yuan_mwh")),
             "midday_gap": num(sig.get("midday_gap")),
             "evening_gap": num(sig.get("evening_gap")),
-            "night_gap": num(sig.get("night_gap"))}
+            "night_gap": num(sig.get("night_gap")), "basis": basis}
 
 
-def _zone_summary(profiles: list[dict], previous: dict) -> dict:
+def _zone_summary(profiles: list[dict], previous: dict, window_days=None, asof=None) -> dict:
     entries = [_zone_entry(p) for p in profiles]
     counts: dict = {}
     for e in entries:
@@ -308,7 +310,9 @@ def _zone_summary(profiles: list[dict], previous: dict) -> dict:
     changed = [{**e, "prev_grade": previous[e["node_name"]]} for e in entries
                if e["node_name"] in previous and e["grade"] != previous[e["node_name"]]]
     grades = {g: sum(1 for e in entries if e["grade"] == g) for g in ("A", "B", "C")}
-    return {"counts": counts, "grades": grades, "top": top[:ZONE_TOP_N], "bottom": bottom[:ZONE_TOP_N],
+    return {"window_days": int(window_days) if window_days is not None else None,
+            "asof": asof.isoformat() if asof is not None else None,
+            "counts": counts, "grades": grades, "top": top[:ZONE_TOP_N], "bottom": bottom[:ZONE_TOP_N],
             "changed": changed[:ZONE_CHANGED_MAX]}
 
 
@@ -340,7 +344,7 @@ def _stage_zones(eng, ctx):
                 sig, rules, prov == MENGXI, zone_rules.load_overrides(eng, prov))
             previous = nz_store.previous_grades(eng, prov, asof)
             nz_store.upsert_profiles(eng, prov, asof, profiles, int(rules["window_days"]))
-            nodes[prov] = _zone_summary(profiles, previous)
+            nodes[prov] = _zone_summary(profiles, previous, rules["window_days"], asof)
             asofs.append(asof)
         except Exception as exc:
             failed += 1

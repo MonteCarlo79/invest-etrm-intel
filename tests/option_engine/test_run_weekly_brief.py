@@ -423,11 +423,14 @@ def test_zones_stage_content_shape(stubs, monkeypatch):
     assert [e["node_name"] for e in n["top"]] == ["c", "b", "a", "f", "e"]   # ungraded "d" excluded
     assert n["top"][0] == {"node_name": "c", "zone_type": "平衡", "play": "p", "grade": "A",
                            "value_rank_pct": 95.5, "spread_2h_yuan_mwh": 123.5, "midday_gap": -1.2,
-                           "evening_gap": 2.0, "night_gap": 0.0}
+                           "evening_gap": 2.0, "night_gap": 0.0, "basis": "inferred"}
     assert [e["node_name"] for e in n["bottom"]] == ["f", "e"]
     assert [e["node_name"] for e in n["changed"]] == ["a"]
     assert n["changed"][0]["prev_grade"] == "A"
     assert n["grades"] == {"A": 2, "B": 1, "C": 2}
+    assert n["window_days"] == 90 and n["asof"] == "2026-12-06"
+    assert ctx["nodes"]["山西"]["asof"] == "2026-12-05"
+    assert n["top"][0]["basis"] == "inferred"
 
 
 def test_zones_failure_isolated(stubs, monkeypatch):
@@ -516,3 +519,9 @@ def test_run_with_real_zones_stage(stubs, monkeypatch):
     assert row["stages"]["zones"] == {"status": "ok", "reason": None, "asof": "2026-12-06"}
     assert row["content"]["nodes"]["山东"]["counts"] == {"平衡": 1}
     assert row["content"]["nodes"]["山东"]["top"][0]["node_name"] == "a"
+
+
+def test_zone_entry_basis_owner_note():
+    p = _prof("a", "平衡", "A", 90.0)
+    assert wb._zone_entry({**p, "override": {"match": "a", "type": "平衡"}})["basis"] == "owner_note"
+    assert wb._zone_entry({**p, "override": {"rejected": "x"}})["basis"] == "inferred"
