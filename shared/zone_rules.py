@@ -140,3 +140,15 @@ def load_rules(eng) -> dict:
 def load_overrides(eng, province: str) -> list[dict]:
     data = _load(eng, OVERRIDES_KEY.format(province))
     return [d for d in data if isinstance(d, dict) and d.get("match")] if isinstance(data, list) else []
+
+
+def load_zone_note(eng, province: str) -> str | None:
+    """Raw text of hermes_settings `zone_note:<省>` (mirrored, not JSON); None on any error."""
+    try:
+        from sqlalchemy import text
+        with eng.connect() as conn:
+            row = conn.execute(text("SELECT value FROM hermes_settings WHERE key = :k"),
+                               {"k": f"zone_note:{province}"}).fetchone()
+        return str(row[0]) if row and row[0] else None
+    except Exception:
+        return None

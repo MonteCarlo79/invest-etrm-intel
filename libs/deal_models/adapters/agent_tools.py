@@ -21,6 +21,8 @@ from services.option_engine import readers as _readers
 from services.option_engine import calibration as _calibration
 from services.option_engine.scout import store as _scout_store
 from apps.deal_structurer import screen_tab as _screen_tab
+from services.node_zones import store as _zone_store
+from shared import zone_rules as _zone_rules
 
 # Cached last MC result so Strategist can reference it across tool calls
 _last_mc_result = None
@@ -78,6 +80,18 @@ def _lazy_engine():
 
 
 AGENT_TOOLS = [
+    {
+        "name": "get_node_fundamentals",
+        "description": "查询某省节点（或变电站）的分区类型、储能玩法、评级与实测信号；回答时逐项注明 measured / owner_note / inferred，并说明接入容量与备案排队无数据。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "province": {"type": "string", "description": "省份，如 宁夏"},
+                "query": {"type": "string", "description": "节点名或变电站名子串（不区分大小写）"},
+            },
+            "required": ["province", "query"],
+        },
+    },
     {
         "name": "run_price_simulation",
         "description": "Simulate forward price paths for a province using OU or PCA model. Returns P10/P50/P90 price levels and stores paths for downstream dispatch valuation.",
@@ -532,6 +546,64 @@ def _tool_list_opportunity_cards(inputs: dict) -> str:
     })
 
 
+def _tool_get_node_fundamentals(inputs: dict) -> str:
+    """Node zone profiles from node_zone_profile (latest asof per province)."""
+    prov = inputs["province"]
+    q = str(inputs.get("query") or "").strip().lower()
+    try:
+        eng = _lazy_engine()
+        rows = _zone_store.latest(eng, prov)
+        note = _zone_rules.load_zone_note(eng, prov)
+    except Exception:
+        return _jo({"error": "节点分区数据暂不可用"})
+
+    def _rank(r):
+        return (r.get("signals") or {}).get("value_rank_pct")
+
+    def _key(r):
+        v = _rank(r)
+        return v if v is not None else float("-inf")
+
+    hits = sorted((r for r in rows if q and q in str(r["node_name"]).lower()),
+                  key=_key, reverse=True)[:5]
+    if not hits:
+        subs = []
+        for r in rows:
+            name = str(r["node_name"])
+            sub = name.split(".", 1)[1].split("/")[0].split(".")[0] if "." in name else name
+            if sub and sub not in subs:
+                subs.append(sub)
+            if len(subs) >= 10:
+                break
+        return _jo({"matches": [], "hint": "可用的变电站名示例: " + "、".join(subs)})
+
+    first = hits[0]
+    ref = _rank(first)
+    others = [r for r in rows if r["node_name"] != first["node_name"] and _rank(r) is not None]
+    peers = sorted(others, key=lambda r: abs(_rank(r) - ref))[:4] if ref is not None else []
+    peer_out = [{"node_name": r["node_name"], "zone_type": r.get("zone_type"),
+                 "grade": r.get("grade"), "value_rank_pct": _rank(r)} for r in peers]
+    unknowns = ["接入容量", "备案排队"]
+    matches = []
+    for i, r in enumerate(hits):
+        basis = dict(r.get("basis") or {})
+        unknowns = basis.pop("unknowns", None) or unknowns
+        summ = {k: [f for f, lab in basis.items() if lab == k]
+                for k in ("measured", "inferred", "owner_note")}
+        m = {"province": r["province"], "node_name": r["node_name"],
+             "asof_date": r.get("asof_date"), "zone_type": r.get("zone_type"),
+             "play": r.get("play"), "grade": r.get("grade"),
+             "signals": r.get("signals"), "basis_summary": summ,
+             "override": r.get("override"), "flags": r.get("flags")}
+        if i == 0:
+            m["peers"] = peer_out
+        matches.append(m)
+    return _jo({"matches": matches,
+                "zone_note_excerpt": note[:1500] if note else None,
+                "unknowns": unknowns,
+                "labels": "每个字段注明 measured / owner_note / inferred"})
+
+
 def dispatch_tool(name: str, inputs: dict) -> str:
     """Route a tool call from the Claude API to the appropriate function."""
     global _last_mc_result, _last_price_paths
@@ -564,6 +636,8 @@ def dispatch_tool(name: str, inputs: dict) -> str:
             return _tool_get_policy_levers(inputs)
         if name == "list_opportunity_cards":
             return _tool_list_opportunity_cards(inputs)
+        if name == "get_node_fundamentals":
+            return _tool_get_node_fundamentals(inputs)
 
         if name == "run_price_simulation":
             ou = OUParams(
