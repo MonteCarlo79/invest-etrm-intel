@@ -1,6 +1,6 @@
 # Node zone classifier — design
 
-Date: 2026-12-06 · Umbrella: Investment product (investor agent / Deal Structurer + weekly brief) · Status: draft for owner approval
+Date: 2026-12-06 · Umbrella: Investment product (investor agent / Deal Structurer + weekly brief) · Status: approved direction (owner "go ahead with the classifier design", solar point 2026-12-06, "continue to build" 2026-12-07)
 
 ## Intent
 
@@ -85,7 +85,8 @@ Province reference = per-interval median of all node prices in the province.
 | `two_sided_freq` | min(share gap < −15, share gap > +15) — separation in both directions |
 | `congestion_mean`, `congestion_neg_share` | 蒙西 only, from `congestion_price` |
 | `pf_rev_per_mw` | annualised PF revenue per MW (from `nodal_pf_node_daily`), and its daily P10 |
-| `pf_rank_pct` | percentile of `pf_rev_per_mw` within the province |
+| `pf_rank_pct` | percentile of `pf_rev_per_mw` within the province (蒙西 and where PF rows exist) |
+| `spread_2h_yuan_mwh`, `value_rank_pct` | see Revision 2026-12-07 — the grade input for every province |
 | `restricted_hours` | 蒙西 only: red/yellow hours per day for the node's zone |
 | `days_covered` | days with ≥ 90 % of intervals |
 
@@ -102,10 +103,10 @@ Province reference = per-interval median of all node prices in the province.
 
 | Zone type | Play | Grade rule |
 |---|---|---|
-| 负荷中心 | 现货套利 + 顶峰 (2 h baseline; 4 h if owner note says so) | A if `pf_rank_pct ≥ 75`, else B |
-| 光伏富集 | 午间低价充电、晚峰放电 (wide intraday spread); check curtailment and whether evening price holds | A if `pf_rank_pct ≥ 75` and `node_spread` > province, B otherwise; drops to C if also flagged 分区受限 |
-| 平衡 | 现货套利 | A if `pf_rank_pct ≥ 75`, B if ≥ 40, else C |
-| 分区受限 | 套利，注意调度/限电风险 | B if `pf_rank_pct ≥ 75`, else C |
+| 负荷中心 | 现货套利 + 顶峰 (2 h baseline; 4 h if owner note says so) | A if `value_rank_pct ≥ 75`, else B |
+| 光伏富集 | 午间低价充电、晚峰放电 (wide intraday spread); check curtailment and whether evening price holds | A if `value_rank_pct ≥ 75` and `node_spread` > province, B otherwise; drops to C if also flagged 分区受限 |
+| 平衡 | 现货套利 | A if `value_rank_pct ≥ 75`, B if ≥ 40, else C |
+| 分区受限 | 套利，注意调度/限电风险 | B if `value_rank_pct ≥ 75`, else C |
 | 送出受限 | 回避套利；若省内调频价值高 → 调频候选 (压成本、提 K、容量补偿型配置) | C (调频候选 noted separately) |
 
 Owner zone notes can override a node's type, play or grade, and add fields the data cannot see:
@@ -161,3 +162,18 @@ Owner zone notes can override a node's type, play or grade, and add fields the d
 
 - Interval-level SQL shape and indexes; voltage-class parsing from node names.
 - Exact wording of agent answers and vault notes.
+
+## Revision 2026-12-07 — coverage and value metric
+
+- **Coverage**: Fengxing audit 2026-12-06 (hermes td:227+) — 19 markets now scraped daily and backfilled:
+  蒙西 山西 山东 陕西 湖南 云南 贵州 广东 广西 海南 甘肃 安徽 辽宁 河北南网 湖北 黑龙江 江西 吉林 青海.
+  The classifier runs for every province with ≥ 60 covered days in its 90-day window (all 19 today).
+- **Value metric**: the per-node PF LP batch (`reports.nodal_pf_node_daily`) is scheduled for 蒙西 only.
+  Running it daily for 19 provinces is a separate, cross-pillar compute change (not in this project). The
+  classifier therefore ranks node value with `spread_2h_yuan_mwh` = mean over days of (mean of the 8
+  highest 15-min prices − mean of the 8 lowest), computed in SQL from the node prices for every province;
+  `pf_rev_per_mw` is reported alongside where it exists. `value_rank_pct` (the grade input) is the
+  percentile of `spread_2h_yuan_mwh` within the province. RTE losses are ignored in this proxy (same for all
+  nodes of a province, so ranks are unaffected).
+- **Granularity**: node prices are 15-min; hour-of-day windows use the CST clock (蒙西 filled table: naive
+  CST; other provinces: `metric_time AT TIME ZONE 'Asia/Shanghai'`, metric_time is a true timestamptz there).
