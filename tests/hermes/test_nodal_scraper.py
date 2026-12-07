@@ -43,13 +43,25 @@ def test_cst_today_is_beijing_date(monkeypatch):
     assert ns._cst_today() == date(2026, 12, 6)   # 23:30 UTC = 07:30 CST next day
 
 
-def test_scrape_daily_fetches_last_two_beijing_days(monkeypatch):
+def test_scrape_daily_fetches_last_three_beijing_days(monkeypatch):
     seen = []
     monkeypatch.setattr(ns, "_cst_today", lambda: date(2026, 12, 6))
     monkeypatch.setattr(ns, "scrape_date",
                         lambda d, *a, **k: seen.append(d) or [])
     ns.scrape_daily(onedrive=None, api_key="k")
-    assert seen == [date(2026, 12, 4), date(2026, 12, 5)]
+    assert seen == [date(2026, 12, 3), date(2026, 12, 4), date(2026, 12, 5)]
+
+
+def test_patrol_problems_recorded_for_d_minus_2(monkeypatch):
+    monkeypatch.setattr(ns, "_cst_today", lambda: date(2026, 12, 7))
+    monkeypatch.setattr(ns, "scrape_date", lambda d, *a, **k: [
+        {"province": "蒙西", "date": d, "status": "empty" if d == date(2026, 12, 6) else "ok",
+         "rows": 0, "msg": ""}])
+    recorded = {}
+    monkeypatch.setattr(ns, "_record_last_run", lambda pg, res, day: recorded.update(day=day, res=res))
+    ns.scrape_daily(onedrive=None, api_key="k", pg_url="pg")
+    assert recorded["day"] == date(2026, 12, 5)
+    assert ns.problems_for(recorded["res"], recorded["day"]) == []   # empty D-1 is not a problem
 
 
 def test_daily_file_path():

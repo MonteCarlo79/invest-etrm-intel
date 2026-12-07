@@ -50,6 +50,7 @@ _CST = timezone(timedelta(hours=8))
 # A day whose node count is below this share of the previous day's node count is "partial".
 _PARTIAL_NODE_SHARE = 0.5
 LAST_RUN_KEY = "nodal_scrape_last"
+CHECK_LAG_DAYS = 2   # D-2 must be complete by the 07:30 CST run; D-1 usually is not yet published
 
 
 def _cst_today() -> date:
@@ -233,14 +234,15 @@ def scrape_daily(
     api_key: str,
     provinces: Optional[list[str]] = None,
     pg_url: Optional[str] = None,
-    days_back: int = 2,
+    days_back: int = 3,
 ) -> list[ProvinceResult]:
-    """Scrape the last *days_back* Beijing days (default: yesterday and the day before,
-    so a day Fengxing published only partially is filled on the next run; rows dedup).
+    """Scrape the last *days_back* Beijing days (default D-1, D-2, D-3; rows dedup).
 
-    Called from the Hermes daily scheduler. With pg_url, the problems of the newest
-    day (empty / partial / error per province) are stored in hermes_settings
-    ``nodal_scrape_last`` for the data patrol.
+    Fengxing usually has not published D-1 by the 07:30 CST run (2026-12-07 log:
+    18 of 19 provinces empty for D-1), so D-1 is taken opportunistically and D-2 /
+    D-3 catch late or partial publications. With pg_url, the problems of D-2
+    (empty / partial / error per province) are stored in hermes_settings
+    ``nodal_scrape_last`` for the data patrol; an empty D-1 is expected and not flagged.
     """
     all_results: list[ProvinceResult] = []
     today = _cst_today()
@@ -250,7 +252,7 @@ def scrape_daily(
                                   provinces=provinces, pg_url=pg_url)
         all_results.extend(day_results)
     if pg_url:
-        _record_last_run(pg_url, all_results, today - timedelta(days=1))
+        _record_last_run(pg_url, all_results, today - timedelta(days=CHECK_LAG_DAYS))
     return all_results
 
 
