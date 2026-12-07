@@ -1,17 +1,13 @@
 """Persistence for node zone profiles: ``marketdata.node_zone_profile``.
 
-DDL in ``db/ddl/marketdata/node_zone_profile.sql``, applied on first use
-(store.ensure_table pattern of ``services/option_engine/scout/store.py``).
+DDL in ``db/ddl/marketdata/node_zone_profile.sql``, applied explicitly at deploy.
 """
 from __future__ import annotations
 
 import json
 from datetime import date
-from pathlib import Path
 
 from sqlalchemy import text
-
-_DDL_PATH = Path(__file__).resolve().parents[2] / "db" / "ddl" / "marketdata" / "node_zone_profile.sql"
 
 _UPSERT = text("""
     INSERT INTO marketdata.node_zone_profile
@@ -35,13 +31,10 @@ _LATEST = """
 """
 
 
-def ensure_table(eng) -> None:
-    raw = _DDL_PATH.read_text(encoding="utf-8")
-    bare = "\n".join(line.split("--", 1)[0] for line in raw.splitlines())
-    with eng.begin() as conn:
-        for stmt in bare.split(";"):
-            if stmt.strip():
-                conn.execute(text(stmt))
+def table_exists(eng) -> bool:
+    """DDL is applied at deploy, never at runtime."""
+    with eng.connect() as conn:
+        return conn.execute(text("SELECT to_regclass('marketdata.node_zone_profile')")).scalar() is not None
 
 
 def _j(v) -> str:
@@ -52,7 +45,6 @@ def upsert_profiles(eng, province: str, asof: date, rows: list[dict],
                     window_days: int = 90) -> int:
     if not rows:
         return 0
-    ensure_table(eng)
     params = []
     for r in rows:
         basis = dict(r.get("basis") or {})

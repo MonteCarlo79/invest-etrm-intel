@@ -50,8 +50,7 @@ def test_upsert_sql_and_params():
              "override": None, "flags": ["分区受限"], "unknowns": ["接入容量"]}]
     n = store.upsert_profiles(eng, "山东", date(2026, 12, 6), rows)
     assert n == 1
-    sqls = [s for s, _ in eng.log]
-    assert any("CREATE TABLE IF NOT EXISTS marketdata.node_zone_profile" in s for s in sqls)
+    assert not any("CREATE" in s for s, _ in eng.log)      # no runtime DDL
     sql, p = eng.log[-1]
     assert "ON CONFLICT (province, node_name, asof_date) DO UPDATE" in sql
     assert p[0]["province"] == "山东" and p[0]["asof_date"] == date(2026, 12, 6)

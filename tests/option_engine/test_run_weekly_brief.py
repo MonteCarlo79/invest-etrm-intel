@@ -219,7 +219,7 @@ def test_entry_carries_scan_date_and_direction(stubs, monkeypatch):
 def test_extract_and_score_marked_skipped(stubs):
     row = wb.run(None, RUN_DATE, client=None)
     st = row["stages"]
-    assert list(st) == ["extract", "snapshot", "zones", "signals", "trading", "investment",
+    assert list(st) == ["extract", "snapshot", "signals", "trading", "investment", "zones",
                        "score", "brief"]
     assert st["extract"] == {"status": "skipped", "reason": "Stage 2", "asof": None}
     assert st["score"] == {"status": "skipped", "reason": "Stage 4", "asof": None}
@@ -390,6 +390,7 @@ def _prof(name, zt, grade, rank, night=0.0):
 
 def _zone_env(monkeypatch, provinces, fail=(), profiles=None, prev=None):
     stored = []
+    monkeypatch.setattr(wb.nz_store, "table_exists", lambda eng: True)
     monkeypatch.setattr(wb.zone_rules, "load_rules", lambda eng: {"min_days": 60, "window_days": 90})
     monkeypatch.setattr(wb.zone_rules, "load_overrides", lambda eng, p: [])
     monkeypatch.setattr(wb.nz_signals, "list_provinces", lambda eng, md, wd=90: provinces)
@@ -419,7 +420,7 @@ def test_zones_stage_content_shape(stubs, monkeypatch):
     assert stored == [("山东", date(2026, 12, 6), 6), ("山西", date(2026, 12, 5), 6)]
     n = ctx["nodes"]["山东"]
     assert n["counts"] == {"平衡": 3, "数据不足": 1, "送出受限": 2}
-    assert [e["node_name"] for e in n["top"]] == ["c", "b", "a", "f", "e"]
+    assert [e["node_name"] for e in n["top"]] == ["c", "b", "a", "f", "e"]   # ungraded "d" excluded
     assert n["top"][0] == {"node_name": "c", "zone_type": "平衡", "play": "p", "grade": "A",
                            "value_rank_pct": 95.5, "spread_2h_yuan_mwh": 123.5, "midday_gap": -1.2,
                            "evening_gap": 2.0, "night_gap": 0.0}
@@ -453,3 +454,63 @@ def test_dockerfile_copies_node_zones():
     ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "!services/node_zones/" in ignore
     assert "!db/ddl/marketdata/node_zone_profile.sql" in ignore
+
+
+def test_zones_runs_after_investment_default():
+    assert wb.DEFAULT_STAGES[-1] == "zones" and wb.STAGE_ORDER.index("zones") == \
+        wb.STAGE_ORDER.index("investment") + 1
+
+
+def test_zones_missing_table_fails_without_ddl(stubs, monkeypatch):
+    class Eng:
+        def __init__(self):
+            self.sql = []
+
+        def connect(self):
+            outer = self
+
+            class C:
+                def __enter__(s):
+                    return s
+
+                def __exit__(s, *a):
+                    return False
+
+                def execute(s, stmt, params=None):
+                    outer.sql.append(str(stmt))
+
+                    class R:
+                        def scalar(self):
+                            return None
+                    return R()
+            return C()
+
+        def begin(self):
+            raise AssertionError("no DDL/writes expected")
+    eng = Eng()
+    st = {}
+    wb._run_stage(st, "zones", lambda: REAL_ZONES(eng, {"skips": []}))
+    assert st["zones"] == {"status": "failed", "asof": None, "reason":
+                           "node_zone_profile table missing — apply db/ddl/marketdata/node_zone_profile.sql"}
+    assert eng.sql and all("to_regclass" in q for q in eng.sql)
+
+
+def test_zones_budget_skips_remaining(stubs, monkeypatch):
+    stored = _zone_env(monkeypatch, ["山东", "山西", "河北"], profiles=[_prof("a", "平衡", "B", 60.0)])
+    ticks = iter([0, 10, 4000, 4000])
+    monkeypatch.setattr(wb.time, "monotonic", lambda: next(ticks))
+    ctx = {"skips": []}
+    res = REAL_ZONES(None, ctx)
+    assert [s[0] for s in stored] == ["山东"]
+    assert res["reason"] == "2 province(s) failed"
+    assert [(s["province"], s["reason"]) for s in ctx["skips"]] == [
+        ("山西", "budget exceeded"), ("河北", "budget exceeded")]
+
+
+def test_run_with_real_zones_stage(stubs, monkeypatch):
+    _zone_env(monkeypatch, ["山东"], profiles=[_prof("a", "平衡", "A", 80.0)])
+    monkeypatch.setattr(wb, "_stage_zones", REAL_ZONES)
+    row = wb.run(None, RUN_DATE, client=None)
+    assert row["stages"]["zones"] == {"status": "ok", "reason": None, "asof": "2026-12-06"}
+    assert row["content"]["nodes"]["山东"]["counts"] == {"平衡": 1}
+    assert row["content"]["nodes"]["山东"]["top"][0]["node_name"] == "a"

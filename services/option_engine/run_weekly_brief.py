@@ -30,6 +30,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -60,14 +61,15 @@ SCREEN_CMD = [sys.executable, "-m", "services.option_engine.run_option_batch",
 _SCREEN_DONE_RE = re.compile(r"screen done: (\d+) valued, (\d+) skipped")
 _SNAPSHOT_ASOF_SQL = "SELECT max(asof_date) FROM marketdata.option_value_snapshot"
 
-DEFAULT_STAGES = ("snapshot", "zones", "signals", "trading", "investment")
-STAGE_ORDER = ("extract", "snapshot", "zones", "signals", "trading", "investment",
+DEFAULT_STAGES = ("snapshot", "signals", "trading", "investment", "zones")
+STAGE_ORDER = ("extract", "snapshot", "signals", "trading", "investment", "zones",
                "score", "brief")
 MAX_SKIPS = 50
 MAX_EVIDENCE_KEYS = 8
 MOVER_PP = 1.0
 TOP_N = 10
 ZONE_TOP_N = 5
+ZONES_BUDGET_S = 3600
 ZONE_CHANGED_MAX = 10
 MENGXI = "蒙西"
 _GRADE_ORDER = {"A": 0, "B": 1, "C": 2}
@@ -299,7 +301,7 @@ def _zone_summary(profiles: list[dict], previous: dict) -> dict:
     counts: dict = {}
     for e in entries:
         counts[e["zone_type"]] = counts.get(e["zone_type"], 0) + 1
-    top = sorted(entries, key=lambda e: (_GRADE_ORDER.get(e["grade"], 3),
+    top = sorted((e for e in entries if e["grade"] is not None), key=lambda e: (_GRADE_ORDER.get(e["grade"], 3),
                                          -(e["value_rank_pct"] if e["value_rank_pct"] is not None else -1)))
     bottom = sorted((e for e in entries if e["zone_type"] == "送出受限"),
                     key=lambda e: (e["night_gap"] is None, e["night_gap"] or 0))
@@ -312,12 +314,21 @@ def _zone_summary(profiles: list[dict], previous: dict) -> dict:
 def _stage_zones(eng, ctx):
     """Per province: read → finalize → classify → upsert. One province failing is
     a skip; every province failing is a failed stage."""
+    if not nz_store.table_exists(eng):
+        raise StageFailed("node_zone_profile table missing — apply "
+                          "db/ddl/marketdata/node_zone_profile.sql")
+    t0 = time.monotonic()
     rules = zone_rules.load_rules(eng)
     provinces = nz_signals.list_provinces(eng, rules["min_days"], rules["window_days"])
     if not provinces:
         raise StageFailed("no province with enough price coverage")
     nodes, asofs, failed = {}, [], 0
     for prov in provinces:
+        if time.monotonic() - t0 > ZONES_BUDGET_S:
+            failed += 1
+            ctx["skips"].append({"province": prov, "scan_key": "zones",
+                                 "reason": "budget exceeded"})
+            continue
         try:
             parts = nz_signals.read_province(eng, prov, None, rules["window_days"], rules)
             asof = parts.get("end")
@@ -442,7 +453,7 @@ def run(eng, run_date: date | None = None, client=None,
 
     fns = {"snapshot": _stage_snapshot, "zones": _stage_zones, "signals": _stage_signals,
            "trading": _stage_trading, "investment": _stage_investment}
-    for name in ("snapshot", "zones", "signals", "trading", "investment"):
+    for name in ("snapshot", "signals", "trading", "investment", "zones"):
         if name == "signals":
             # price/fundamental asof once the snapshot stage has (maybe) written
             ctx["asof"] = _asof(eng)
