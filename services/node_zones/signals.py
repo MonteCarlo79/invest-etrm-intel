@@ -154,6 +154,8 @@ def add_ranks(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
     for src, dst in (("spread_2h_yuan_mwh", "value_rank_pct"), ("pf_rev_per_mw", "pf_rank_pct")):
         v = pd.to_numeric(df[src], errors="coerce").where(graded)
         df[dst] = v.rank(method="average", pct=True) * 100
+    sp = pd.to_numeric(df["spread_2h_yuan_mwh"], errors="coerce").where(graded)
+    df["spread_2h_premium"] = sp - sp.median()      # vs median over graded nodes; not a stored signal
     return df
 
 

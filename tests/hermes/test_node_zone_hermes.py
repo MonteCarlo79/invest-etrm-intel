@@ -110,7 +110,7 @@ def _card_text(card):
 def test_card_nodes_section():
     t = _card_text(wb.build_card(_brow(_nodes(10))))
     assert "节点（10 省）" in t
-    assert "省0：A 4 · B 3 · C 1 · 送出受限 2 · 光伏富集 3" in t
+    assert "省0：A 4 · B 3 · C 1 · 送出受限 2 · 光伏富集 3 · 风电富集 0" in t
     assert "省8：" not in t and "另 2 省见笔记" in t
     assert t.count("\n变动：") == 5
     assert "变动：省0 n3 A→B" in t

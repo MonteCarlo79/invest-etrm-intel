@@ -12,7 +12,7 @@ import re
 RULES_NOTE = "zones/_分区规则.md"
 RULES_KEY = "zone_rules"
 OVERRIDES_KEY = "zone_overrides:{}"
-ZONE_TYPES = ("负荷中心", "光伏富集", "平衡", "分区受限", "送出受限", "数据不足")
+ZONE_TYPES = ("负荷中心", "光伏富集", "风电富集", "平衡", "分区受限", "送出受限", "数据不足")
 GRADES = ("A", "B", "C")
 OVERRIDE_KEYS = ("type", "play", "grade", "crowding", "note")
 DEFAULTS: dict[str, float] = {
@@ -20,14 +20,17 @@ DEFAULTS: dict[str, float] = {
     "export_night_gap": -10,
     "export_evening_gap": -10,
     "export_midday_gap": -20,
-    "congestion_neg_share": 0.6,
+    "congestion_neg_share": 0.3,
     "solar_midday_gap": -20,
+    "wind_evening_gap": -15,
+    "wind_night_gap": -15,
     "load_evening_gap": 15,
     "load_price_gap": 5,
     "two_sided_freq": 0.10,
     "min_days": 60,
     "grade_a_rank": 75,
     "grade_b_rank": 40,
+    "grade_a_min_premium": 10,
     "window_days": 90,
 }
 _UNIT = {"congestion_neg_share", "two_sided_freq"}
@@ -72,7 +75,7 @@ def seed_rules_text() -> str:
         f"---\nnote_type: zone_rules\nlabel: 沿用代码现值，待主人修订\n{fm}\n---\n\n"
         "# 节点分区规则\n\n"
         "上方 frontmatter 为分区判定阈值（价差单位 ¥/MWh；频率/占比 0–1；排名 0–100）。\n"
-        "规则顺序：数据不足 → 送出受限 → 光伏富集 → 负荷中心 → 分区受限 → 平衡。\n"
+        "规则顺序：数据不足 → 送出受限 → 风电富集 → 光伏富集 → 负荷中心 → 分区受限 → 平衡。\n"
         "省份节点人工覆盖写在 `<省>-电网分区.md` 中，每行 `- <节点名子串>: type=… play=… grade=… crowding=… note=…`。\n"
     )
 

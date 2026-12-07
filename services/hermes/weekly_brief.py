@@ -219,7 +219,8 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
             for prov, d in shown:
                 g, k = d.get("grades") or {}, d.get("counts") or {}
                 lines.append(f"{link(prov)}：A {g.get('A', '—')} · B {g.get('B', '—')} · C {g.get('C', '—')}"
-                             f" · 送出受限 {k.get('送出受限', 0)} · 光伏富集 {k.get('光伏富集', 0)}")
+                             f" · 送出受限 {k.get('送出受限', 0)} · 光伏富集 {k.get('光伏富集', 0)}"
+                             f" · 风电富集 {k.get('风电富集', 0)}")
             if len(nodes) > len(shown):
                 lines.append(f"另 {len(nodes) - len(shown)} 省见笔记")
             if nodes:

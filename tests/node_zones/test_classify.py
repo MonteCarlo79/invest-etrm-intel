@@ -50,7 +50,7 @@ def test_mengxi_congestion_required_for_export():
     deep = dict(midday_gap=-40, night_gap=-15, evening_gap=-12, solar_beta=None)
     assert cl.classify(_row(**deep), R, False)["zone_type"] == "送出受限"
     assert cl.classify(_row(**deep), R, True)["zone_type"] != "送出受限"          # no congestion data
-    assert cl.classify(_row(**deep, congestion_neg_share=0.4), R, True)["zone_type"] != "送出受限"
+    assert cl.classify(_row(**deep, congestion_neg_share=0.2), R, True)["zone_type"] != "送出受限"
     assert cl.classify(_row(**deep, congestion_neg_share=0.7), R, True)["zone_type"] == "送出受限"
 
 
@@ -85,7 +85,7 @@ def test_grade_thresholds():
 
 
 def test_new_node_is_insufficient_not_ranked():
-    sig = pd.DataFrame([_row(node_name=f"old{i}", spread_2h_yuan_mwh=100.0 + i) for i in range(3)]
+    sig = pd.DataFrame([_row(node_name=f"old{i}", spread_2h_yuan_mwh=100.0 + 50 * i) for i in range(3)]
                        + [_row(node_name="new", days_covered=30, spread_2h_yuan_mwh=999.0)])
     out = {p["node_name"]: p for p in cl.classify_province(sig, R, False, [])}
     assert out["new"]["zone_type"] == "数据不足"
@@ -116,7 +116,7 @@ def test_override_applies_to_all_matches():
 
 
 def test_type_override_recomputes_grade():
-    sig = pd.DataFrame([_row(node_name=f"x{i}", spread_2h_yuan_mwh=100.0 + i) for i in range(4)])
+    sig = pd.DataFrame([_row(node_name=f"x{i}", spread_2h_yuan_mwh=100.0 + 50 * i) for i in range(4)])
     # x3 is 平衡 A (rank 100); owner says 送出受限 without a grade → grade C, inferred
     out = {p["node_name"]: p for p in cl.classify_province(sig, R, False, [{"match": "x3", "type": "送出受限"}])}
     p = out["x3"]
@@ -126,7 +126,7 @@ def test_type_override_recomputes_grade():
 
 def test_type_override_clears_solar_flag():
     sig = pd.DataFrame([_row(node_name=f"s{i}", midday_gap=-30, solar_beta=-4, two_sided_freq=0.2,
-                             node_spread=500, spread_2h_yuan_mwh=100.0 + i) for i in range(4)])
+                             node_spread=500, spread_2h_yuan_mwh=100.0 + 50 * i) for i in range(4)])
     base = {p["node_name"]: p for p in cl.classify_province(sig, R, False, [])}
     assert base["s3"]["flags"] == ["分区受限"] and base["s3"]["grade"] == "C"
     out = {p["node_name"]: p for p in cl.classify_province(sig, R, False, [{"match": "s3", "type": "平衡"}])}
@@ -141,3 +141,33 @@ def test_unknown_override_type_rejected_not_raised():
     p = out[0]
     assert p["zone_type"] == "平衡" and p["basis"]["zone_type"] == "inferred"
     assert set(p["override"]) == {"rejected"} and "火电区" in p["override"]["rejected"]
+
+
+def test_wind_rich_fires_without_midday_discount():
+    row = dict(price_gap=-28, midday_gap=-8, evening_gap=-39, night_gap=-39,
+               congestion_neg_share=0.38, solar_beta=None, value_rank_pct=95)
+    out = cl.classify(_row(**row), R, True)
+    assert (out["zone_type"], out["grade"], out["flags"]) == ("风电富集", "C", ["调频候选"])
+    assert out["play"] == PLAYS_WIND
+    assert cl.classify(_row(**{**row, "midday_gap": -25}), R, True)["zone_type"] == "送出受限"
+
+
+def test_a_grade_premium_floor():
+    base = dict(value_rank_pct=80, spread_2h_yuan_mwh=200.0)
+    assert cl.classify(_row(**base, spread_2h_premium=5), R, False)["grade"] == "B"
+    assert cl.classify(_row(**base, spread_2h_premium=12), R, False)["grade"] == "A"
+    lc = dict(evening_gap=20, price_gap=8, **base)
+    assert cl.classify(_row(**lc, spread_2h_premium=5), R, False)["grade"] == "B"
+
+
+def test_premium_is_over_graded_nodes_only():
+    sig = pd.DataFrame([_row(node_name=f"o{i}", spread_2h_yuan_mwh=v)
+                        for i, v in enumerate((100.0, 200.0, 205.0, 300.0))]
+                       + [_row(node_name="new", days_covered=30, spread_2h_yuan_mwh=9999.0)])
+    out = {p["node_name"]: p for p in cl.classify_province(sig, R, False, [])}
+    assert out["o3"]["grade"] == "A"        # median 202.5, premium 97.5, rank 100
+    assert out["o2"]["grade"] == "B"        # rank 75 but premium 2.5 < 10
+    assert out["new"]["grade"] is None
+
+
+PLAYS_WIND = "风电富集：夜间低价可充，但大风时段放电易受调度限制 → 不宜纯套利；调频/容量补偿候选（压成本、提 K）"

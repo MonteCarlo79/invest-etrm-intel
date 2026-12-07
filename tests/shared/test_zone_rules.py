@@ -67,3 +67,13 @@ def test_load_missing_settings_defaults():
     assert zr.load_rules(_Eng(_Conn((json.dumps({"min_days": 30}),))))["min_days"] == 30
     assert zr.load_overrides(_Eng(_Conn((json.dumps([{"match": "银川", "grade": "A"}]),))), "宁夏") == [
         {"match": "银川", "grade": "A"}]
+
+
+def test_task6a_defaults_and_wind_type():
+    d = zr.DEFAULTS
+    assert (d["congestion_neg_share"], d["wind_evening_gap"], d["wind_night_gap"],
+            d["grade_a_min_premium"]) == (0.3, -15, -15, 10)
+    assert "风电富集" in zr.ZONE_TYPES
+    ov, rej = zr.parse_overrides("- 武川: type=风电富集")
+    assert rej == [] and ov[0]["type"] == "风电富集"
+    assert zr.parse_rules(zr.seed_rules_text()) == d

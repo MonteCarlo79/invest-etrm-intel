@@ -1,7 +1,7 @@
 # services/node_zones/classify.py
 """Rule-based node zone type, revenue play and grade (spec 2026-12-06 §Zone type / §Revenue play).
 
-Rule order, first match wins: 数据不足 → 送出受限 → 光伏富集 → 负荷中心 → 分区受限 → 平衡.
+Rule order, first match wins: 数据不足 → 送出受限 → 风电富集 → 光伏富集 → 负荷中心 → 分区受限 → 平衡.
 Thresholds come from ``shared.zone_rules`` (owner-editable). Every profile labels each field
 ``measured`` (numeric signal), ``inferred`` (zone type / play / grade) or ``owner_note`` (override);
 ``basis["missing"]`` lists signals that could not be computed (e.g. no provincial solar data).
@@ -15,6 +15,7 @@ from services.node_zones.signals import SIGNALS, add_ranks
 PLAYS = {
     "负荷中心": "现货套利 + 顶峰",
     "光伏富集": "午间低价充电、晚峰放电",
+    "风电富集": "风电富集：夜间低价可充，但大风时段放电易受调度限制 → 不宜纯套利；调频/容量补偿候选（压成本、提 K）",
     "平衡": "现货套利",
     "分区受限": "套利，注意调度/限电风险",
     "送出受限": "回避套利",
@@ -53,6 +54,9 @@ def _zone(row: dict, r: dict, is_mengxi: bool) -> tuple[str, bool]:
         export = export and _ge(_v(row, "congestion_neg_share"), r["congestion_neg_share"])
     if export:
         return "送出受限", partition
+    if (_le(evening, r["wind_evening_gap"]) and _le(night, r["wind_night_gap"])
+            and _gt(midday, r["solar_midday_gap"])):
+        return "风电富集", partition
     beta = _v(row, "solar_beta")
     if (_le(midday, r["solar_midday_gap"]) and beta is not None and beta < 0
             and _gt(night, r["export_night_gap"]) and _gt(evening, r["export_evening_gap"])):
@@ -68,25 +72,33 @@ def _zone(row: dict, r: dict, is_mengxi: bool) -> tuple[str, bool]:
 def _grade(zone: str, row: dict, r: dict, flagged: bool) -> str | None:
     rank = _v(row, "value_rank_pct")
     top = _ge(rank, r["grade_a_rank"])
+    prem = _v(row, "spread_2h_premium")        # absent when ranks were not computed → floor not applied
+    a_ok = top and (prem is None or prem >= float(r["grade_a_min_premium"]))
     if zone == "数据不足":
         return None
-    if zone == "送出受限":
+    if zone in ("送出受限", "风电富集"):
         return "C"
     if zone == "负荷中心":
-        return "A" if top else "B"
+        return "A" if a_ok else "B"
     if zone == "光伏富集":
         if flagged:
             return "C"
         spread, prov = _v(row, "node_spread"), _v(row, "province_spread")
-        return "A" if top and spread is not None and prov is not None and spread > prov else "B"
+        return "A" if a_ok and spread is not None and prov is not None and spread > prov else "B"
     if zone == "分区受限":
         return "B" if top else "C"
-    return "A" if top else ("B" if _ge(rank, r["grade_b_rank"]) else "C")
+    return "A" if a_ok else ("B" if _ge(rank, r["grade_b_rank"]) else "C")
+
+
+def _flags(zone: str, partition: bool) -> list[str]:
+    if zone == "风电富集":
+        return ["调频候选"]
+    return ["分区受限"] if zone == "光伏富集" and partition else []
 
 
 def classify(row: dict, rules: dict, is_mengxi: bool) -> dict:
     zone, partition = _zone(row, rules, is_mengxi)
-    flags = ["分区受限"] if zone == "光伏富集" and partition else []
+    flags = _flags(zone, partition)
     basis = {"zone_type": "inferred", "play": "inferred", "grade": "inferred"}
     missing = []
     for k in SIGNALS:
@@ -131,7 +143,7 @@ def classify_province(sig: pd.DataFrame, rules: dict, is_mengxi: bool,
             if new_type:
                 partition = (new_type != "数据不足"
                              and _ge(_v(row, "two_sided_freq"), rules["two_sided_freq"]))
-                prof["flags"] = ["分区受限"] if new_type == "光伏富集" and partition else []
+                prof["flags"] = _flags(new_type, partition)
                 if not ov.get("play"):
                     prof["play"] = PLAYS[new_type]
                     prof["basis"]["play"] = "inferred"
