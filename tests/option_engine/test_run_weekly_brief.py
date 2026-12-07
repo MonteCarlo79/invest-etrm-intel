@@ -388,7 +388,7 @@ def _prof(name, zt, grade, rank, night=0.0):
                         "evening_gap": 2.0, "night_gap": night}}
 
 
-def _zone_env(monkeypatch, provinces, fail=(), profiles=None, prev=None):
+def _zone_env(monkeypatch, provinces, fail=(), profiles=None, prev=None, latest=None):
     stored = []
     monkeypatch.setattr(wb.nz_store, "table_exists", lambda eng: True)
     monkeypatch.setattr(wb.zone_rules, "load_rules", lambda eng: {"min_days": 60, "window_days": 90})
@@ -404,6 +404,7 @@ def _zone_env(monkeypatch, provinces, fail=(), profiles=None, prev=None):
     monkeypatch.setattr(wb.nz_classify, "classify_province",
                         lambda sig, rules, is_m, ov: profiles)
     monkeypatch.setattr(wb.nz_store, "previous_grades", lambda eng, p, d: prev or {})
+    monkeypatch.setattr(wb.nz_store, "latest_asof_by_province", lambda eng: latest or {})
     monkeypatch.setattr(wb.nz_store, "upsert_profiles",
                         lambda eng, p, d, rows, wd=90: stored.append((p, d, len(rows))) or len(rows))
     return stored
@@ -525,3 +526,20 @@ def test_zone_entry_basis_owner_note():
     p = _prof("a", "平衡", "A", 90.0)
     assert wb._zone_entry({**p, "override": {"match": "a", "type": "平衡"}})["basis"] == "owner_note"
     assert wb._zone_entry({**p, "override": {"rejected": "x"}})["basis"] == "inferred"
+
+
+def test_zones_bottom_includes_wind_rich_night_gap_ascending(stubs, monkeypatch):
+    profiles = [_prof("e", "送出受限", "C", 5.0, night=-30.0), _prof("w", "风电富集", "C", 6.0, night=-60.0),
+                _prof("s", "光伏富集", "B", 50.0, night=-90.0)]
+    _zone_env(monkeypatch, ["山东"], profiles=profiles)
+    ctx = {"skips": []}
+    REAL_ZONES(None, ctx)
+    assert [e["node_name"] for e in ctx["nodes"]["山东"]["bottom"]] == ["w", "e"]
+
+
+def test_zones_province_order_stalest_first(stubs, monkeypatch):
+    seen = []
+    stored = _zone_env(monkeypatch, ["山东", "山西", "广东", "湖南"], profiles=[_prof("a", "平衡", "A", 9.0)],
+                       latest={"山东": date(2026, 11, 29), "山西": date(2026, 11, 22), "湖南": date(2026, 11, 29)})
+    REAL_ZONES(None, {"skips": []})
+    assert [s[0] for s in stored] == ["广东", "山西", "山东", "湖南"]

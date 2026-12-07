@@ -68,3 +68,9 @@ def test_previous_grades_and_latest():
     assert "asof_date <" in sql and p["before"] == date(2026, 12, 6)
     store.latest(eng, "山东")
     assert "max(asof_date)" in eng.log[-1][0]
+
+
+def test_latest_asof_by_province():
+    eng = Eng([{"province": "山东", "asof": date(2026, 12, 6)}, {"province": "山西", "asof": date(2026, 11, 29)}])
+    assert store.latest_asof_by_province(eng) == {"山东": date(2026, 12, 6), "山西": date(2026, 11, 29)}
+    assert "GROUP BY province" in eng.log[-1][0]

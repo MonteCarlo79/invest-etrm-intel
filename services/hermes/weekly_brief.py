@@ -215,7 +215,10 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
             lines = [f"⏭ zones：{zs.get('reason') or '已跳过'}"]
         else:
             lines = warned("zones")
-            shown = list(nodes.items())[:cap] if cap is not None else list(nodes.items())
+            ordered = sorted(nodes.items(), key=lambda kv: (
+                -((kv[1].get("grades") or {}).get("A") or 0),
+                -sum((kv[1].get("counts") or {}).values()), kv[0]))
+            shown = ordered[:cap] if cap is not None else ordered
             for prov, d in shown:
                 g, k = d.get("grades") or {}, d.get("counts") or {}
                 lines.append(f"{link(prov)}：A {g.get('A', '—')} · B {g.get('B', '—')} · C {g.get('C', '—')}"
@@ -227,7 +230,7 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
                 wds = [d.get("window_days") for d in nodes.values() if d.get("window_days") is not None]
                 lines.append(f"依据：近{wds[0] if wds else '—'}天节点价格推断；owner_note 覆盖另注")
             chg = [f"变动：{prov} {e.get('node_name')} {e.get('prev_grade') or '—'}→{e.get('grade') or '—'}"
-                   for prov, d in nodes.items() for e in d.get("changed") or []]
+                   for prov, d in ordered for e in d.get("changed") or []]
             lines += chg[:5] if cap is not None else chg
             if not nodes:
                 lines.append("本周无节点分区结果")

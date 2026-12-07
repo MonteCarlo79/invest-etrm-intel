@@ -4,12 +4,12 @@
     python -m services.option_engine.run_weekly_brief [--date 2026-12-07]
 
 One pass, stages in order: extract (Stage 2, skipped) → snapshot
-(batch.run_screen in a run_option_batch --screen child process) → zones
-(node zone profiles → marketdata.node_zone_profile) → signals
+(batch.run_screen in a run_option_batch --screen child process) → signals
 (deterministic weekly signal cards) → trading
 (signal-driven action cards + the existing trading sweep) → investment
-(investment sweep + IRR ranking table) → score (Stage 4, skipped) → brief
-(upsert ``reports.weekly_brief`` by iso_week).
+(investment sweep + IRR ranking table) → zones
+(node zone profiles → marketdata.node_zone_profile) → score (Stage 4, skipped)
+→ brief (upsert ``reports.weekly_brief`` by iso_week).
 
 Every stage records ``{"status": "ok"|"failed"|"skipped", "reason", "asof"}``;
 a failed stage never stops later stages (Global Constraints). Only the brief
@@ -305,7 +305,7 @@ def _zone_summary(profiles: list[dict], previous: dict, window_days=None, asof=N
         counts[e["zone_type"]] = counts.get(e["zone_type"], 0) + 1
     top = sorted((e for e in entries if e["grade"] is not None), key=lambda e: (_GRADE_ORDER.get(e["grade"], 3),
                                          -(e["value_rank_pct"] if e["value_rank_pct"] is not None else -1)))
-    bottom = sorted((e for e in entries if e["zone_type"] == "送出受限"),
+    bottom = sorted((e for e in entries if e["zone_type"] in ("送出受限", "风电富集")),
                     key=lambda e: (e["night_gap"] is None, e["night_gap"] or 0))
     changed = [{**e, "prev_grade": previous[e["node_name"]]} for e in entries
                if e["node_name"] in previous and e["grade"] != previous[e["node_name"]]]
@@ -327,6 +327,10 @@ def _stage_zones(eng, ctx):
     provinces = nz_signals.list_provinces(eng, rules["min_days"], rules["window_days"])
     if not provinces:
         raise StageFailed("no province with enough price coverage")
+    # stalest first (never-profiled lead, ties by name) so a budget cut rotates the skipped tail
+    latest = nz_store.latest_asof_by_province(eng)
+    provinces = sorted(provinces, key=lambda p: (latest.get(p) is not None,
+                                                 latest.get(p) or date.min, p))
     nodes, asofs, failed = {}, [], 0
     for prov in provinces:
         if time.monotonic() - t0 > ZONES_BUDGET_S:

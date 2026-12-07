@@ -69,6 +69,14 @@ def latest(eng, province: str | None = None) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def latest_asof_by_province(eng) -> dict[str, date]:
+    with eng.connect() as conn:
+        rows = conn.execute(text(
+            "SELECT province, max(asof_date) AS asof FROM marketdata.node_zone_profile "
+            "GROUP BY province")).mappings().fetchall()
+    return {r["province"]: r["asof"] for r in rows}
+
+
 def previous_grades(eng, province: str, before: date) -> dict[str, str]:
     with eng.connect() as conn:
         rows = conn.execute(text(

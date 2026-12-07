@@ -290,16 +290,20 @@ def read_province(eng, province: str, end: date | None = None, window_days: int 
         lo, hi = _bounds(province, start, end)
         prm = {"prov": province, "lo": lo, "hi": hi}
         rng = f"{where}metric_time >= :lo AND metric_time < :hi AND avg_node_price IS NOT NULL"
-        ref = pd.read_sql(text(
-            f"SELECT ts_cst, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS median FROM ("
-            f"SELECT node_name, {ts_expr} AS ts_cst, avg(avg_node_price::float8) AS price "
-            f"FROM {table} WHERE {rng} GROUP BY 1, 2) d GROUP BY 1"),
+        # one window scan: the CTE feeds both the per-instant median and the node-name list
+        both = pd.read_sql(text(
+            f"WITH d AS (SELECT node_name, {ts_expr} AS ts_cst, avg(avg_node_price::float8) AS price "
+            f"FROM {table} WHERE {rng} GROUP BY 1, 2) "
+            f"SELECT ts_cst, median, CAST(NULL AS text) AS node_name FROM ("
+            f"SELECT ts_cst, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS median "
+            f"FROM d GROUP BY 1) m "
+            f"UNION ALL SELECT NULL, NULL, node_name FROM d GROUP BY node_name"),
             conn, params=prm)
+        ref = both[both["node_name"].isna()][["ts_cst", "median"]]
         if ref.empty:
             return empty
-        ref = ref.set_index(_ts(ref["ts_cst"]))["median"]
-        names = sorted(conn.execute(text(f"SELECT DISTINCT node_name FROM {table} WHERE {rng}"),
-                                    prm).scalars())
+        ref = ref.set_index(_ts(ref["ts_cst"]))["median"].astype(float)
+        names = sorted(both["node_name"].dropna().astype(str))
         sol_lo = datetime.combine(start, datetime.min.time())
         sol_hi = datetime.combine(end + timedelta(days=1), datetime.min.time())
         # stored instant is the CST clock labelled UTC → read back with 'UTC', never 'Asia/Shanghai'

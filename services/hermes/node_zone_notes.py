@@ -12,13 +12,18 @@ def _f(v) -> str:
     return "—" if v is None else f"{float(v):.1f}"
 
 
+def _c(v) -> str:
+    return str(v).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
 def _rows(entries, changed: bool = False) -> list[str]:
     head = ["| 节点 | 类型 | 打法 | 评级 | 依据 | 价值分位 | 2h价差 | 午间差 | 晚峰差 | 夜间差 |"
             + (" 旧→新 |" if changed else ""),
             "|---|---|---|---|---|---|---|---|---|---|" + ("---|" if changed else "")]
     return head + [
-        f"| {e.get('node_name')} | {e.get('zone_type')} | {e.get('play') or '—'} | {e.get('grade') or '—'} "
-        f"| {e.get('basis') or 'inferred'} "
+        f"| {_c(e.get('node_name'))} | {_c(e.get('zone_type'))} | {_c(e.get('play') or '—')} "
+        f"| {_c(e.get('grade') or '—')} "
+        f"| {_c(e.get('basis') or 'inferred')} "
         f"| {_f(e.get('value_rank_pct'))} | {_f(e.get('spread_2h_yuan_mwh'))} | {_f(e.get('midday_gap'))} "
         f"| {_f(e.get('evening_gap'))} | {_f(e.get('night_gap'))} |"
         + (f" {e.get('prev_grade') or '—'}→{e.get('grade') or '—'} |" if changed else "")
@@ -37,7 +42,7 @@ def render_province_note(prov: str, data: dict, asof: str) -> str:
     out += [f"| {k} | {v} |" for k, v in (data.get("counts") or {}).items()]
     g = data.get("grades") or {}
     out += ["", "评级：" + " · ".join(f"{k} {g.get(k, '—')}" for k in "ABC"), ""]
-    for title, key in (("评级最高节点", "top"), ("送出受限节点", "bottom")):
+    for title, key in (("评级最高节点", "top"), ("受限/回避节点（送出受限、风电富集）", "bottom")):
         out += [f"## {title}", ""] + (_rows(data.get(key) or []) if data.get(key) else ["无"]) + [""]
     out += ["## 评级变动", ""]
     ch = data.get("changed") or []

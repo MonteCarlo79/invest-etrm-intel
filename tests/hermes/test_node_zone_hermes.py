@@ -177,3 +177,26 @@ def test_send_survives_node_note_raise(monkeypatch):
     fs = _Feishu()
     res = wb.send_weekly_brief("postgresql://x", fs, "ou_1")
     assert len(fs.cards) == 1 and "kaput" in res and "kaput" in _card_text(fs.cards[0][1])
+
+
+def test_vault_note_bottom_title_and_cell_escaping():
+    d = _nodes()["省0"]
+    d["bottom"] = [_entry("a|b\nc", "风电富集", "C")]
+    txt = nzn.render_province_note("省0", d, "2026-12-06")
+    assert "## 受限/回避节点（送出受限、风电富集）" in txt
+    assert "| a\\|b c |" in txt
+
+
+def test_card_provinces_ordered_by_grade_a_then_nodes_then_name():
+    nodes = {
+        "甲": {"grades": {"A": 1}, "counts": {"平衡": 3}},
+        "乙": {"grades": {"A": 5}, "counts": {"平衡": 2}},
+        "丙": {"grades": {"A": 1}, "counts": {"平衡": 9}},
+        "丁": {"grades": {"A": 1}, "counts": {"平衡": 3}},
+    }
+    t = _card_text(wb.build_card(_brow(nodes)))
+    pos = [t.index(f"{p}：A") for p in ("乙", "丙", "丁", "甲")]
+    assert pos == sorted(pos)
+    nodes = {f"省{i}": {"grades": {"A": i}, "counts": {"平衡": 1}} for i in range(10)}
+    t = _card_text(wb.build_card(_brow(nodes)))
+    assert "省9：" in t and "省0：" not in t

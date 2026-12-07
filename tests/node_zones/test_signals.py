@@ -162,3 +162,34 @@ def test_duplicate_rows_counted_once():
     nodes = sg.stream_node_signals([dup[dup.node_name == "n"], dup[dup.node_name != "n"]], ref, None, DEFAULTS)
     streamed = sg.finalize_signals({"nodes": nodes, "reference": ref, "congestion": None, "pf": None}, DEFAULTS)
     pd.testing.assert_frame_equal(streamed, want)
+
+
+def test_read_province_single_window_scan_for_names_and_reference(monkeypatch):
+    queries = []
+    ts = pd.date_range(START, periods=4, freq="15min")
+    both = pd.concat([pd.DataFrame({"ts_cst": ts, "median": 1.0, "node_name": None}),
+                      pd.DataFrame({"ts_cst": [None, None], "median": [None, None],
+                                    "node_name": ["a", "b"]})], ignore_index=True)
+
+    def fake_read_sql(q, conn, params=None):
+        queries.append(str(q))
+        if "percentile_cont" in str(q):
+            return both
+        return pd.DataFrame(columns=["node_name", "ts_cst", "price"])
+
+    class Conn:
+        def execute(self, q, p=None):
+            queries.append(str(q))
+            return type("R", (), {"scalars": lambda s: iter([]), "scalar": lambda s: None})()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    class Eng:
+        def connect(self): return Conn()
+
+    monkeypatch.setattr(sg.pd, "read_sql", fake_read_sql)
+    monkeypatch.setattr(sg, "stream_node_signals", lambda ch, ref, sol, rules: (list(ch), pd.DataFrame({"node_name": []}))[1])
+    out = sg.read_province(Eng(), "山东", end=date(2026, 12, 6))
+    assert len(out["reference"]) == 4
+    assert not any("SELECT DISTINCT node_name" in q for q in queries)
+    assert sum("percentile_cont" in q for q in queries) == 1
