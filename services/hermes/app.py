@@ -110,6 +110,7 @@ def _digest_spot_kb_docs(api_key: str, limit: int = 30) -> int:
 
 from shared.usage_meter import with_usage_tag as _with_usage_tag
 from services.hermes.investment_assumptions_job import _mirror_investment_assumptions
+from services.hermes.zone_rules_job import mirror_zone_notes
 
 
 # ── Library v1: default document ingest + nightly librarian ──────────────────
@@ -1029,6 +1030,17 @@ def create_app() -> FastAPI:
             hour=18, minute=50,
             kwargs={"pg_url": _mengxi_pg_url},
             id="investment_assumptions_mirror",
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+
+        # Node zone thresholds + province override notes → hermes_settings: 18:55 UTC.
+        scheduler.add_job(
+            _with_usage_tag("zone_rules")(mirror_zone_notes),
+            "cron",
+            hour=18, minute=55,
+            kwargs={"pg_url": _mengxi_pg_url},
+            id="zone_rules_mirror",
             max_instances=1,
             misfire_grace_time=3600,
         )
