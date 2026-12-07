@@ -120,13 +120,24 @@ def classify_province(sig: pd.DataFrame, rules: dict, is_mengxi: bool,
         row = {k: (None if v is None or (isinstance(v, float) and v != v) else v) for k, v in raw.items()}
         prof = classify(row, rules, is_mengxi)
         ov = _match(str(row["node_name"]), overrides)
-        if ov:
+        if ov and ov.get("type") and ov["type"] not in PLAYS:
+            ov = {"rejected": f"未知分区类型 type={ov['type']}（来自 {ov.get('match')}）"}
+        elif ov:
+            new_type = ov.get("type")
             for key, field in _OVERRIDE_FIELDS.items():
                 if ov.get(key):
                     prof[field] = ov[key]
                     prof["basis"][field] = "owner_note"
-            if ov.get("type") and not ov.get("play"):
-                prof["play"] = PLAYS[ov["type"]]
+            if new_type:
+                partition = (new_type != "数据不足"
+                             and _ge(_v(row, "two_sided_freq"), rules["two_sided_freq"]))
+                prof["flags"] = ["分区受限"] if new_type == "光伏富集" and partition else []
+                if not ov.get("play"):
+                    prof["play"] = PLAYS[new_type]
+                    prof["basis"]["play"] = "inferred"
+                if not ov.get("grade"):
+                    prof["grade"] = _grade(new_type, row, rules, bool(prof["flags"]))
+                    prof["basis"]["grade"] = "inferred"
             for key in ("crowding", "note"):
                 if ov.get(key):
                     prof["basis"][key] = "owner_note"

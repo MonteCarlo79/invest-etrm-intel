@@ -147,3 +147,18 @@ def test_covered_provinces():
         return pd.DataFrame({"province": prov, "ts_cst": ts})
     df = pd.concat([days("山东", 90), days("湖南", 59), days("广东", 90, slots=80), days("蒙西", 60)])
     assert sg.covered_provinces(df, min_days=60, window_days=90) == ["山东", "蒙西"]
+
+
+def test_duplicate_rows_counted_once():
+    """Source PK includes time_order_96 → a (node, instant) pair can repeat; count it once."""
+    prices = _frame({**_ref_nodes(), "n": lambda ts: np.where(ts.hour >= 17, 30.0, 0.0)}, days=2)
+    dup = pd.concat([prices, prices[prices.node_name == "n"]], ignore_index=True)
+    want = sg.compute_signals(prices, None, None, None, DEFAULTS)
+    got = sg.compute_signals(dup, None, None, None, DEFAULTS)
+    pd.testing.assert_frame_equal(got, want)
+    assert _row(got, "n")["days_covered"] == 2
+    # streamed path with the deduplicated reference stays equivalent
+    ref = sg._reference(dup)
+    nodes = sg.stream_node_signals([dup[dup.node_name == "n"], dup[dup.node_name != "n"]], ref, None, DEFAULTS)
+    streamed = sg.finalize_signals({"nodes": nodes, "reference": ref, "congestion": None, "pf": None}, DEFAULTS)
+    pd.testing.assert_frame_equal(streamed, want)

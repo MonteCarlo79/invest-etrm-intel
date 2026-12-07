@@ -113,3 +113,31 @@ def test_override_applies_to_all_matches():
     other = out["甘肃.河西变/750kV.750kVⅠ母"]
     assert other["override"] is None and other["zone_type"] == "平衡"
     assert other["basis"]["zone_type"] == "inferred"
+
+
+def test_type_override_recomputes_grade():
+    sig = pd.DataFrame([_row(node_name=f"x{i}", spread_2h_yuan_mwh=100.0 + i) for i in range(4)])
+    # x3 is 平衡 A (rank 100); owner says 送出受限 without a grade → grade C, inferred
+    out = {p["node_name"]: p for p in cl.classify_province(sig, R, False, [{"match": "x3", "type": "送出受限"}])}
+    p = out["x3"]
+    assert (p["zone_type"], p["play"], p["grade"]) == ("送出受限", "回避套利", "C")
+    assert p["basis"]["zone_type"] == "owner_note" and p["basis"]["grade"] == "inferred"
+
+
+def test_type_override_clears_solar_flag():
+    sig = pd.DataFrame([_row(node_name=f"s{i}", midday_gap=-30, solar_beta=-4, two_sided_freq=0.2,
+                             node_spread=500, spread_2h_yuan_mwh=100.0 + i) for i in range(4)])
+    base = {p["node_name"]: p for p in cl.classify_province(sig, R, False, [])}
+    assert base["s3"]["flags"] == ["分区受限"] and base["s3"]["grade"] == "C"
+    out = {p["node_name"]: p for p in cl.classify_province(sig, R, False, [{"match": "s3", "type": "平衡"}])}
+    p = out["s3"]
+    assert p["zone_type"] == "平衡" and p["flags"] == [] and p["grade"] == "A"   # rank 100 → 平衡 A
+    assert p["play"] == "现货套利"
+
+
+def test_unknown_override_type_rejected_not_raised():
+    sig = pd.DataFrame([_row(node_name="甘肃.庄华变/330kV")])
+    out = cl.classify_province(sig, R, False, [{"match": "庄华变", "type": "火电区", "grade": "A"}])
+    p = out[0]
+    assert p["zone_type"] == "平衡" and p["basis"]["zone_type"] == "inferred"
+    assert set(p["override"]) == {"rejected"} and "火电区" in p["override"]["rejected"]

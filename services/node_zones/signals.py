@@ -6,7 +6,8 @@ Gap = node price − per-interval median of every node priced at that interval.
 
 Production path (``read_province`` → ``finalize_signals``) runs the SAME per-node code
 (``_node_signals``) but never holds a whole province in memory (广东 ≈ 25 M rows over 90 days):
-- the per-interval median comes from SQL (``percentile_cont(0.5)``, identical to pandas' median);
+- the per-interval median comes from SQL (``percentile_cont(0.5)``, identical to pandas' median),
+  after averaging duplicate (node_name, instant) rows exactly as ``_dedup`` does;
 - prices are fetched in node-complete chunks (PK leads with node_name) and reduced per chunk;
 - 蒙西 congestion arrives pre-aggregated per node (mean, share < 0) — ``compute_signals`` accepts
   that shape as well as raw ``(node_name, ts_cst, congestion_price)`` rows.
@@ -45,9 +46,20 @@ def _ts(s: pd.Series) -> pd.Series:
     return pd.to_datetime(s).astype("datetime64[ns]")
 
 
+def _dedup(prices: pd.DataFrame) -> pd.DataFrame:
+    """One price per (node_name, ts_cst): the source PK also carries time_order_96, so a
+    re-labelled slot could repeat an instant. Duplicates are averaged (deterministic; the SQL
+    reference median does the same with GROUP BY node_name, metric_time)."""
+    p = prices.loc[prices["price"].notna(), ["node_name", "ts_cst", "price"]].copy()
+    p["ts_cst"] = _ts(p["ts_cst"])
+    if p.duplicated(["node_name", "ts_cst"]).any():
+        p = p.groupby(["node_name", "ts_cst"], as_index=False, sort=False)["price"].mean()
+    return p
+
+
 def _reference(prices: pd.DataFrame) -> pd.Series:
-    p = prices.dropna(subset=["price"])
-    return p.groupby(_ts(p["ts_cst"]))["price"].median()
+    p = _dedup(prices)
+    return p.groupby("ts_cst")["price"].median()
 
 
 def _solar_gw(solar: pd.DataFrame | None) -> pd.Series | None:
@@ -99,8 +111,7 @@ def _daily_spreads(p: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
 def _node_signals(prices: pd.DataFrame, ref: pd.Series, solar_gw: pd.Series | None,
                   rules: dict) -> pd.DataFrame:
     """Per-node signals that need only the node's own rows plus the province reference."""
-    p = prices.loc[prices["price"].notna(), ["node_name", "ts_cst", "price"]].copy()
-    p["ts_cst"] = _ts(p["ts_cst"])
+    p = _dedup(prices)
     p["gap"] = p["price"] - p["ts_cst"].map(ref)
     p["hour"] = p["ts_cst"].dt.hour
     p["day"] = p["ts_cst"].dt.normalize()
@@ -278,8 +289,9 @@ def read_province(eng, province: str, end: date | None = None, window_days: int 
         prm = {"prov": province, "lo": lo, "hi": hi}
         rng = f"{where}metric_time >= :lo AND metric_time < :hi AND avg_node_price IS NOT NULL"
         ref = pd.read_sql(text(
-            f"SELECT {ts_expr} AS ts_cst, percentile_cont(0.5) WITHIN GROUP "
-            f"(ORDER BY avg_node_price::float8) AS median FROM {table} WHERE {rng} GROUP BY 1"),
+            f"SELECT ts_cst, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS median FROM ("
+            f"SELECT node_name, {ts_expr} AS ts_cst, avg(avg_node_price::float8) AS price "
+            f"FROM {table} WHERE {rng} GROUP BY 1, 2) d GROUP BY 1"),
             conn, params=prm)
         if ref.empty:
             return empty
