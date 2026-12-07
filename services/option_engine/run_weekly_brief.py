@@ -4,7 +4,8 @@
     python -m services.option_engine.run_weekly_brief [--date 2026-12-07]
 
 One pass, stages in order: extract (Stage 2, skipped) → snapshot
-(batch.run_screen in a run_option_batch --screen child process) → signals
+(batch.run_screen in a run_option_batch --screen child process) → zones
+(node zone profiles → marketdata.node_zone_profile) → signals
 (deterministic weekly signal cards) → trading
 (signal-driven action cards + the existing trading sweep) → investment
 (investment sweep + IRR ranking table) → score (Stage 4, skipped) → brief
@@ -40,6 +41,10 @@ from sqlalchemy import text  # noqa: E402
 from services.option_engine.scout import (  # noqa: E402
     scans_investment, scans_signals, scout, store,
 )
+from services.node_zones import classify as nz_classify  # noqa: E402
+from services.node_zones import signals as nz_signals  # noqa: E402
+from services.node_zones import store as nz_store  # noqa: E402
+from shared import zone_rules  # noqa: E402
 from shared.anthropic_client import is_llm_available, make_client  # noqa: E402
 from shared.investment_assumptions import load_from_db  # noqa: E402
 
@@ -55,13 +60,18 @@ SCREEN_CMD = [sys.executable, "-m", "services.option_engine.run_option_batch",
 _SCREEN_DONE_RE = re.compile(r"screen done: (\d+) valued, (\d+) skipped")
 _SNAPSHOT_ASOF_SQL = "SELECT max(asof_date) FROM marketdata.option_value_snapshot"
 
-DEFAULT_STAGES = ("snapshot", "signals", "trading", "investment")
-STAGE_ORDER = ("extract", "snapshot", "signals", "trading", "investment",
+DEFAULT_STAGES = ("snapshot", "zones", "signals", "trading", "investment")
+STAGE_ORDER = ("extract", "snapshot", "zones", "signals", "trading", "investment",
                "score", "brief")
 MAX_SKIPS = 50
 MAX_EVIDENCE_KEYS = 8
 MOVER_PP = 1.0
 TOP_N = 10
+ZONE_TOP_N = 5
+ZONE_CHANGED_MAX = 10
+MENGXI = "蒙西"
+_GRADE_ORDER = {"A": 0, "B": 1, "C": 2}
+_ENTRY_NUM = ("value_rank_pct", "spread_2h_yuan_mwh", "midday_gap", "evening_gap", "night_gap")
 
 _UPSERT = text("""
     INSERT INTO reports.weekly_brief
@@ -270,6 +280,68 @@ def _stage_snapshot(eng, ctx):
     return {"reason": reason, "asof": snap_asof}
 
 
+def _zone_entry(p: dict) -> dict:
+    sig = p.get("signals") or {}
+
+    def num(v):
+        return round(float(v), 1) if _is_num(v) and v == v else None
+    return {"node_name": p["node_name"], "zone_type": p.get("zone_type"),
+            "play": p.get("play"), "grade": p.get("grade"),
+            "value_rank_pct": num(sig.get("value_rank_pct")),
+            "spread_2h_yuan_mwh": num(sig.get("spread_2h_yuan_mwh")),
+            "midday_gap": num(sig.get("midday_gap")),
+            "evening_gap": num(sig.get("evening_gap")),
+            "night_gap": num(sig.get("night_gap"))}
+
+
+def _zone_summary(profiles: list[dict], previous: dict) -> dict:
+    entries = [_zone_entry(p) for p in profiles]
+    counts: dict = {}
+    for e in entries:
+        counts[e["zone_type"]] = counts.get(e["zone_type"], 0) + 1
+    top = sorted(entries, key=lambda e: (_GRADE_ORDER.get(e["grade"], 3),
+                                         -(e["value_rank_pct"] if e["value_rank_pct"] is not None else -1)))
+    bottom = sorted((e for e in entries if e["zone_type"] == "送出受限"),
+                    key=lambda e: (e["night_gap"] is None, e["night_gap"] or 0))
+    changed = [e for e in entries
+               if e["node_name"] in previous and e["grade"] != previous[e["node_name"]]]
+    return {"counts": counts, "top": top[:ZONE_TOP_N], "bottom": bottom[:ZONE_TOP_N],
+            "changed": changed[:ZONE_CHANGED_MAX]}
+
+
+def _stage_zones(eng, ctx):
+    """Per province: read → finalize → classify → upsert. One province failing is
+    a skip; every province failing is a failed stage."""
+    rules = zone_rules.load_rules(eng)
+    provinces = nz_signals.list_provinces(eng, rules["min_days"], rules["window_days"])
+    if not provinces:
+        raise StageFailed("no province with enough price coverage")
+    nodes, asofs, failed = {}, [], 0
+    for prov in provinces:
+        try:
+            parts = nz_signals.read_province(eng, prov, None, rules["window_days"], rules)
+            asof = parts.get("end")
+            if asof is None:
+                raise ValueError("no price data")
+            sig = nz_signals.finalize_signals(parts, rules)
+            profiles = nz_classify.classify_province(
+                sig, rules, prov == MENGXI, zone_rules.load_overrides(eng, prov))
+            previous = nz_store.previous_grades(eng, prov, asof)
+            nz_store.upsert_profiles(eng, prov, asof, profiles, int(rules["window_days"]))
+            nodes[prov] = _zone_summary(profiles, previous)
+            asofs.append(asof)
+        except Exception as exc:
+            failed += 1
+            log.warning("zones %s failed: %s", prov, exc)
+            ctx["skips"].append({"province": prov, "scan_key": "zones",
+                                 "reason": f"{type(exc).__name__}: {exc}"})
+    if not nodes:
+        raise StageFailed(f"all {failed} province(s) failed")
+    ctx["nodes"] = nodes
+    return {"reason": f"{failed} province(s) failed" if failed else None,
+            "asof": max(asofs).isoformat()}
+
+
 def _stage_signals(eng, ctx):
     cands, skips = scans_signals.scan_signals(eng, ctx["run_date"])
     ctx["signal_candidates"] = cands
@@ -361,16 +433,16 @@ def run(eng, run_date: date | None = None, client=None,
             client = None
     ctx = {"run_date": run_date, "week_start": ws, "week_end": we,
            "client": client, "skips": [], "saved": 0, "carried": 0,
-           "signals_saved": [], "signals_carried": [],
+           "signals_saved": [], "signals_carried": [], "nodes": {},
            "trading_saved": [], "trading_carried": [],
            "investment": {"top": [], "movers": [], "dropped": [], "hours_unverified": [],
                           "method_changed": []},
            "asof": {"prices": None, "fundamentals": None, "snapshot": None}}
     st: dict = {"extract": _skipped("Stage 2")}
 
-    fns = {"snapshot": _stage_snapshot, "signals": _stage_signals,
+    fns = {"snapshot": _stage_snapshot, "zones": _stage_zones, "signals": _stage_signals,
            "trading": _stage_trading, "investment": _stage_investment}
-    for name in ("snapshot", "signals", "trading", "investment"):
+    for name in ("snapshot", "zones", "signals", "trading", "investment"):
         if name == "signals":
             # price/fundamental asof once the snapshot stage has (maybe) written
             ctx["asof"] = _asof(eng)
@@ -388,6 +460,7 @@ def run(eng, run_date: date | None = None, client=None,
         "week": {"iso": iso, "start": ws.isoformat(), "end": we.isoformat()},
         "signals": [], "trading": [],
         "investment": ctx["investment"],
+        "nodes": ctx["nodes"],
         "assumptions": {"defaults": assumptions.get("defaults"),
                         "overrides": assumptions.get("overrides"),
                         "source": assumptions.get("source"),

@@ -91,6 +91,7 @@ def stubs(monkeypatch):
                                                    "fundamentals": "2026-12-05",
                                                    "snapshot": "2026-12-07"})
     monkeypatch.setattr(wb, "_write_brief", lambda eng, row: calls["written"].append(row))
+    monkeypatch.setattr(wb, "_stage_zones", lambda eng, ctx: {"reason": None, "asof": "2026-12-06"})
     return calls
 
 
@@ -218,7 +219,8 @@ def test_entry_carries_scan_date_and_direction(stubs, monkeypatch):
 def test_extract_and_score_marked_skipped(stubs):
     row = wb.run(None, RUN_DATE, client=None)
     st = row["stages"]
-    assert list(st) == ["extract", "snapshot", "signals", "trading", "investment", "score", "brief"]
+    assert list(st) == ["extract", "snapshot", "zones", "signals", "trading", "investment",
+                       "score", "brief"]
     assert st["extract"] == {"status": "skipped", "reason": "Stage 2", "asof": None}
     assert st["score"] == {"status": "skipped", "reason": "Stage 4", "asof": None}
 
@@ -371,3 +373,83 @@ def test_run_sweep_returns_card_and_carried_ids(monkeypatch):
     monkeypatch.setattr(scout, "validate_candidate", lambda eng, c: ("pending", {}))
     out = scout.run_sweep(None, "trading", client=None)
     assert out["card_ids"] == [5] and out["carried_ids"] == [9]
+
+
+# ── zones stage ──────────────────────────────────────────────────────────────
+
+import pandas as pd  # noqa: E402
+
+REAL_ZONES = wb._stage_zones      # captured at import, before the fixture stubs it
+
+
+def _prof(name, zt, grade, rank, night=0.0):
+    return {"node_name": name, "zone_type": zt, "play": "p", "grade": grade,
+            "signals": {"value_rank_pct": rank, "spread_2h_yuan_mwh": 123.456, "midday_gap": -1.234,
+                        "evening_gap": 2.0, "night_gap": night}}
+
+
+def _zone_env(monkeypatch, provinces, fail=(), profiles=None, prev=None):
+    stored = []
+    monkeypatch.setattr(wb.zone_rules, "load_rules", lambda eng: {"min_days": 60, "window_days": 90})
+    monkeypatch.setattr(wb.zone_rules, "load_overrides", lambda eng, p: [])
+    monkeypatch.setattr(wb.nz_signals, "list_provinces", lambda eng, md, wd=90: provinces)
+
+    def read(eng, prov, end, wd, rules):
+        if prov in fail:
+            raise RuntimeError("timeout")
+        return {"end": date(2026, 12, 6) if prov == "山东" else date(2026, 12, 5)}
+    monkeypatch.setattr(wb.nz_signals, "read_province", read)
+    monkeypatch.setattr(wb.nz_signals, "finalize_signals", lambda parts, rules: pd.DataFrame())
+    monkeypatch.setattr(wb.nz_classify, "classify_province",
+                        lambda sig, rules, is_m, ov: profiles)
+    monkeypatch.setattr(wb.nz_store, "previous_grades", lambda eng, p, d: prev or {})
+    monkeypatch.setattr(wb.nz_store, "upsert_profiles",
+                        lambda eng, p, d, rows, wd=90: stored.append((p, d, len(rows))) or len(rows))
+    return stored
+
+
+def test_zones_stage_content_shape(stubs, monkeypatch):
+    profiles = [_prof("a", "平衡", "B", 60.0), _prof("b", "平衡", "A", 90.0),
+                _prof("c", "平衡", "A", 95.55), _prof("d", "数据不足", None, None),
+                _prof("e", "送出受限", "C", 5.0, night=-30.0), _prof("f", "送出受限", "C", 6.0, night=-50.0)]
+    stored = _zone_env(monkeypatch, ["山东", "山西"], profiles=profiles, prev={"a": "A", "b": "A"})
+    ctx = {"skips": []}
+    res = REAL_ZONES(None, ctx)
+    assert res == {"reason": None, "asof": "2026-12-06"}
+    assert stored == [("山东", date(2026, 12, 6), 6), ("山西", date(2026, 12, 5), 6)]
+    n = ctx["nodes"]["山东"]
+    assert n["counts"] == {"平衡": 3, "数据不足": 1, "送出受限": 2}
+    assert [e["node_name"] for e in n["top"]] == ["c", "b", "a", "f", "e"]
+    assert n["top"][0] == {"node_name": "c", "zone_type": "平衡", "play": "p", "grade": "A",
+                           "value_rank_pct": 95.5, "spread_2h_yuan_mwh": 123.5, "midday_gap": -1.2,
+                           "evening_gap": 2.0, "night_gap": 0.0}
+    assert [e["node_name"] for e in n["bottom"]] == ["f", "e"]
+    assert [e["node_name"] for e in n["changed"]] == ["a"]
+
+
+def test_zones_failure_isolated(stubs, monkeypatch):
+    profiles = [_prof("a", "平衡", "B", 60.0)]
+    stored = _zone_env(monkeypatch, ["山东", "山西"], fail=("山西",), profiles=profiles)
+    st, ctx = {}, {"skips": []}
+    wb._run_stage(st, "zones", lambda: REAL_ZONES(None, ctx))
+    assert st["zones"] == {"status": "ok", "reason": "1 province(s) failed", "asof": "2026-12-06"}
+    assert [s[0] for s in stored] == ["山东"] and list(ctx["nodes"]) == ["山东"]
+    assert ctx["skips"][0]["province"] == "山西" and "timeout" in ctx["skips"][0]["reason"]
+    # all fail → stage failed, brief still written
+    _zone_env(monkeypatch, ["山东", "山西"], fail=("山东", "山西"), profiles=profiles)
+    monkeypatch.setattr(wb, "_stage_zones", REAL_ZONES)
+    row = wb.run(None, RUN_DATE, client=None)
+    assert row["stages"]["zones"] == {"status": "failed", "reason": "all 2 province(s) failed",
+                                      "asof": None}
+    assert row["stages"]["signals"]["status"] == "ok" and row["stages"]["brief"]["status"] == "ok"
+    assert row["content"]["nodes"] == {} and len(stubs["written"]) == 1
+
+
+def test_dockerfile_copies_node_zones():
+    df = (ROOT / "apps/deal_structurer/Dockerfile").read_text(encoding="utf-8")
+    assert "COPY services/node_zones/ ./services/node_zones/" in df
+    assert ("COPY db/ddl/marketdata/node_zone_profile.sql "
+            "./db/ddl/marketdata/node_zone_profile.sql") in df
+    ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "!services/node_zones/" in ignore
+    assert "!db/ddl/marketdata/node_zone_profile.sql" in ignore

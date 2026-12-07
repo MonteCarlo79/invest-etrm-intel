@@ -141,6 +141,8 @@ apps/bess-inner-mongolia/
 !db/ddl/marketdata/option_opportunity_cards.sql
 !db/ddl/marketdata/option_opportunity_cards_kind_migration.sql
 !db/ddl/reports/weekly_brief.sql
+!services/node_zones/
+!db/ddl/marketdata/node_zone_profile.sql
 
 # mengxi-dashboard attribution revival (batch + daily attribution)
 !services/decision_models/
