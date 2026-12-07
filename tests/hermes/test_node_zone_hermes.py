@@ -69,3 +69,73 @@ def test_mirror_reads_existing_rules_and_fails_unconfirmed(monkeypatch):
     assert ups == [] and json.loads(dict(sets)["zone_rules"])["min_days"] == 40
     job, ups, sets = _setup(monkeypatch, _Graph(FILES, rules="---\n---\n"), confirm=False)
     assert job.mirror_zone_notes("postgresql://x")["status"] == "failed"
+
+
+# ── Task 5: brief 节点 section + vault notes ─────────────────────────────────
+from datetime import date
+
+from services.hermes import node_zone_notes as nzn
+from services.hermes import weekly_brief as wb
+from tests.hermes.test_weekly_brief_delivery import _row, _stages
+
+
+def _entry(name, zt="平衡", grade="A", **kw):
+    e = {"node_name": name, "zone_type": zt, "play": "p", "grade": grade, "value_rank_pct": 90.0,
+         "spread_2h_yuan_mwh": 120.0, "midday_gap": -1.0, "evening_gap": 2.0, "night_gap": -3.0}
+    e.update(kw)
+    return e
+
+
+def _nodes(n=1):
+    out = {}
+    for i in range(n):
+        out[f"省{i}"] = {"counts": {"送出受限": 2, "光伏富集": 3, "平衡": 5},
+                         "grades": {"A": 4, "B": 3, "C": 1},
+                         "top": [_entry("n1")], "bottom": [_entry("n2", "送出受限", "C")],
+                         "changed": [_entry("n3", grade="B", prev_grade="A")]}
+    return out
+
+
+def _brow(nodes, **stage_over):
+    zones = stage_over.get("zones", {"status": "ok", "reason": None, "asof": "2026-12-06"})
+    r = _row(stages=_stages(zones=zones))
+    r["content"]["nodes"] = nodes
+    return r
+
+
+def _card_text(card):
+    return card["elements"][0]["text"]["content"]
+
+
+def test_card_nodes_section():
+    t = _card_text(wb.build_card(_brow(_nodes(10))))
+    assert "节点（10 省）" in t
+    assert "省0：A 4 · B 3 · C 1 · 送出受限 2 · 光伏富集 3" in t
+    assert "省8：" not in t and "另 2 省见笔记" in t
+    assert t.count("\n变动：") == 5
+    assert "变动：省0 n3 A→B" in t
+
+
+def test_card_nodes_failed_stage():
+    r = _brow({}, zones={"status": "failed", "reason": "table missing", "asof": None})
+    assert "⚠️ zones：table missing" in _card_text(wb.build_card(r))
+    r = _brow({}, zones={"status": "skipped", "reason": "not requested", "asof": None})
+    assert "⏭ zones：not requested" in _card_text(wb.build_card(r))
+
+
+def test_vault_note_render():
+    txt = nzn.render_province_note("省0", _nodes()["省0"], "2026-12-06")
+    assert txt.startswith("---\nnote_type: node_zones\nprovince: 省0\nasof: 2026-12-06\nreview_status: draft\n---")
+    assert "| 送出受限 | 2 |" in txt and "n1" in txt and "n2" in txt and "A→B" in txt
+    assert "[[zones/省0-电网分区]]" in txt and "[[provinces/省0]]" in txt
+    assert "接入容量与备案排队：无数据" in txt
+
+
+def test_vault_note_written_per_province(monkeypatch):
+    ups = []
+    from services.knowledge_pool import vault_writer as vw
+    monkeypatch.setattr(vw, "_upload_item", lambda a, f, t, **k: ups.append((a, f)) or {"path": f})
+    assert nzn.write_province_notes(_brow(_nodes(2))) is None
+    assert ups == [("nodes", "省0-节点分区.md"), ("nodes", "省1-节点分区.md")]
+    monkeypatch.setattr(vw, "_upload_item", lambda *a, **k: None)
+    assert nzn.write_province_notes(_brow(_nodes(2)))

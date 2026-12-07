@@ -205,6 +205,30 @@ def _sections(row: dict, cap: int | None, link) -> list[tuple[str, list[str]]]:
                 lines.append("口径更新的格子：" + "、".join(_hours_entry_name(h, link) for h in mc))
     out.append((title("投资机会", "investment"), lines))
 
+    nodes = c.get("nodes") or {}
+    zs = st.get("zones") or {}
+    if nodes or zs:
+        zl = _failed(st, "zones")
+        if zl:
+            lines = [zl]
+        elif zs.get("status") == "skipped":
+            lines = [f"⏭ zones：{zs.get('reason') or '已跳过'}"]
+        else:
+            lines = warned("zones")
+            shown = list(nodes.items())[:cap] if cap is not None else list(nodes.items())
+            for prov, d in shown:
+                g, k = d.get("grades") or {}, d.get("counts") or {}
+                lines.append(f"{link(prov)}：A {g.get('A', 0)} · B {g.get('B', 0)} · C {g.get('C', 0)}"
+                             f" · 送出受限 {k.get('送出受限', 0)} · 光伏富集 {k.get('光伏富集', 0)}")
+            if len(nodes) > len(shown):
+                lines.append(f"另 {len(nodes) - len(shown)} 省见笔记")
+            chg = [f"变动：{prov} {e.get('node_name')} {e.get('prev_grade') or '—'}→{e.get('grade') or '—'}"
+                   for prov, d in nodes.items() for e in d.get("changed") or []]
+            lines += chg[:5] if cap is not None else chg
+            if not nodes:
+                lines.append("本周无节点分区结果")
+        out.append((f"节点（{len(nodes)} 省）", lines))
+
     a = c.get("assumptions") or {}
     if a.get("source") == "vault":
         src = f"假设来源：笔记（{a.get('note_asof') or '—'}）"
@@ -358,6 +382,15 @@ def send_weekly_brief(pg_url: str, feishu, owner_open_id: str) -> str:
                 note_error = getattr(vw, "last_error", None) or "unknown"
         except Exception as exc:
             note_error = f"{type(exc).__name__}: {exc}"[:300]
+
+        try:
+            from services.hermes.node_zone_notes import write_province_notes
+            nz_err = write_province_notes(row)
+        except Exception as exc:
+            nz_err = f"节点笔记写入失败：{type(exc).__name__}: {exc}"[:300]
+        if nz_err:
+            logger.warning("[weekly_brief] %s", nz_err)
+            note_error = f"{note_error}；{nz_err}" if note_error else nz_err
 
         card = build_card(row, note_error)
         fallback = "\n\n".join([_title(row)] + [f"{t}\n" + "\n".join(l) for t, l in _sections(row, _CAP, lambda p: p)]

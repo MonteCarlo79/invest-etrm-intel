@@ -305,9 +305,10 @@ def _zone_summary(profiles: list[dict], previous: dict) -> dict:
                                          -(e["value_rank_pct"] if e["value_rank_pct"] is not None else -1)))
     bottom = sorted((e for e in entries if e["zone_type"] == "送出受限"),
                     key=lambda e: (e["night_gap"] is None, e["night_gap"] or 0))
-    changed = [e for e in entries
+    changed = [{**e, "prev_grade": previous[e["node_name"]]} for e in entries
                if e["node_name"] in previous and e["grade"] != previous[e["node_name"]]]
-    return {"counts": counts, "top": top[:ZONE_TOP_N], "bottom": bottom[:ZONE_TOP_N],
+    grades = {g: sum(1 for e in entries if e["grade"] == g) for g in ("A", "B", "C")}
+    return {"counts": counts, "grades": grades, "top": top[:ZONE_TOP_N], "bottom": bottom[:ZONE_TOP_N],
             "changed": changed[:ZONE_CHANGED_MAX]}
 
 

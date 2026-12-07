@@ -1,0 +1,58 @@
+"""Per-province node zone notes (knowledge/nodes/<省>-节点分区.md) from a weekly_brief row."""
+from __future__ import annotations
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+NOTES_AREA = "nodes"
+
+
+def _f(v) -> str:
+    return "—" if v is None else f"{float(v):.1f}"
+
+
+def _rows(entries) -> list[str]:
+    head = ["| 节点 | 类型 | 打法 | 评级 | 价值分位 | 2h价差 | 午间差 | 晚峰差 | 夜间差 |",
+            "|---|---|---|---|---|---|---|---|---|"]
+    return head + [
+        f"| {e.get('node_name')} | {e.get('zone_type')} | {e.get('play') or '—'} | {e.get('grade') or '—'} "
+        f"| {_f(e.get('value_rank_pct'))} | {_f(e.get('spread_2h_yuan_mwh'))} | {_f(e.get('midday_gap'))} "
+        f"| {_f(e.get('evening_gap'))} | {_f(e.get('night_gap'))} |" for e in entries]
+
+
+def render_province_note(prov: str, data: dict, asof: str) -> str:
+    out = ["---", "note_type: node_zones", f"province: {prov}", f"asof: {asof}",
+           "review_status: draft", "---", "", f"# {prov} 节点分区", "",
+           "## 分区计数", "", "| 类型 | 节点数 |", "|---|---|"]
+    out += [f"| {k} | {v} |" for k, v in (data.get("counts") or {}).items()]
+    g = data.get("grades") or {}
+    out += ["", "评级：" + " · ".join(f"{k} {g.get(k, 0)}" for k in "ABC"), ""]
+    for title, key in (("评级最高节点", "top"), ("送出受限节点", "bottom")):
+        out += [f"## {title}", ""] + (_rows(data.get(key) or []) if data.get(key) else ["无"]) + [""]
+    out += ["## 评级变动", ""]
+    ch = data.get("changed") or []
+    out += [f"- {e.get('node_name')} {e.get('prev_grade') or '—'}→{e.get('grade') or '—'}" for e in ch] or ["无"]
+    out += ["", f"相关：[[zones/{prov}-电网分区]] · [[provinces/{prov}]]", "",
+            "接入容量与备案排队：无数据", ""]
+    return "\n".join(out)
+
+
+def write_province_notes(row: dict) -> str | None:
+    """Write one note per province in content['nodes']. Never raises; returns an error
+    string naming the failed provinces, or None."""
+    nodes = (row.get("content") or {}).get("nodes") or {}
+    if not nodes:
+        return None
+    from services.knowledge_pool import vault_writer as vw
+    asof = ((row.get("stages") or {}).get("zones") or {}).get("asof") or str(row.get("week_end") or "")
+    failed = []
+    for prov, data in nodes.items():
+        try:
+            item = vw._upload_item(NOTES_AREA, f"{prov}-节点分区.md", render_province_note(prov, data, asof))
+            if item is None:
+                failed.append(f"{prov}（{getattr(vw, 'last_error', None) or 'unknown'}）")
+        except Exception as exc:
+            logger.warning("[node_zone_notes] %s failed: %s", prov, exc)
+            failed.append(f"{prov}（{type(exc).__name__}）")
+    return ("节点笔记写入失败：" + "、".join(failed))[:300] if failed else None

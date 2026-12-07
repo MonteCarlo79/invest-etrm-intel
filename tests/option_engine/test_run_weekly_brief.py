@@ -426,6 +426,8 @@ def test_zones_stage_content_shape(stubs, monkeypatch):
                            "evening_gap": 2.0, "night_gap": 0.0}
     assert [e["node_name"] for e in n["bottom"]] == ["f", "e"]
     assert [e["node_name"] for e in n["changed"]] == ["a"]
+    assert n["changed"][0]["prev_grade"] == "A"
+    assert n["grades"] == {"A": 2, "B": 1, "C": 2}
 
 
 def test_zones_failure_isolated(stubs, monkeypatch):
