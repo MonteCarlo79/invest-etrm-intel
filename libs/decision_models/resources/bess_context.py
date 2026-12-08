@@ -431,8 +431,9 @@ def load_asset_metadata(
             SELECT compensation_yuan_per_mwh
             FROM core.asset_monthly_compensation
             WHERE asset_code = %(asset_code)s
-              AND effective_month = %(effective_month)s
+              AND effective_month <= %(effective_month)s
               AND active_flag = TRUE
+            ORDER BY effective_month DESC
             LIMIT 1
         """
         df, err = _run_query_safe(
