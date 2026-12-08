@@ -1030,3 +1030,23 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 **In progress:** none on the platform.
 **Decisions made:** remove the skip rather than add a bypass flag — price upserts are idempotent and the nightly run never hit the check.
 **Next session:** Feishu/Telegram trigger backfills still compute only ols_rt_time_v1 and naive_rt_ar17 (lingfeng entrypoint.py), not the default ols_fundamentals_v1.
+
+## Session Summary, 2026-12-07 → 2026-12-08 (incremental dossiers, December 系统运行费, 136 机制竞价 collection + auto-scraping)
+**Worked on:** Fix the weekly dossier drafts, restore December 系统运行费 actuals, and build a cumulative 136 机制竞价 results collection with daily auto-collection.
+**Completed:**
+- **Incremental dossier drafts** (833c2ffb, hermes v20261208/td:231): weekly drafts read only new KB docs; model proposes add/replace changes, code applies them (🆕 markers, rest verbatim), numbers checked vs source (「⚠️数字未在原文中找到」), weekly mode never writes the live note on a failed read (贵州 had been overwritten by a transient OneDrive read failure — restored via OneDrive version 3.0). Sunday 12-06 full-rewrite drafts moved to `_drafts/_superseded/`; 20 incremental drafts dated 12-08 await 采纳.
+- **December 系统运行费:** stored values were 2026-06-30 Excel forecasts; monthly job never worked (Sogou broken; source misnamed). Owner link → Mac fetch + ECS vision → 32 provinces written (浙江 0.042880 read from the 国网浙江 公告; 上海 0.002608 from text); 贵州 unpublished. Backup province_sysopfee_monthly_bak_20261208.
+- **136 机制竞价:** `topics/136机制竞价结果.md` (vault only) — 国网汇总表 (KB #10554) + official notices + 44 智汇光伏 articles (owner links) → 28 provinces with results, 24 with 竞价通告 tables; articles KB-ingested. Scripts in scripts/knowledge/.
+- **Auto-collection LIVE** (074486bf, hermes v20261208-mech/td:233): news_screener hook → mech_auction → vault data JSON + note rebuild + Feishu. news_sources id 29 fixed: 智汇光伏 (was 智慧光伏), biz_id MjM5MDMwMDI1MA==, daily.
+**In progress:**
+- 20 incremental dossier drafts (12-08) awaiting owner 采纳 (21 bullets number-flagged).
+- 136 note gaps: 蒙西/蒙东 none; 云南/贵州/海南 partial; 3 cross-province analysis articles' image tables unread.
+**Decisions made:**
+- Weekly dossier updates are incremental only; full rebuild just for first builds.
+- NotebookLM not adopted as core (confidentiality, one-way silo); optional for public material only.
+- 机制竞价 data stored as vault JSON (no DB schema change).
+**Next session:**
+- `_discover_wechat_paginated` (Sogou backfill path) still uses the old `ul.news-list` parser — finds nothing; small fix + deploy.
+- ECR tag collisions with parallel sessions: use purpose-suffixed tags, FROM live digest, verify running digest (memory feedback_ecr_tag_collision).
+- Hermes log group /ecs/bess-platform keeps only 7 days.
+- Still open from before: LingFeng placeholder-day retry; strategy_experiments pooled capture; RDS password in CloudWatch logs; newer 景融 exports for 福建/浙江.
