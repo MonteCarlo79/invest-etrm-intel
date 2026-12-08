@@ -52,6 +52,25 @@ def capture_text(theo, cap, days) -> str:
     return base + f"捕获率 {_num(cap, 2)}（Σ实现/Σ理论，ols_fundamentals_v1，{days} 天）"
 
 
+def cap_comp_text(conf, draft) -> str:
+    """conf/draft: (rate, peak_hours, effective_date, source) or None. Rates < 1 are 元/kWh discharge
+    compensation; otherwise 元/kW·年 capacity price, shown with 顶峰时长 and the 4h equivalent
+    rate × min(4, h) / h (capacity_stack's formula, before any 供需系数)."""
+    def one_(r):
+        rate, h = float(r[0]), (float(r[1]) if r[1] is not None else None)
+        if rate < 1:
+            return f"{rate:g} 元/kWh（放电量补偿）"
+        if not h:
+            return f"{rate:g} 元/kW·年，顶峰时长未明确"
+        return f"{rate:g} 元/kW·年，顶峰时长 {h:g}h（4h 折算 {round(rate * min(4.0, h) / h, 1):g}，未含供需系数）"
+    parts = []
+    if conf:
+        parts.append(one_(conf))
+    if draft and not (conf and float(draft[0]) == float(conf[0]) and draft[1] == conf[1]):
+        parts.append("征求意见：" + one_(draft))
+    return "；".join(parts)
+
+
 def data_snapshot(province: str, pg_url: str) -> str:
     """Deterministic database facts (no LLM)."""
     import psycopg2
@@ -86,13 +105,18 @@ def data_snapshot(province: str, pg_url: str) -> str:
                      AND date > current_date - 30""", (province,))
         if r and r[0]:
             rows.append(("4h储能套利（近30天）", capture_text(r[1], r[2], r[3]), f"bess_capture_daily，截至 {r[0]}"))
-        r = one("""SELECT effective_date, cap_comp_yuan_kw, peak_duration_hours, status, notes
-                   FROM marketdata.province_cap_comp
-                   WHERE (province = %s OR province LIKE %s) AND cap_comp_yuan_kw IS NOT NULL
-                   ORDER BY effective_date DESC, notes IS NULL LIMIT 1""", (province, f"%（{province}）"))
-        if r:
-            rows.append(("容量补偿", f"{_num(r[1], 4)}（单位见来源：元/kW·年 或 元/kWh 放电补偿）"
-                         + (f"；{r[4]}" if r[4] else ""), f"province_cap_comp，生效 {r[0]}，{r[3]}"))
+        # Capacity compensation: latest CONFIRMED row (what revenue calcs use) + any newer 征求意见 draft.
+        names = [province, f"内蒙古（{province}）"] + (["河北"] if province == "河北南网" else [])
+        cap_sql = """SELECT cap_comp_yuan_kw, peak_duration_hours, effective_date, source
+                     FROM marketdata.province_cap_comp
+                     WHERE province = ANY(%s) AND cap_comp_yuan_kw IS NOT NULL AND status = %s
+                     ORDER BY effective_date DESC, ingested_at DESC LIMIT 1"""
+        conf, draft = one(cap_sql, (names, "confirmed")), one(cap_sql, (names, "draft"))
+        if draft and conf and draft[2] <= conf[2]:
+            draft = None
+        if conf or draft:
+            src = ", ".join(f"{k} {r[2]}（{(r[3] or '')[:24]}）" for k, r in (("confirmed", conf), ("draft", draft)) if r)
+            rows.append(("容量补偿", cap_comp_text(conf, draft), f"province_cap_comp：{src}"))
         r = one("""SELECT effective_date, fr_price_yuan_kw_h, fr_pool_billion_yuan, status
                    FROM marketdata.province_fr_market WHERE province = %s
                    ORDER BY effective_date DESC LIMIT 1""", (province,))

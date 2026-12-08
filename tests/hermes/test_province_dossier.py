@@ -108,3 +108,15 @@ def test_related_footer_idempotent_and_mengxi_extras():
 def test_capture_text_low_theoretical():
     assert "无实质套利空间" in pd.capture_text(36.0, -0.27, 27) and "-0.27" not in pd.capture_text(36.0, -0.27, 27)
     assert "捕获率 0.83" in pd.capture_text(236.0, 0.83, 28)
+
+
+def test_cap_comp_text_capacity_price_with_peak_hours_and_draft():
+    t = pd.cap_comp_text((330, 6, "2026-01-01", "x"), None)
+    assert "330 元/kW·年" in t and "顶峰时长 6h" in t and "4h 折算 220，未含供需系数" in t
+    t = pd.cap_comp_text((0.28, None, "2026-01-01", "x"), (165, 4, "2026-12-01", "CNESA"))
+    assert "0.28 元/kWh（放电量补偿）" in t and "征求意见：165 元/kW·年，顶峰时长 4h（4h 折算 165，未含供需系数）" in t
+    assert pd.cap_comp_text(None, (343, None, "2026-12-01", "CNESA")).startswith("征求意见：343 元/kW·年，顶峰时长未明确")
+
+
+def test_identical_draft_suppressed():
+    assert "征求意见" not in pd.cap_comp_text((165, 6, "2026-01-01", "a"), (165, 6, "2026-12-01", "b"))
