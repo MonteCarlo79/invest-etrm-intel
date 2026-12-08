@@ -193,6 +193,7 @@ def test_read_province_single_window_scan_for_names_and_reference(monkeypatch):
     assert len(out["reference"]) == 4
     assert not any("SELECT DISTINCT node_name" in q for q in queries)
     assert sum("percentile_cont" in q for q in queries) == 1
+    assert any("SET LOCAL enable_seqscan = off" in q for q in queries)   # 辽宁 planner misestimate
 
 
 def test_covered_from_counts():
@@ -247,6 +248,7 @@ def test_list_provinces_per_market_scans(monkeypatch):
     assert all("market_name = :prov" in s for s, p in per_market if "prov" in p)
     assert sum("md_mengxi_nodal_price_96_filled" in s for s in sqls) == 1
     assert sum("SET LOCAL statement_timeout" in s for s in sqls) == 4
+    assert sum("SET LOCAL enable_seqscan = off" in s for s in sqls) == 3   # every per-market scan
 
 
 def test_list_provinces_one_market_fails(monkeypatch, caplog):

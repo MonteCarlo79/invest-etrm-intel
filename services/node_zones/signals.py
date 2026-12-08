@@ -292,6 +292,9 @@ def read_province(eng, province: str, end: date | None = None, window_days: int 
     table, ts_expr, where = _MENGXI if province == MENGXI else _NODAL
     with eng.connect() as conn:
         conn.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
+        # The planner misestimates per-market rows (辽宁 → full 148 GB seq scan); force the
+        # (market_name, metric_time) index for this read.
+        conn.execute(text("SET LOCAL enable_seqscan = off"))
         end = end or _latest_date(conn, province)
         empty = {"nodes": pd.DataFrame(columns=["node_name"]), "reference": pd.Series(dtype=float),
                  "solar": None, "congestion": None, "pf": None, "end": end}
@@ -393,6 +396,7 @@ def list_provinces(eng, min_days: int, window_days: int = 90) -> list[str]:
         try:
             with eng.connect() as conn:
                 conn.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
+                conn.execute(text("SET LOCAL enable_seqscan = off"))
                 df = pd.read_sql(text(sql), conn, params=params)
         except Exception as e:
             _log.warning("list_provinces: skipping %s (%s)", prov, e)
