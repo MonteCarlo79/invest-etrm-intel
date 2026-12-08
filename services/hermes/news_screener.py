@@ -1541,6 +1541,13 @@ def screen_news_sources(
                     except Exception as exc:
                         logger.warning("sysopfee article hook failed for %s: %s",
                                        art.get("url", "")[:80], exc)
+                    # 136 机制竞价: results/notices → vault topics/136机制竞价结果.md + Feishu.
+                    try:
+                        from services.hermes.mech_auction import process_article as _mech
+                        _mech(art, api_key=api_key, feishu=feishu, owner_open_id=owner_open_id)
+                    except Exception as exc:
+                        logger.warning("mech_auction hook failed for %s: %s",
+                                       art.get("url", "")[:80], exc)
 
                 all_results.append({
                     "title": art["title"],
