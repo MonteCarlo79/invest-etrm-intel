@@ -47,6 +47,7 @@ COPY db/ddl/marketdata/deal_committee.sql ./db/ddl/marketdata/deal_committee.sql
 COPY db/ddl/marketdata/option_value_snapshot.sql ./db/ddl/marketdata/option_value_snapshot.sql
 COPY db/ddl/marketdata/option_opportunity_cards.sql ./db/ddl/marketdata/option_opportunity_cards.sql
 COPY db/ddl/marketdata/option_opportunity_cards_kind_migration.sql ./db/ddl/marketdata/option_opportunity_cards_kind_migration.sql
+COPY db/ddl/marketdata/node_zone_profile.sql ./db/ddl/marketdata/node_zone_profile.sql
 COPY db/ddl/reports/weekly_brief.sql ./db/ddl/reports/weekly_brief.sql
 COPY services/knowledge_pool/  ./services/knowledge_pool/
 # headless agents dispatched via services.hermes.market_agent_bridge
@@ -55,6 +56,7 @@ COPY services/market_fundamentals/ ./services/market_fundamentals/
 COPY services/bess_map/        ./services/bess_map/
 # option-value engine (screen tab + option agent tools)
 COPY services/option_engine/   ./services/option_engine/
+COPY services/node_zones/ ./services/node_zones/
 COPY services/mengxi_trading/  ./services/mengxi_trading/
 COPY services/asset_risk/      ./services/asset_risk/
 COPY services/retail_risk/     ./services/retail_risk/
