@@ -177,8 +177,10 @@ resource "aws_db_instance" "pg" {
   engine                       = "postgres"
   engine_version               = "18.3"
   instance_class               = var.db_instance_class
-  allocated_storage            = 100
+  allocated_storage            = 400     # 2026-12-08: 281 -> 400 GB; gp3 >= 400 GB gives 12000 IOPS / 500 MB/s baseline (was 3000 / 125)
   storage_type                 = "gp3"   # was gp2; gp3 saves ~$1.90/month, same 3000 IOPS, in-place change
+  iops                         = 12000   # gp3 >= 400 GB: included baseline (minimum allowed)
+  storage_throughput           = 500     # MB/s, included baseline at >= 400 GB
   db_name                      = var.db_name
   username                     = var.db_username
   password                     = var.db_password
