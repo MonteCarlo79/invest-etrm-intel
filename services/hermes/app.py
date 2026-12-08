@@ -111,6 +111,7 @@ def _digest_spot_kb_docs(api_key: str, limit: int = 30) -> int:
 from shared.usage_meter import with_usage_tag as _with_usage_tag
 from services.hermes.investment_assumptions_job import _mirror_investment_assumptions
 from services.hermes.zone_rules_job import mirror_zone_notes
+from services.hermes.mengxi_pnl_notes import write_mengxi_pnl_notes
 
 
 # ── Library v1: default document ingest + nightly librarian ──────────────────
@@ -1041,6 +1042,17 @@ def create_app() -> FastAPI:
             hour=18, minute=55,
             kwargs={"pg_url": _mengxi_pg_url},
             id="zone_rules_mirror",
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+
+        # 蒙西储能 P&L notes (看板 + 日报) → vault trading/蒙西储能: 01:00 UTC (09:00 Beijing).
+        scheduler.add_job(
+            _with_usage_tag("mengxi_pnl")(write_mengxi_pnl_notes),
+            "cron",
+            hour=1, minute=0,
+            kwargs={"pg_url": _mengxi_pg_url},
+            id="mengxi_pnl_notes",
             max_instances=1,
             misfire_grace_time=3600,
         )
