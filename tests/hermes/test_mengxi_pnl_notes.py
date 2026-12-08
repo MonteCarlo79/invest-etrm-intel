@@ -167,3 +167,46 @@ def test_partial_upload_reported(monkeypatch):
     assert res["ok"] is False and res["written"] == ["trading/蒙西储能/看板.md"]
     assert f"{END.isoformat()}.md" in res["error"]
     assert all(c[2] == "replace" for c in calls)
+
+
+# ── 2026-12-08: exchange-cleared rung (ranking-report basis) + 实际执行 label ──
+
+def test_exchange_daily_matches_ranking_basis():
+    agg = pd.DataFrame([
+        {"trade_date": END, "plant_name": "旭纯哈乐储能电站", "discharge_rev": 1_140_512.0,
+         "charge_cost": 1_033_184.5, "discharge_mwh": 3_525.5},
+        {"trade_date": END, "plant_name": "旭纯哈乐储能电站二", "discharge_rev": 1_140_512.0,
+         "charge_cost": 1_033_184.5, "discharge_mwh": 3_525.5},
+    ])
+    rates = [("wuchuan", date(2026, 8, 1), 280.0)]
+    out = mp.exchange_daily(agg, rates)
+    row = out[(out.asset_code == "wuchuan") & (out.trade_date == END)].iloc[0]
+    assert row["exchange_cleared_pnl"] == pytest.approx(2_281_024 - 2_066_369 + 7_051 * 280)
+
+
+def test_comp_rate_latest_effective_default_350():
+    rates = [("alashan", date(2026, 7, 1), 280.0)]
+    assert mp.comp_rate(rates, "alashan", date(2026, 12, 4)) == 280.0
+    assert mp.comp_rate(rates, "alashan", date(2026, 6, 30)) == 350.0
+    assert mp.comp_rate(rates, "suyou", date(2026, 12, 4)) == 350.0
+
+
+def test_dashboard_labels_actual_and_exchange_rung():
+    df = _frame()
+    df["exchange_cleared_pnl"] = 250_000.0
+    txt = mp.render_dashboard(df, NAMES, END, END)
+    assert "出清实收" not in txt
+    assert "| 站 | 实际执行 |" in txt
+    assert "| 申报 | 中标出清 | 实际执行 |" in txt
+    assert "| 景蓝乌尔图 |" in txt and "25.0" in txt        # exchange rung shown in 万元
+    assert "口径" in txt
+
+
+def test_load_frame_queries_only_attribution_columns(monkeypatch):
+    seen = {}
+    class _C:
+        def close(self): pass
+    monkeypatch.setattr(mp, "_connect", lambda pg: _C())
+    monkeypatch.setattr(mp.pd, "read_sql", lambda sql, conn, params=None: seen.setdefault("sql", sql) and pd.DataFrame())
+    mp.load_frame("pg")
+    assert "exchange_cleared_pnl" not in seen["sql"] and "cleared_actual_pnl" in seen["sql"]
