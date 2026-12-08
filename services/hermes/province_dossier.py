@@ -270,31 +270,204 @@ def _dossier_updated(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-def new_kb_docs_since(province: str, since: str, pg_url: str) -> int:
-    """Active KB documents about `province` created after `since` (YYYY-MM-DD)."""
+def new_kb_docs(province: str, since: str, pg_url: str) -> list[tuple]:
+    """Active KB documents about `province` created after `since` (YYYY-MM-DD): (id, title, created date)."""
     import psycopg2
     like = f"%{province}%"
     with psycopg2.connect(pg_url, options="-c statement_timeout=20000") as c, c.cursor() as cur:
-        cur.execute("""SELECT count(*) FROM staging.spot_knowledge_docs
+        cur.execute("""SELECT id, coalesce(title, file_name), created_at::date FROM staging.spot_knowledge_docs
                        WHERE active AND created_at > %s::date + 1
-                         AND (province = %s OR title ILIKE %s OR file_name ILIKE %s OR source_name ILIKE %s)""",
+                         AND (province = %s OR title ILIKE %s OR file_name ILIKE %s OR source_name ILIKE %s)
+                         AND coalesce(title, file_name) NOT LIKE '%%归档%%'
+                       ORDER BY created_at LIMIT 40""",
                     (since, province, like, like, like))
-        return cur.fetchone()[0]
+        return cur.fetchall()
+
+
+def new_doc_excerpts(docs: list[tuple], pg_url: str, max_chars: int = 16000) -> str:
+    """Text of the new documents (first chunks of each), headed by title and intake date."""
+    import psycopg2
+    per_doc = max(1500, max_chars // max(1, len(docs)))
+    parts = []
+    with psycopg2.connect(pg_url, options="-c statement_timeout=20000") as c, c.cursor() as cur:
+        for doc_id, title, created in docs:
+            cur.execute("""SELECT chunk_text FROM staging.spot_knowledge_chunks WHERE doc_id = %s
+                           ORDER BY page_no NULLS FIRST, chunk_index LIMIT 12""", (doc_id,))
+            text = re.sub(r"\s+", " ", " ".join(r[0] or "" for r in cur.fetchall())).strip()
+            if text:
+                parts.append(f"### 《{(title or '')[:80]}》（入库 {created}）\n{text[:per_doc]}")
+    out = "\n\n".join(parts)
+    return out[:max_chars]
+
+
+_CHANGE_TOOL = {
+    "name": "submit_changes",
+    "description": "提交对省份市场档案的增量修改（只针对新资料带来的新事实）。",
+    "input_schema": {
+        "type": "object",
+        "properties": {"changes": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "qid": {"type": "string", "description": "主题编号，如 Q7"},
+                "action": {"type": "string", "enum": ["add", "replace"]},
+                "old_bullet": {"type": "string", "description": "replace 时：档案中被取代的要点原文（不含开头的「- 」），逐字复制"},
+                "new_bullet": {"type": "string", "description": "新要点，末尾注明来源：（《文档名》，入库 YYYY-MM-DD）"},
+            },
+            "required": ["qid", "action", "new_bullet"],
+        }}},
+        "required": ["changes"],
+    },
+}
+
+_CHANGE_SYSTEM = """你在维护{prov}的电力市场档案。下面先给出现行档案，再给出自上次更新以来新入库的资料原文。
+只依据新资料原文，找出档案里尚未包含的新事实（具体数字、机制、时点、政策变化），用 submit_changes 提交：
+- add：在对应主题 Q1–Q16 下新增一条要点；
+- replace：新资料明确更新或推翻了档案某条要点时，给出被取代要点的逐字原文与新要点。
+规则：只写新资料中明确出现的事实，数字照抄不推算；档案已有的内容不要重复、不要改写措辞；
+每条新要点末尾注明来源（《文档名》，入库 日期）；新资料没有带来新事实时提交空列表。"""
+
+
+def propose_changes(live: str, excerpts: str, province: str, api_key: str) -> list[dict]:
+    from shared.anthropic_client import make_client
+    body = re.sub(r"\A---\n.*?\n---\n", "", live, flags=re.S)
+    resp = make_client(api_key).messages.create(
+        model="claude-sonnet-4-6", max_tokens=8000,
+        system=_CHANGE_SYSTEM.format(prov=province),
+        tools=[_CHANGE_TOOL], tool_choice={"type": "tool", "name": "submit_changes"},
+        messages=[{"role": "user", "content": f"## 现行档案\n\n{body[:24000]}\n\n## 新入库资料\n\n{excerpts}"}],
+    )
+    for block in resp.content:
+        if getattr(block, "type", None) == "tool_use" and getattr(block, "name", None) == "submit_changes":
+            return normalise_changes(block.input.get("changes"))
+    return []
+
+
+def normalise_changes(raw) -> list[dict]:
+    """Tool input can arrive as a JSON string or a list of JSON strings — coerce to a list of dicts."""
+    import json
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:  # truncated/malformed: salvage every complete flat {...} object
+            items = []
+            for m in re.finditer(r"\{[^{}]*\}", raw):
+                try:
+                    items.append(json.loads(m.group(0)))
+                except ValueError:
+                    continue
+            raw = items
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, str):
+            try:
+                item = json.loads(item)
+            except ValueError:
+                continue
+        if isinstance(item, dict):
+            out.append(item)
+    return out
+
+
+NUM_FLAG = " ⚠️数字未在原文中找到"
+_NUM = re.compile(r"\d+(?:\.\d+)?")
+
+
+def flag_unverified_numbers(changes: list[dict], source: str) -> list[dict]:
+    """Mark proposed bullets containing any number that does not appear verbatim in the source
+    excerpts (copy errors like 5.01% → 5.501%). The citation part（《…》，入库 …）is not checked."""
+    src = source.replace(",", "")
+    out = []
+    for ch in changes:
+        bullet = ch.get("new_bullet") or ""
+        claim = re.sub(r"（《[^》]*》[^（）]*）\s*$", "", bullet).replace(",", "")
+        if any(n not in src for n in _NUM.findall(claim)) and not bullet.endswith(NUM_FLAG):
+            ch = {**ch, "new_bullet": bullet + NUM_FLAG}
+        out.append(ch)
+    return out
+
+
+NEW_MARK = " 🆕"
+_GAP_LINE = re.compile(r"^- .*(知识库未覆盖|未提供|未披露).*$")
+
+
+def _section_bounds(text: str, qid: str) -> tuple[int, int] | None:
+    m = re.search(rf"^## {re.escape(qid)}\b.*$", text, re.M)
+    if not m:
+        return None
+    nxt = text.find("\n## ", m.end())
+    return m.end(), (nxt + 1 if nxt >= 0 else len(text))
+
+
+def apply_changes(text: str, changes: list[dict]) -> tuple[str, int]:
+    """Apply proposed add/replace changes deterministically; untouched lines stay byte-identical.
+    Returns (new text, number of changes applied). Unmatched replaces / unknown sections are skipped."""
+    n = 0
+    for ch in normalise_changes(changes):
+        qm = re.search(r"Q\d+", ch.get("qid") or "")
+        qid, new = (qm.group(0) if qm else ""), " ".join((ch.get("new_bullet") or "").split())
+        if not qid or not new:
+            continue
+        b = _section_bounds(text, qid)
+        if not b:
+            continue
+        start, end = b
+        sec = text[start:end]
+        line = f"- {new}{NEW_MARK}"
+        old = " ".join((ch.get("old_bullet") or "").split()).lstrip("- ").strip()
+        hit = next((l for l in sec.splitlines() if old and l.startswith("- ") and old in l), None) \
+            if ch.get("action") == "replace" else None
+        if hit:
+            sec = sec.replace(hit, line, 1)
+        else:  # add — also the fallback when a replace's quoted bullet is not found verbatim
+            lines = sec.rstrip("\n").split("\n")
+            lines = [l for l in lines if not _GAP_LINE.match(l)]          # a filled gap is no longer a gap
+            last = max((i for i, l in enumerate(lines) if l.startswith("- ")), default=len(lines) - 1)
+            lines.insert(last + 1, line)
+            sec = "\n".join(lines) + "\n\n"
+        text = text[:start] + sec + text[end:]
+        n += 1
+    return text, n
+
+
+def strip_new_markers(text: str) -> str:
+    return text.replace(NEW_MARK + "\n", "\n").replace(NEW_MARK, "")
+
+
+def _with_snapshot(text: str, snapshot: str, stamp: str) -> str:
+    i = text.find("## 数据快照\n")
+    if i >= 0:
+        j = text.find("\n## ", i + 5)
+        text = text[:i] + "## 数据快照\n\n" + snapshot + "\n" + (text[j:] if j >= 0 else "")
+    return re.sub(r"^updated:\s*\S+\s*$", f"updated: {stamp}", text, count=1, flags=re.M)
 
 
 def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False) -> str:
-    """Build the dossier; first build goes live, later builds become a draft. Returns a status line.
-    only_if_new: skip (no LLM call) when the KB has no new documents since the dossier's `updated` date."""
+    """First build writes the dossier. With only_if_new (weekly job) an existing dossier gets an
+    INCREMENTAL draft: only the new KB documents since `updated` are read, the model proposes
+    add/replace changes, and they are applied to the live text (marked 🆕) — everything else stays
+    verbatim so the owner sees exactly what is new. No new docs / no new facts → no draft."""
     current = read_dossier(province)
-    n_new = None
-    if current and only_if_new:
-        since = _dossier_updated(current)
-        if since:
-            n_new = new_kb_docs_since(province, since, pg_url)
-            if n_new == 0:
-                return f"{province}：自 {since} 无新资料，跳过"
-    text = carry_field_intel(current, build_dossier(province, pg_url, api_key))
     stamp = datetime.now(_CST).strftime("%Y-%m-%d")
+    if only_if_new and not current:
+        # Weekly mode never writes the live note: an empty read is far more likely a transient
+        # OneDrive failure than a missing dossier (贵州 was overwritten this way on 2026-12-08).
+        return f"{province}：⚠️ 档案读取失败，本周跳过"
+    if current and only_if_new:
+        since = _dossier_updated(current) or "2000-01-01"
+        docs = new_kb_docs(province, since, pg_url)
+        if not docs:
+            return f"{province}：自 {since} 无新资料，跳过"
+        excerpts = new_doc_excerpts(docs, pg_url)
+        changes = flag_unverified_numbers(normalise_changes(propose_changes(current, excerpts, province, api_key)), excerpts)
+        draft, n = apply_changes(current, changes)
+        if n == 0:
+            return f"{province}：新资料 {len(docs)} 篇未带来新事实（提议 {len(changes)} 条，应用 0 条），未生成草稿"
+        draft = _with_snapshot(draft, data_snapshot(province, pg_url), stamp)
+        if not write_note(f"{AREA}/_drafts/{province}-{stamp}.md", draft):
+            return f"{province}：⚠️ 草稿写入失败（OneDrive 不可用）"
+        return (f"{province}：增量草稿 {n} 处更新（新资料 {len(docs)} 篇）→ knowledge/{AREA}/_drafts/{province}-{stamp}.md"
+                f"（🆕 标出新增/修改，回复「采纳 {province}」生效）")
+    text = carry_field_intel(current, build_dossier(province, pg_url, api_key))
     if not current:
         if not write_note(f"{AREA}/{province}.md", text):
             return f"{province}：⚠️ 写入失败（OneDrive 不可用）"
@@ -302,8 +475,7 @@ def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False)
         return f"{province}：首版档案已写入 knowledge/{AREA}/{province}.md"
     if not write_note(f"{AREA}/_drafts/{province}-{stamp}.md", text):
         return f"{province}：⚠️ 草稿写入失败（OneDrive 不可用）"
-    extra = f"，新增资料 {n_new} 篇" if n_new else ""
-    return f"{province}：新草稿 knowledge/{AREA}/_drafts/{province}-{stamp}.md{extra}（回复「采纳 {province}」生效）"
+    return f"{province}：新草稿（全量重建）knowledge/{AREA}/_drafts/{province}-{stamp}.md（回复「采纳 {province}」生效）"
 
 
 def adopt(text: str) -> str | None:
@@ -329,7 +501,7 @@ def adopt(text: str) -> str | None:
     old = read_dossier(prov)
     if old:
         write_note(f"{AREA}/_archive/{prov}-{stamp}.md", old)
-    new = carry_field_intel(old, read_dossier(prov, f"{AREA}/_drafts/{drafts[-1]}"))
+    new = strip_new_markers(carry_field_intel(old, read_dossier(prov, f"{AREA}/_drafts/{drafts[-1]}")))
     if not new or not write_note(f"{AREA}/{prov}.md", new):
         return f"⚠️ 读取或写入草稿 {drafts[-1]} 失败，档案未改动。"
     _CACHE.pop(prov, None)

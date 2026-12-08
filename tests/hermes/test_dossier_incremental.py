@@ -1,0 +1,130 @@
+from services.hermes import province_dossier as pd
+
+LIVE = """---
+note_type: province_dossier
+province: 山西
+updated: 2026-12-04
+---
+
+# 山西 电力市场档案
+
+## 数据快照
+
+| 指标 | 数值 | 来源 |
+|---|---|---|
+| old | row | x |
+
+## Q2 火电小时数与容量补偿
+
+- 容量补偿 165 元/kW·年（《A》，入库 2026-10-01）
+- 知识库未覆盖
+
+## Q7 储能价差与调频收益
+
+- 二次调频池 7 亿（《B》，入库 2026-10-02）
+
+## 开放问题
+
+1. q
+"""
+
+
+def test_apply_add_and_replace_keeps_everything_else():
+    changes = [
+        {"qid": "Q7", "action": "add", "new_bullet": "一次调频池 5 亿（《C》，入库 2026-12-05）"},
+        {"qid": "Q2", "action": "replace", "old_bullet": "容量补偿 165 元/kW·年（《A》，入库 2026-10-01）",
+         "new_bullet": "容量补偿 2027 年起调整为 200 元/kW·年（《D》，入库 2026-12-05）"},
+    ]
+    out, n = pd.apply_changes(LIVE, changes)
+    assert n == 2
+    assert "- 一次调频池 5 亿（《C》，入库 2026-12-05） 🆕" in out
+    assert "- 容量补偿 2027 年起调整为 200 元/kW·年（《D》，入库 2026-12-05） 🆕" in out
+    assert "165 元/kW·年" not in out
+    assert out.index("一次调频池") > out.index("二次调频池") and out.index("一次调频池") < out.index("## 开放问题")
+    assert "- 二次调频池 7 亿（《B》，入库 2026-10-02）" in out          # untouched line kept verbatim
+
+
+def test_add_into_gap_section_replaces_gap_line():
+    out, n = pd.apply_changes(LIVE, [{"qid": "Q2", "action": "add", "new_bullet": "煤电利用小时 4200（《E》，入库 2026-12-05）"}])
+    q2 = out[out.index("## Q2"):out.index("## Q7")]
+    assert n == 1 and "知识库未覆盖" not in q2 and "4200" in q2
+
+
+def test_unknown_section_is_skipped():
+    out, n = pd.apply_changes(LIVE, [{"qid": "Q99", "action": "add", "new_bullet": "y"}, {"qid": "", "new_bullet": "z"}])
+    assert n == 0 and out == LIVE
+
+
+def test_strip_new_markers():
+    out, _ = pd.apply_changes(LIVE, [{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}])
+    assert " 🆕" not in pd.strip_new_markers(out) and "- z（《C》）" in pd.strip_new_markers(out)
+
+
+def test_refresh_incremental_no_changes_writes_nothing(monkeypatch):
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": LIVE)
+    monkeypatch.setattr(pd, "new_kb_docs", lambda p, since, pg: [(1, "新文件", "2026-12-05")])
+    monkeypatch.setattr(pd, "new_doc_excerpts", lambda ids, pg: "excerpt")
+    monkeypatch.setattr(pd, "propose_changes", lambda *a: [])
+    monkeypatch.setattr(pd, "write_note", lambda *a: (_ for _ in ()).throw(AssertionError("no write")))
+    assert "未带来新事实" in pd.refresh("山西", "pg", "k", only_if_new=True)
+
+
+def test_refresh_incremental_writes_marked_draft(monkeypatch):
+    written = {}
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": LIVE)
+    monkeypatch.setattr(pd, "new_kb_docs", lambda p, since, pg: [(1, "新文件", "2026-12-05")])
+    monkeypatch.setattr(pd, "new_doc_excerpts", lambda ids, pg: "excerpt")
+    monkeypatch.setattr(pd, "propose_changes", lambda *a: [{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}])
+    monkeypatch.setattr(pd, "data_snapshot", lambda p, pg: "| 指标 | 数值 | 来源 |\n|---|---|---|\n| new | row | y |")
+    monkeypatch.setattr(pd, "write_note", lambda path, text: written.setdefault(path, text) or True)
+    out = pd.refresh("山西", "pg", "k", only_if_new=True)
+    draft = next(v for k, v in written.items() if k.startswith("provinces/_drafts/山西-"))
+    assert "1 处更新" in out and "🆕" in draft and "| new | row | y |" in draft and "| old | row | x |" not in draft
+    assert "updated: 2026-12-04" not in draft
+
+
+def test_normalise_changes_accepts_json_strings():
+    raw = '[{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}]'
+    assert pd.normalise_changes(raw) == [{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}]
+    assert pd.normalise_changes(['{"qid": "Q2", "action": "add", "new_bullet": "y"}', "garbage", 3]) == \
+        [{"qid": "Q2", "action": "add", "new_bullet": "y"}]
+    assert pd.normalise_changes(None) == []
+
+
+def test_weekly_mode_never_writes_live_when_read_fails(monkeypatch):
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": "")
+    monkeypatch.setattr(pd, "build_dossier", lambda *a: (_ for _ in ()).throw(AssertionError("no rebuild")))
+    monkeypatch.setattr(pd, "write_note", lambda *a: (_ for _ in ()).throw(AssertionError("no write")))
+    assert "读取失败" in pd.refresh("贵州", "pg", "k", only_if_new=True)
+
+
+def test_qid_with_label_and_unmatched_replace_falls_back_to_add():
+    out, n = pd.apply_changes(LIVE, [
+        {"qid": "Q7 储能价差与调频收益", "action": "add", "new_bullet": "a（《C》）"},
+        {"qid": "Q2", "action": "replace", "old_bullet": "容量补偿是 165（措辞不同）", "new_bullet": "容量补偿 200（《D》）"},
+    ])
+    assert n == 2 and "- a（《C》） 🆕" in out and "- 容量补偿 200（《D》） 🆕" in out
+    assert "165 元/kW·年" in out          # unmatched replace keeps the original line
+
+
+def test_no_change_message_reports_proposed_count(monkeypatch):
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": LIVE)
+    monkeypatch.setattr(pd, "new_kb_docs", lambda p, since, pg: [(1, "x", "2026-12-05")])
+    monkeypatch.setattr(pd, "new_doc_excerpts", lambda ids, pg: "e")
+    monkeypatch.setattr(pd, "propose_changes", lambda *a: [{"qid": "Q99", "action": "add", "new_bullet": "y"}])
+    out = pd.refresh("山西", "pg", "k", only_if_new=True)
+    assert "提议 1 条" in out and "应用 0 条" in out
+
+
+def test_normalise_salvages_objects_from_truncated_json_string():
+    raw = '[\n {"qid": "Q1", "action": "add", "new_bullet": "装机 12954 万千瓦（《A》，入库 2026-12-05）"},\n {"qid": "Q1", "action": "add", "new_bul'
+    assert pd.normalise_changes(raw) == [{"qid": "Q1", "action": "add", "new_bullet": "装机 12954 万千瓦（《A》，入库 2026-12-05）"}]
+
+
+def test_flag_unverified_numbers():
+    src = "全社会用电量160.90亿千瓦时，同比增长5.01%；第一产业同比降低3.26%。"
+    ok = {"qid": "Q1", "action": "add", "new_bullet": "用电量160.90亿千瓦时，同比增长5.01%（《A》，入库 2026-12-05）"}
+    bad = {"qid": "Q1", "action": "add", "new_bullet": "用电量160.90亿千瓦时，同比增长5.501%（《A》，入库 2026-12-05）"}
+    out = pd.flag_unverified_numbers([ok, bad], src)
+    assert out[0]["new_bullet"] == ok["new_bullet"]
+    assert out[1]["new_bullet"].endswith(pd.NUM_FLAG) and "5.501" in out[1]["new_bullet"]
