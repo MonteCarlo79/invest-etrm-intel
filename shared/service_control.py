@@ -208,12 +208,16 @@ SERVICES: dict[str, dict[str, Any]] = {
 # Services kept at zero and started on demand (phase 1 cost plan, 2026-11-25:
 # none opened in 14 days of ALB logs, none runs background work in its web
 # container). The nightly auto-stop turns these off again if left running.
-# NOT here on purpose: the apps in daily use, crystal-ball (owner needs web
-# access), market-maker / retail-risk (owner keeps them up), and gb (its
-# container still hosts the GB data scheduler and the Modo session file).
+# 2026-12-08 owner: the daily web apps are on demand too (spot, bess-map,
+# mengxi, asset-risk, retail-risk, market-maker); spot's in-app 06:00 report
+# scheduler stops with it (owner does not need it, 2026-11-25).
+# NOT here on purpose: portal (login front door), crystal-ball (owner needs web
+# access for other users), and gb (its container still hosts the GB data
+# scheduler and the Modo session file).
 ON_DEMAND: tuple[str, ...] = (
     "deal-structurer", "im", "ph", "po", "au", "ercot", "caiso", "pjm",
     "options", "crystal-ball-client", "deeptutor",
+    "spot", "bess-map", "mengxi", "asset-risk", "retail-risk", "market-maker",
 )
 
 
