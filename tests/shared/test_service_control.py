@@ -6,7 +6,7 @@ import pytest
 from shared.service_control import SERVICES, set_service_mode
 
 
-@pytest.mark.parametrize("market", ["ph", "po"])
+@pytest.mark.parametrize("market", ["ph", "po", "gb"])
 def test_ph_po_have_no_standalone_scheduler(market):
     # PH/PO images do not ship services/intl_market_common/scheduler_service.py;
     # their jobs run inside the Streamlit process. Scheduler mode crash-loops
@@ -56,22 +56,22 @@ def test_auto_stop_only_touches_running_on_demand_services():
                     "bess-platform-mengxi-dashboard-svc": 1, "bess-platform-crystal-ball-svc": 1,
                     "bess-platform-gb-market-svc": 1, "bess-platform-market-maker-svc": 1})
     stopped = sc.auto_stop_on_demand(ecs, "c")
-    assert sorted(stopped) == ["Deal Structurer", "DeepTutor", "Market Maker", "Mengxi Dashboard"]
+    assert sorted(stopped) == ["Deal Structurer", "DeepTutor", "GB Market", "Market Maker", "Mengxi Dashboard"]
     assert sorted(u["service"] for u in ecs.updates) == [
-        "bess-platform-deal-structurer-svc", "bess-platform-deeptutor-svc",
+        "bess-platform-deal-structurer-svc", "bess-platform-deeptutor-svc", "bess-platform-gb-market-svc",
         "bess-platform-market-maker-svc", "bess-platform-mengxi-dashboard-svc"]
     assert all(u["desiredCount"] == 0 for u in ecs.updates)
 
 
 def test_always_on_services_are_not_on_demand():
     from shared import service_control as sc
-    for m in ("gb", "crystal-ball"):
+    for m in ("crystal-ball",):
         assert m in sc.SERVICES and m not in sc.ON_DEMAND
 
 
 def test_daily_web_apps_are_on_demand():
     from shared import service_control as sc
-    for m in ("mengxi", "spot", "asset-risk", "bess-map", "market-maker", "retail-risk"):
+    for m in ("mengxi", "spot", "asset-risk", "bess-map", "market-maker", "retail-risk", "gb"):
         assert m in sc.SERVICES and m in sc.ON_DEMAND
 
 

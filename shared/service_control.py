@@ -27,8 +27,9 @@ SERVICES: dict[str, dict[str, Any]] = {
         # RegisterTaskDefinition with an iam:PassRole AccessDenied).
         "family": "bess-gb-market",
         "container": "gb-market",
-        "has_scheduler": True,
-        "scheduler_cmd": ["python", "apps/gb-market/scheduler_service.py"],
+        # Jobs run as EventBridge one-off tasks (bess-gb-jobs-*, 2026-12-08), not in the service.
+        "has_scheduler": False,
+        "scheduler_cmd": [],
         "web_url": "/gb-market/",
         "label": "GB Market",
     },
@@ -211,13 +212,14 @@ SERVICES: dict[str, dict[str, Any]] = {
 # 2026-12-08 owner: the daily web apps are on demand too (spot, bess-map,
 # mengxi, asset-risk, retail-risk, market-maker); spot's in-app 06:00 report
 # scheduler stops with it (owner does not need it, 2026-11-25).
-# NOT here on purpose: portal (login front door), crystal-ball (owner needs web
-# access for other users), and gb (its container still hosts the GB data
-# scheduler and the Modo session file).
+# gb joined 2026-12-08 once its jobs moved to EventBridge one-off tasks
+# (bess-gb-jobs-morning/elexon/modo; Modo logs in via the password API, no session file).
+# NOT here on purpose: portal (login front door) and crystal-ball (owner needs web
+# access for other users).
 ON_DEMAND: tuple[str, ...] = (
     "deal-structurer", "im", "ph", "po", "au", "ercot", "caiso", "pjm",
     "options", "crystal-ball-client", "deeptutor",
-    "spot", "bess-map", "mengxi", "asset-risk", "retail-risk", "market-maker",
+    "spot", "bess-map", "mengxi", "asset-risk", "retail-risk", "market-maker", "gb",
 )
 
 
