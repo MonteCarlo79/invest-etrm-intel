@@ -175,3 +175,67 @@ def render_day(df: pd.DataFrame, names: dict, day: date) -> str:
         lines += sec + [""]
     lines.append(f"看板：[[{AREA}/看板]]")
     return "\n".join(lines) + "\n"
+
+
+# ── I/O ───────────────────────────────────────────────────────────────────────
+
+def _connect(pg_url: str):
+    import psycopg2
+    return psycopg2.connect(pg_url.replace("postgresql+psycopg2://", "postgresql://", 1),
+                            connect_timeout=10)
+
+
+def load_frame(pg_url: str, days: int = 40) -> pd.DataFrame:
+    """Attribution ladder for the 8 stations over the last *days* days."""
+    cols = ", ".join([c for c, _ in RUNGS] + [c for c, _ in LOSSES])
+    conn = _connect(pg_url)
+    try:
+        df = pd.read_sql(
+            f"SELECT trade_date, asset_code, {cols} FROM reports.bess_asset_daily_attribution "
+            "WHERE asset_code = ANY(%(codes)s) AND trade_date >= current_date - %(days)s",
+            conn, params={"codes": list(STATIONS), "days": int(days)})
+    finally:
+        conn.close()
+    if not df.empty:
+        df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
+    return df
+
+
+def load_names(pg_url: str) -> dict:
+    conn = _connect(pg_url)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT asset_code, name FROM marketdata.rm_assets WHERE asset_code = ANY(%s)",
+                        (list(STATIONS),))
+            return {code: name for code, name in cur.fetchall() if code and name}
+    finally:
+        conn.close()
+
+
+def write_mengxi_pnl_notes(pg_url: str, today: date | None = None) -> dict:
+    """Rewrite 看板.md and write 日报/<data date>.md. Never raises."""
+    from zoneinfo import ZoneInfo
+    from datetime import datetime
+    from services.knowledge_pool import vault_writer as vw
+    res = {"ok": False, "asof": None, "written": [], "error": None}
+    try:
+        today = today or datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        df = load_frame(pg_url)
+        asof = data_date(df)
+        if asof is None:
+            res["error"] = "no cleared data"
+            return res
+        names = load_names(pg_url)
+        res["asof"] = asof.isoformat()
+        for area, fname, text in ((AREA, "看板.md", render_dashboard(df, names, asof, today)),
+                                  (DAY_AREA, f"{asof.isoformat()}.md", render_day(df, names, asof))):
+            item = vw._upload_item(area, fname, text)
+            if item is None:
+                raise RuntimeError(f"upload {area}/{fname} failed: {getattr(vw, 'last_error', None)}")
+            res["written"].append(f"{area}/{fname}")
+        res["ok"] = True
+    except Exception as exc:
+        logger.warning("[mengxi_pnl_notes] failed: %s", exc)
+        res["error"] = str(exc)[:300]
+    logger.info("[mengxi_pnl_notes] %s", res)
+    return res

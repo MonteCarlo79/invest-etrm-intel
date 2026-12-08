@@ -85,3 +85,52 @@ def test_day_note():
     assert "note_type: trading_pnl" in txt and f"date: {END.isoformat()}" in txt
     assert "① 当日盈亏" in txt and "③ 损失拆解" in txt
     assert "④ 30日走势" not in txt and "⑤ 异动" not in txt
+
+
+# ── Task 2: writer ────────────────────────────────────────────────────────────
+
+class _VW:
+    def __init__(self):
+        self.calls = []
+
+    def _upload_item(self, area, filename, text, **kw):
+        self.calls.append((area, filename))
+        return {"path": f"{area}/{filename}", "etag": "e"}
+
+
+@pytest.fixture
+def vw(monkeypatch):
+    fake = _VW()
+    import services.knowledge_pool.vault_writer as real
+    monkeypatch.setattr(real, "_upload_item", fake._upload_item)
+    return fake
+
+
+def test_write_uploads_dashboard_and_day(monkeypatch, vw):
+    monkeypatch.setattr(mp, "load_frame", lambda pg, days=40: _frame())
+    monkeypatch.setattr(mp, "load_names", lambda pg: NAMES)
+    res = mp.write_mengxi_pnl_notes("pg", today=END + timedelta(days=2))
+    assert res["ok"] is True and res["asof"] == END.isoformat()
+    assert vw.calls == [("trading/蒙西储能", "看板.md"), ("trading/蒙西储能/日报", f"{END.isoformat()}.md")]
+
+
+def test_write_db_failure_writes_nothing(monkeypatch, vw):
+    def boom(pg, days=40):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(mp, "load_frame", boom)
+    res = mp.write_mengxi_pnl_notes("pg")
+    assert res["ok"] is False and "db down" in res["error"] and vw.calls == []
+
+
+def test_write_no_data(monkeypatch, vw):
+    monkeypatch.setattr(mp, "load_frame", lambda pg, days=40: _frame().iloc[0:0])
+    monkeypatch.setattr(mp, "load_names", lambda pg: NAMES)
+    res = mp.write_mengxi_pnl_notes("pg")
+    assert res == {"ok": False, "asof": None, "written": [], "error": "no cleared data"}
+    assert vw.calls == []
+
+
+def test_job_registered():
+    import pathlib
+    src = (pathlib.Path(__file__).resolve().parents[2] / "services/hermes/app.py").read_text()
+    assert 'id="mengxi_pnl_notes"' in src and "hour=1, minute=0" in src
