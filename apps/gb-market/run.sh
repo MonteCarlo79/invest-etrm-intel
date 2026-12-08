@@ -1,19 +1,23 @@
 #!/bin/bash
 set -e
 
-# Start the standalone scheduler service as a background process.
-# It runs independently of Streamlit user visits, so jobs fire even if
-# nobody has opened the app page.
-python apps/gb-market/scheduler_service.py &
-SCHED_PID=$!
-echo "[RUN] GB scheduler service started (PID $SCHED_PID)"
+# Since 2026-12-08 the GB jobs run as one-off ECS tasks from EventBridge
+# (scheduler_service.py --once morning|elexon|modo) and the web app is on demand,
+# so the in-container scheduler is off unless GB_INAPP_SCHEDULER=1.
+if [ "${GB_INAPP_SCHEDULER:-0}" = "1" ]; then
+    python apps/gb-market/scheduler_service.py &
+    SCHED_PID=$!
+    echo "[RUN] GB scheduler service started (PID $SCHED_PID)"
 
-# When Streamlit exits (or is killed), also kill the scheduler.
-cleanup() {
-    echo "[RUN] Stopping scheduler (PID $SCHED_PID)"
-    kill "$SCHED_PID" 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
+    # When Streamlit exits (or is killed), also kill the scheduler.
+    cleanup() {
+        echo "[RUN] Stopping scheduler (PID $SCHED_PID)"
+        kill "$SCHED_PID" 2>/dev/null || true
+    }
+    trap cleanup EXIT INT TERM
+else
+    echo "[RUN] GB in-app scheduler off (jobs run as EventBridge one-off tasks)"
+fi
 
 # Start Streamlit as the foreground (main) process.
 # 'exec' replaces this shell so signals go directly to Streamlit.

@@ -299,6 +299,42 @@ def start_scheduler():
     return scheduler
 
 
+# One-shot groups for EventBridge-launched ECS tasks (2026-12-08: the web app is
+# on demand, so jobs no longer run inside its container). Same jobs, same order.
+#   morning  03:00 SGT = 19:00 UTC   elexon  09:15 SGT = 01:15 UTC   modo  20:00 SGT = 12:00 UTC
+ONCE_GROUPS = {
+    "morning": [_daily_market_job, _remit_job, _daily_knowledge_job, _kb_digest_job,
+                _pricing_batch_job, _daily_report_job],
+    "elexon": [_elexon_ops_job],
+    "modo": [_modo_ai_job],
+}
+
+
+def run_once(group: str) -> int:
+    """Run every job of *group* once, in order; a failing job is logged and the rest still run.
+    Returns the number of jobs that raised."""
+    failed = 0
+    for job in ONCE_GROUPS[group]:
+        t0 = time.time()
+        try:
+            job()
+            logger.info("[ONCE] %s done (%.1fs)", job.__name__, time.time() - t0)
+        except Exception as exc:
+            failed += 1
+            logger.error("[ONCE] %s failed after %.1fs: %s", job.__name__, time.time() - t0, exc)
+    return failed
+
+
+if __name__ == "__main__" and "--once" in sys.argv:
+    import argparse
+    _p = argparse.ArgumentParser()
+    _p.add_argument("--once", required=True, choices=sorted(ONCE_GROUPS))
+    _group = _p.parse_args().once
+    logger.info("[ONCE] GB jobs group %s starting", _group)
+    _failed = run_once(_group)
+    logger.info("[ONCE] GB jobs group %s finished, %d failed", _group, _failed)
+    sys.exit(1 if _failed else 0)
+
 if __name__ == "__main__":
     logger.info("[SCHEDULER] GB standalone scheduler service starting")
     # Brief wait for DB readiness on fresh container
