@@ -273,7 +273,8 @@ def main() -> int:
         log(f"STOP: Feishu session expired on {host}")
         notify(f"Session expired on {host} - re-run login (QR scan), then run weekly_sync.py")
         return 2
-    root = json.load(open(H / "config.json"))["shared_root"]
+    cfg = json.load(open(H / "config.json"))
+    root = cfg["shared_root"]
     log("listing folders")
     prev_dir = sorted(d for d in (H / "logs/weekly").glob("*") if d != wk and (d / "tree_main.json").exists())
     prev_main = json.load(open(prev_dir[-1] / "tree_main.json")) if prev_dir else json.load(open(H / "logs/tree_scope.json"))
@@ -281,6 +282,14 @@ def main() -> int:
     prev_gf = json.load(open(gf_dirs[-1] / "tree_guanfang.json")) if gf_dirs else json.load(open(H / "logs/tree_guanfang.json"))
     try:
         main_tree = list_tree(root, 4, ",".join(folders_for_mode(mode, SCOPE)), wk / "tree_main.json", prev_main)
+        # config "extra_roots": [{"url", "name", "exclude": [doc names]}] - other folders synced in every
+        # mode; paths get "<name>/"
+        for i, ex in enumerate(cfg.get("extra_roots", [])):
+            fn = f"tree_extra{i}.json"
+            prev_x = next((json.load(open(d / fn)) for d in reversed(prev_dir) if (d / fn).exists()), [])
+            raw = list_tree(ex["url"], 8, "", wk / fn, prev_x)
+            main_tree += [dict(x, path="/".join(filter(None, [ex["name"], x["path"]]))) for x in raw
+                          if x["name"] not in ex.get("exclude", [])]
         if mode == "daily":
             gf_tree = []
         elif "--reuse-guanfang" in sys.argv:  # testing: skip the multi-hour 官方 walk, reuse a saved listing
