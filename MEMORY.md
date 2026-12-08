@@ -1067,3 +1067,35 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - `librarian/守则` is an unfilled template — owner may want to fill focus provinces/topics.
 - When a 征求意见 capacity price becomes official, flip its province_cap_comp row draft → confirmed.
 - Parallel sessions deploy Hermes frequently: always build FROM the live digest with a purpose-suffixed tag.
+
+## Session Summary, 2026-12-08 ("work" session — org survey, KB backfill, Hebei policy)
+**Worked on:** Reading WeCom/Feishu work sources (read-only) into local `work/` notes, finishing the 官方-各省披露文件 KB backfill, and drafting the owner's Hebei policy and conference material.
+**Completed:**
+- Read-only survey notes in `work/` (local only, not committed). Covered: 运维 转商/电许/涉网 tracker, the 山东机制竞价 group, the 黄楹 chat (confidential, never in memory/KB), the 向琛 chat, the Feishu 电力市场文件库 overview, and the 河北电力市场研究 group.
+- Read methods that work:
+  - WeCom: screenshot + OCR (`/tmp/work-survey/watch.py`, `ocr/`); attachments from the WeCom cache.
+  - Feishu Messenger: screencapture of the Chrome window.
+  - Feishu drive: read-only listing GET.
+- KB coverage check: within the 2026-11-27 subset (3,786 files), about 2,940 were in the KB; monthly reports are excluded by design. 138 "missing" were sha256 duplicates of existing docs.
+- Backfill exports done:
+  - 522 subset files exported OK.
+  - 184 zip/rar/doc/wps/xls/png exported and converted (bsdtar + textutil) → 497 ingestible files under `downloads/2026-12-08-conv` + `logs/runs/conv_1208.jsonl`.
+- KB docs added: 11135 (河北电网侧独立储能电价政策 征求意见稿, `wecom:` source) and 11136 (陕发改价格〔2026〕1584号 系统运行费分时浮动 + Nov 陕西 代购价 breakdown, `screenshot:` source).
+- Vault dossiers updated:
+  - `provinces/陕西.md` Q8 and `provinces/河北南网.md` Q7/Q8/现场情报.
+  - Flagged: `province_sysopfee_monthly` id 1408 (陕西 2026-12 = 0.0196) is mislabelled; the source xlsx was ingested 06-30.
+- Drafts for the owner, all in `work/`:
+  - 沧州零碳大会 圆桌3 speech v2.
+  - Final 河北征求意见稿 修改建议 (6 points; system-fee refund + 陕西-style time-of-use 系统运行费, valley −70% → 17–22 元/kW).
+- 3f389631: weekly Feishu sync gained config-driven `extra_roots`. 资产管理部_内部共享 (YPaz…) is added in `~/feishu-ingest/config.json`, with `资产管理部（征求意见稿）` excluded.
+**In progress:**
+- Backfill staging `stage_ingest.py feishu-backfill-1208` re-run. The first attempt died after 914 uploads with no manifest. When it finishes, check `~/feishu-ingest/logs/stage_backfill_1208.log` for `TASK …`, then the ECS log for BATCH DONE.
+- extra_roots end-to-end dry run not yet done. The first attempt listed 0 because the S3 upload saturated the link. Watch tonight's 01:30 daily run in `weekly_sync.log`; the first run selects the folder's ~15 docs.
+**Decisions made:**
+- `rolling_ingest.sh` is broken for long-lived state: it counts purged old ECS tasks as running and never stages. Use `stage_ingest.py` directly.
+- Public conference speech states direction only. Specific 征求意见稿 asks go through the written-feedback channel.
+- Sensitive department-structure doc kept out of the shared KB until the owner confirms.
+**Next session:**
+- Verify the backfill ingest result and the 01:30 extra_roots run. Possible duplicate of 资产管理团队双周会议文档 (old bare `feishu:` copy).
+- Owner decisions pending: fix sysopfee row 1408 (prod write); keep or delete the 三-1 own-data line in the speech; include/exclude the 征求意见稿 org doc.
+- WeCom groups not yet scanned: 广西机制电量竞价工作组, 储能交易小群, 售电团队负责人.
