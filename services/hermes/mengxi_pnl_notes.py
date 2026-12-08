@@ -17,6 +17,8 @@ AREA = "trading/蒙西储能"
 DAY_AREA = "trading/蒙西储能/日报"
 STALE_DAYS = 3
 MOVER_PCT = 30.0
+LOAD_DAYS = 70       # covers MTD + 30-day trend + 7-day means even when data runs ~9 days late
+REFRESH_DAYS = 7    # day notes re-rendered each run (late stations, catch-up recomputes)
 
 # Owner ratings 2026-11-23 (MW).
 STATIONS: dict[str, int] = {"suyou": 100, "hangjinqi": 100, "siziwangqi": 100, "wulate": 100,
@@ -133,7 +135,10 @@ def _section_trend(df: pd.DataFrame, names: dict, day: date) -> list[str]:
     for d in sorted(win["trade_date"].unique(), reverse=True):
         vals = [_value(win, code, d, CLEARED) for code in STATIONS]
         present = [v for v in vals if v is not None]
-        rows.append([str(d)] + [_wan(v) for v in vals] + [_wan(sum(present)) if present else DASH])
+        total = _wan(sum(present)) if present else DASH
+        if present and len(present) < len(STATIONS):
+            total += f" ({len(present)}/{len(STATIONS)})"
+        rows.append([str(d)] + [_wan(v) for v in vals] + [total])
     return ["## ④ 30日走势（出清实收，万元）", ""] + _table(
         ["日期"] + [_name(names, c) for c in STATIONS] + ["合计"], rows)
 
@@ -185,7 +190,7 @@ def _connect(pg_url: str):
                             connect_timeout=10)
 
 
-def load_frame(pg_url: str, days: int = 40) -> pd.DataFrame:
+def load_frame(pg_url: str, days: int = LOAD_DAYS) -> pd.DataFrame:
     """Attribution ladder for the 8 stations over the last *days* days."""
     cols = ", ".join([c for c, _ in RUNGS] + [c for c, _ in LOSSES])
     conn = _connect(pg_url)
@@ -213,22 +218,26 @@ def load_names(pg_url: str) -> dict:
 
 
 def write_mengxi_pnl_notes(pg_url: str, today: date | None = None) -> dict:
-    """Rewrite 看板.md and write 日报/<data date>.md. Never raises."""
+    """Rewrite 看板.md and the day notes of the last 7 data dates (late stations and
+    catch-up recomputes land in them). Never raises."""
     from zoneinfo import ZoneInfo
     from datetime import datetime
     from services.knowledge_pool import vault_writer as vw
     res = {"ok": False, "asof": None, "written": [], "error": None}
     try:
         today = today or datetime.now(ZoneInfo("Asia/Shanghai")).date()
-        df = load_frame(pg_url)
+        df = load_frame(pg_url, days=LOAD_DAYS)
         asof = data_date(df)
         if asof is None:
             res["error"] = "no cleared data"
             return res
         names = load_names(pg_url)
         res["asof"] = asof.isoformat()
-        for area, fname, text in ((AREA, "看板.md", render_dashboard(df, names, asof, today)),
-                                  (DAY_AREA, f"{asof.isoformat()}.md", render_day(df, names, asof))):
+        days = sorted((d for d in df.loc[df[CLEARED].notna(), "trade_date"].unique() if d <= asof),
+                      reverse=True)[:REFRESH_DAYS]
+        uploads = [(AREA, "看板.md", render_dashboard(df, names, asof, today))]
+        uploads += [(DAY_AREA, f"{d.isoformat()}.md", render_day(df, names, d)) for d in days]
+        for area, fname, text in uploads:
             item = vw._upload_item(area, fname, text)
             if item is None:
                 raise RuntimeError(f"upload {area}/{fname} failed: {getattr(vw, 'last_error', None)}")

@@ -111,7 +111,8 @@ def test_write_uploads_dashboard_and_day(monkeypatch, vw):
     monkeypatch.setattr(mp, "load_names", lambda pg: NAMES)
     res = mp.write_mengxi_pnl_notes("pg", today=END + timedelta(days=2))
     assert res["ok"] is True and res["asof"] == END.isoformat()
-    assert vw.calls == [("trading/蒙西储能", "看板.md"), ("trading/蒙西储能/日报", f"{END.isoformat()}.md")]
+    days = [(END - timedelta(days=i)).isoformat() for i in range(7)]
+    assert vw.calls == [("trading/蒙西储能", "看板.md")] + [("trading/蒙西储能/日报", f"{d}.md") for d in days]
 
 
 def test_write_db_failure_writes_nothing(monkeypatch, vw):
@@ -134,3 +135,35 @@ def test_job_registered():
     import pathlib
     src = (pathlib.Path(__file__).resolve().parents[2] / "services/hermes/app.py").read_text()
     assert 'id="mengxi_pnl_notes"' in src and "hour=1, minute=0" in src
+
+
+def test_writer_loads_enough_history(monkeypatch, vw):
+    seen = {}
+    def lf(pg, days=40):
+        seen["days"] = days
+        return _frame()
+    monkeypatch.setattr(mp, "load_frame", lf)
+    monkeypatch.setattr(mp, "load_names", lambda pg: NAMES)
+    mp.write_mengxi_pnl_notes("pg", today=END)
+    assert seen["days"] >= 70
+
+
+def test_trend_partial_total_marked():
+    txt = mp.render_dashboard(_frame(), NAMES, END, END)
+    row = next(l for l in txt.splitlines() if l.startswith(f"| {END.isoformat()} |"))
+    assert row.rstrip().endswith("(3/8) |")
+
+
+def test_partial_upload_reported(monkeypatch):
+    import services.knowledge_pool.vault_writer as real
+    calls = []
+    def up(area, filename, text, **kw):
+        calls.append((area, filename, kw.get("conflict_behavior", "replace")))
+        return None if len(calls) == 2 else {"path": "x"}
+    monkeypatch.setattr(real, "_upload_item", up)
+    monkeypatch.setattr(mp, "load_frame", lambda pg, days=70: _frame())
+    monkeypatch.setattr(mp, "load_names", lambda pg: NAMES)
+    res = mp.write_mengxi_pnl_notes("pg", today=END)
+    assert res["ok"] is False and res["written"] == ["trading/蒙西储能/看板.md"]
+    assert f"{END.isoformat()}.md" in res["error"]
+    assert all(c[2] == "replace" for c in calls)
