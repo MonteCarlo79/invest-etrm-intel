@@ -1,0 +1,177 @@
+"""蒙西储能 daily P&L notes for the Obsidian vault (trading/蒙西储能/).
+
+Reads the trading book's attribution ladder (reports.bess_asset_daily_attribution, ¥ incl.
+compensation) and renders plain markdown: a daily-rewritten 看板 and one note per data date.
+Spec: docs/superpowers/specs/2026-12-08-mengxi-pnl-obsidian-design.md
+"""
+from __future__ import annotations
+
+import logging
+from datetime import date, timedelta
+
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+AREA = "trading/蒙西储能"
+DAY_AREA = "trading/蒙西储能/日报"
+STALE_DAYS = 3
+MOVER_PCT = 30.0
+
+# Owner ratings 2026-11-23 (MW).
+STATIONS: dict[str, int] = {"suyou": 100, "hangjinqi": 100, "siziwangqi": 100, "wulate": 100,
+                            "gushanliang": 500, "bameng": 1000, "wuchuan": 1000, "alashan": 1000}
+RUNGS = [("pf_unrestricted_pnl", "PF"), ("pf_grid_feasible_pnl", "电网可行PF"),
+         ("tt_forecast_optimal_pnl", "预测最优"), ("tt_strategy_pnl", "策略"),
+         ("nominated_pnl", "申报"), ("cleared_actual_pnl", "出清")]
+LOSSES = [("grid_restriction_loss", "电网限制"), ("forecast_error_loss", "预测误差"),
+          ("strategy_error_loss", "策略"), ("nomination_loss", "申报"),
+          ("execution_clearing_loss", "出清执行")]
+CLEARED = "cleared_actual_pnl"
+DASH = "—"
+
+
+def _num(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if f != f else f
+
+
+def _wan(v) -> str:
+    f = _num(v)
+    return DASH if f is None else f"{f / 1e4:.1f}"
+
+
+def _signed_wan(v) -> str:
+    f = _num(v)
+    return DASH if f is None else f"{f / 1e4:+.1f}"
+
+
+def _pct(v) -> str:
+    f = _num(v)
+    return DASH if f is None else f"{f:+.0f}%"
+
+
+def _name(names: dict, code: str) -> str:
+    return names.get(code) or code
+
+
+def _table(header: list[str], rows: list[list[str]]) -> list[str]:
+    return (["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+            + ["| " + " | ".join(r) + " |" for r in rows])
+
+
+def _value(df: pd.DataFrame, code: str, day: date, col: str) -> float | None:
+    hit = df[(df["asset_code"] == code) & (df["trade_date"] == day)]
+    return None if hit.empty else _num(hit[col].iloc[0])
+
+
+def _mean7(df: pd.DataFrame, code: str, day: date, col: str) -> float | None:
+    win = df[(df["asset_code"] == code) & (df["trade_date"] < day)
+             & (df["trade_date"] >= day - timedelta(days=7))][col].dropna()
+    return None if win.empty else float(win.mean())
+
+
+def data_date(df: pd.DataFrame) -> date | None:
+    """Latest trade_date with a cleared value for at least one station."""
+    if df is None or df.empty:
+        return None
+    hit = df.loc[df[CLEARED].notna(), "trade_date"]
+    return None if hit.empty else max(hit)
+
+
+def movers(df: pd.DataFrame, asof: date) -> list[dict]:
+    """Stations whose cleared P&L on *asof* is ≥ ±30 % from their prior-7-day mean."""
+    out = []
+    for code in STATIONS:
+        cleared, mean7 = _value(df, code, asof, CLEARED), _mean7(df, code, asof, CLEARED)
+        if cleared is None or not mean7:
+            continue
+        pct = (cleared - mean7) / abs(mean7) * 100.0
+        if abs(pct) < MOVER_PCT:
+            continue
+        deltas = {}
+        for col, _ in LOSSES:
+            v, m = _value(df, code, asof, col), _mean7(df, code, asof, col)
+            if v is not None and m is not None:
+                deltas[col] = v - m
+        term = max(deltas, key=lambda c: abs(deltas[c])) if deltas else None
+        out.append({"asset_code": code, "cleared": cleared, "mean7": mean7, "pct": pct, "term": term})
+    return sorted(out, key=lambda m: -abs(m["pct"]))
+
+
+def _section_pnl(df: pd.DataFrame, names: dict, day: date) -> list[str]:
+    rows = []
+    month = df[(df["trade_date"] >= day.replace(day=1)) & (df["trade_date"] <= day)]
+    for code, mw in STATIONS.items():
+        v = _value(df, code, day, CLEARED)
+        prev = _value(df, code, day - timedelta(days=1), CLEARED)
+        mean7 = _mean7(df, code, day, CLEARED)
+        mtd = month[month["asset_code"] == code][CLEARED].dropna()
+        rows.append([
+            _name(names, code), _wan(v),
+            _signed_wan(v - prev) if v is not None and prev is not None else DASH,
+            _pct((v - mean7) / abs(mean7) * 100.0) if v is not None and mean7 else DASH,
+            _wan(mtd.sum()) if not mtd.empty else DASH,
+            f"{v / mw:.0f}" if v is not None else DASH,
+        ])
+    return ["## ① 当日盈亏（万元）", ""] + _table(
+        ["站", "出清实收", "vs前日", "vs7日均", "本月累计", "元/MW·日"], rows)
+
+
+def _section_cols(df: pd.DataFrame, names: dict, day: date, title: str, cols) -> list[str]:
+    rows = [[_name(names, code)] + [_wan(_value(df, code, day, c)) for c, _ in cols]
+            for code in STATIONS]
+    return [title, ""] + _table(["站"] + [h for _, h in cols], rows)
+
+
+def _section_trend(df: pd.DataFrame, names: dict, day: date) -> list[str]:
+    win = df[(df["trade_date"] <= day) & (df["trade_date"] > day - timedelta(days=30))]
+    rows = []
+    for d in sorted(win["trade_date"].unique(), reverse=True):
+        vals = [_value(win, code, d, CLEARED) for code in STATIONS]
+        present = [v for v in vals if v is not None]
+        rows.append([str(d)] + [_wan(v) for v in vals] + [_wan(sum(present)) if present else DASH])
+    return ["## ④ 30日走势（出清实收，万元）", ""] + _table(
+        ["日期"] + [_name(names, c) for c in STATIONS] + ["合计"], rows)
+
+
+def _section_movers(df: pd.DataFrame, names: dict, day: date) -> list[str]:
+    labels = dict(LOSSES)
+    mv = movers(df, day)
+    lines = ["## ⑤ 异动（出清实收偏离7日均 ≥30%）", ""]
+    if not mv:
+        return lines + ["无"]
+    return lines + [f"- {_name(names, m['asset_code'])}：{_wan(m['cleared'])} 万元，"
+                    f"7日均 {_wan(m['mean7'])}（{_pct(m['pct'])}），变化最大的环节：{labels.get(m['term'], DASH)}"
+                    for m in mv]
+
+
+def render_dashboard(df: pd.DataFrame, names: dict, asof: date, today: date) -> str:
+    lines = ["---", "note_type: trading_dashboard", "market: 蒙西", f"asof: {asof.isoformat()}",
+             "source: reports.bess_asset_daily_attribution", "---", "",
+             "# 蒙西储能交易看板", "",
+             f"数据截至 {asof.isoformat()}（价格完整日；每日 09:00 自动更新，金额含放电补偿）", ""]
+    if (today - asof).days > STALE_DAYS:
+        lines += [f"> ⚠️ 数据已滞后 {(today - asof).days} 天，请检查结算/价格管道。", ""]
+    for sec in (_section_pnl(df, names, asof),
+                _section_cols(df, names, asof, "## ② 价值阶梯（万元）", RUNGS),
+                _section_cols(df, names, asof, "## ③ 损失拆解（万元）", LOSSES),
+                _section_trend(df, names, asof), _section_movers(df, names, asof)):
+        lines += sec + [""]
+    lines.append(f"日报：[[{DAY_AREA}/{asof.isoformat()}]]")
+    return "\n".join(lines) + "\n"
+
+
+def render_day(df: pd.DataFrame, names: dict, day: date) -> str:
+    lines = ["---", "note_type: trading_pnl", "market: 蒙西", f"date: {day.isoformat()}",
+             "source: reports.bess_asset_daily_attribution", "---", "",
+             f"# 蒙西储能 {day.isoformat()} 盈亏", ""]
+    for sec in (_section_pnl(df, names, day),
+                _section_cols(df, names, day, "## ② 价值阶梯（万元）", RUNGS),
+                _section_cols(df, names, day, "## ③ 损失拆解（万元）", LOSSES)):
+        lines += sec + [""]
+    lines.append(f"看板：[[{AREA}/看板]]")
+    return "\n".join(lines) + "\n"
