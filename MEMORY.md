@@ -1050,3 +1050,20 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - ECR tag collisions with parallel sessions: use purpose-suffixed tags, FROM live digest, verify running digest (memory feedback_ecr_tag_collision).
 - Hermes log group /ecs/bess-platform keeps only 7 days.
 - Still open from before: LingFeng placeholder-day retry; strategy_experiments pooled capture; RDS password in CloudWatch logs; newer 景融 exports for 福建/浙江.
+
+## Session Summary, 2026-12-08 (later) — 新疆 采纳, capacity prices, vault Home, dossier 容量补偿 row
+**Worked on:** Adopt the 新疆 dossier, capture CNESA's 13-province capacity-price table into vault + KB + DB, link Hermes's nightly folders from Home, and fix the dossier capacity-compensation row.
+**Completed:**
+- **新疆 adopted** from the incremental draft (old version in provinces/_archive/). Its 3 number flags were false positives: 国网 settlement PDFs have a watermark interleaved into the text that splits digits.
+- **CNESA 全国13省容量电价** → vault `topics/储能容量电价.md` (+ screenshot in attachments/), KB #11137; rule 4h = 标准×4÷折算h holds except 甘肃/青海 (供需系数).
+- **province_cap_comp updated** (owner yes, incl. 顶峰时长): 9 confirmed rows, 5 draft rows for 征求意见 (蒙西/蒙东/河北/宁夏/山东), 新疆 0.165 unit-error rows → superseded, 宁夏 hours filled. Backup province_cap_comp_bak_20261208. capacity_stack now uses 8h for 辽宁/青海 (lower 4h comp).
+- **Home** links the nightly/weekly Hermes folders (daily/, sources/, briefs/, 认知/, zones/, investment/, inbox/, librarian/守则) and the two new topic notes.
+- **Dossier 容量补偿 row** (8b727036, hermes v20261208-capcomp/td:238): latest confirmed + 顶峰时长 + 「4h 折算，未含供需系数」 + newer draft; 38 vault notes patched.
+**Decisions made:**
+- 征求意见 capacity prices stored as status 'draft' (not used in calculations until confirmed).
+- Capacity text shows the plain 4h conversion and says 未含供需系数 rather than mixing in coefficients.
+**Next session:**
+- Remaining incremental drafts await 采纳; consider stripping watermark characters in the number check (false flags on 国网 PDFs).
+- `librarian/守则` is an unfilled template — owner may want to fill focus provinces/topics.
+- When a 征求意见 capacity price becomes official, flip its province_cap_comp row draft → confirmed.
+- Parallel sessions deploy Hermes frequently: always build FROM the live digest with a purpose-suffixed tag.
