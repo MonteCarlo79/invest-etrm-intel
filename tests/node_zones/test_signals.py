@@ -193,3 +193,66 @@ def test_read_province_single_window_scan_for_names_and_reference(monkeypatch):
     assert len(out["reference"]) == 4
     assert not any("SELECT DISTINCT node_name" in q for q in queries)
     assert sum("percentile_cont" in q for q in queries) == 1
+
+
+def test_covered_from_counts():
+    def cnt(prov, n_days, n=96, end=pd.Timestamp("2026-12-05")):
+        return pd.DataFrame({"province": prov, "day": [end - pd.Timedelta(days=d) for d in range(n_days)], "n": n})
+    df = pd.concat([cnt("山东", 90), cnt("湖南", 59), cnt("广东", 90, n=80), cnt("蒙西", 60),
+                    cnt("陕西", 90, end=pd.Timestamp("2026-01-05"))])   # window ends at its own latest day
+    assert sg.covered_from_counts(df, 60, 90) == ["山东", "蒙西", "陕西"]
+    assert sg.covered_from_counts(df.iloc[0:0], 60, 90) == []
+
+
+def _list_prov_eng(markets, counts, fail=()):
+    log = []
+
+    class Conn:
+        def execute(self, q, p=None):
+            s = str(q)
+            log.append((s, p))
+            if "RECURSIVE" in s:
+                return iter([(m,) for m in markets])
+            return None
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    class Eng:
+        def connect(self): return Conn()
+
+    def fake_read_sql(q, conn, params=None):
+        s = str(q)
+        prov = params.get("prov", "蒙西")
+        log.append((s, params))
+        if prov in fail:
+            raise RuntimeError("canceling statement due to statement timeout")
+        return counts[prov].copy()
+    return Eng(), log, fake_read_sql
+
+
+def _counts(n_days, n=96):
+    return pd.DataFrame({"day": pd.date_range(end="2026-12-05", periods=n_days), "n": n})
+
+
+def test_list_provinces_per_market_scans(monkeypatch):
+    eng, log, fake = _list_prov_eng(
+        ["山东", "湖南"], {"山东": _counts(12), "湖南": _counts(3), "蒙西": _counts(12)})
+    monkeypatch.setattr(sg.pd, "read_sql", fake)
+    assert sg.list_provinces(eng, 5, 10) == ["山东", "蒙西"]
+    sqls = [s for s, _ in log]
+    assert sum("RECURSIVE" in s and "min(market_name)" in s and "market_name > m.name" in s for s in sqls) == 1
+    per_market = [(s, p) for s, p in log if "count(DISTINCT metric_time)" in s]
+    assert len(per_market) == 3                                   # 山东, 湖南, 蒙西
+    assert all(p["lb"] == 24 for _, p in per_market)
+    assert all("market_name = :prov" in s for s, p in per_market if "prov" in p)
+    assert sum("md_mengxi_nodal_price_96_filled" in s for s in sqls) == 1
+    assert sum("SET LOCAL statement_timeout" in s for s in sqls) == 4
+
+
+def test_list_provinces_one_market_fails(monkeypatch, caplog):
+    eng, log, fake = _list_prov_eng(
+        ["山东", "湖南"], {"山东": _counts(12), "湖南": _counts(12), "蒙西": _counts(12)}, fail=("湖南",))
+    monkeypatch.setattr(sg.pd, "read_sql", fake)
+    with caplog.at_level("WARNING"):
+        assert sg.list_provinces(eng, 5, 10) == ["山东", "蒙西"]
+    assert any("skipping 湖南" in r.getMessage() for r in caplog.records)

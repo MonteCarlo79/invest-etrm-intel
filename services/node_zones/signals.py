@@ -15,6 +15,7 @@ Production path (``read_province`` → ``finalize_signals``) runs the SAME per-n
 """
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
@@ -29,6 +30,7 @@ SIGNALS = (
 )
 WINDOWS = {"midday_gap": (10, 16), "evening_gap": (17, 22), "night_gap": (0, 6)}  # [start, end) hours
 DAYLIGHT = (8, 18)            # 08:00–17:59 CST for solar_beta
+_log = logging.getLogger(__name__)
 COVERED_SLOTS = 0.9 * 96      # a day is covered with ≥ 90 % of the 96 intervals
 TOP_N = 8                     # 8 × 15 min = 2 h
 MIN_SOLAR_PAIRS = 100
@@ -219,17 +221,26 @@ def compute_signals(prices: pd.DataFrame, solar: pd.DataFrame | None, congestion
     return finalize_signals({"nodes": nodes, "reference": ref, "congestion": congestion, "pf": pf}, rules)
 
 
-def covered_provinces(days: pd.DataFrame, min_days: float, window_days: int) -> list[str]:
-    """``days``: distinct ``(province, ts_cst)`` intervals → provinces with ≥ min_days covered days
-    in the trailing window ending at each province's latest date."""
-    if days.empty:
+def covered_from_counts(counts: pd.DataFrame, min_days: float, window_days: int) -> list[str]:
+    """``counts``: ``(province, day, n)`` = distinct 15-min slots per CST day → provinces with
+    ≥ min_days covered days (n ≥ COVERED_SLOTS) in the trailing window ending at each
+    province's latest day."""
+    if counts.empty:
         return []
-    d = days.assign(day=_ts(days["ts_cst"]).dt.normalize())
-    n = d.groupby(["province", "day"])["ts_cst"].nunique().reset_index(name="n")
+    n = counts.assign(day=_ts(counts["day"]).dt.normalize())
     end = n.groupby("province")["day"].transform("max")
     inwin = n["day"] > end - pd.Timedelta(days=int(window_days))
     cov = n[inwin & (n["n"] >= COVERED_SLOTS)].groupby("province").size()
     return sorted(cov[cov >= min_days].index.tolist())
+
+
+def covered_provinces(days: pd.DataFrame, min_days: float, window_days: int) -> list[str]:
+    """Raw-interval adapter: ``days`` = distinct ``(province, ts_cst)`` intervals."""
+    if days.empty:
+        return []
+    d = days.assign(day=_ts(days["ts_cst"]).dt.normalize())
+    n = d.groupby(["province", "day"])["ts_cst"].nunique().reset_index(name="n")
+    return covered_from_counts(n, min_days, window_days)
 
 
 # ---------------------------------------------------------------------------
@@ -342,21 +353,52 @@ def read_province(eng, province: str, end: date | None = None, window_days: int 
             "pf": pf if not pf.empty else None, "end": end}
 
 
+_MARKETS_SQL = (
+    "WITH RECURSIVE m(name) AS ("
+    "(SELECT min(market_name) FROM marketdata.md_shanxi_nodal_price_96 "
+    "WHERE market_name IS NOT NULL AND market_name <> :mx) "
+    "UNION ALL "
+    "SELECT (SELECT min(market_name) FROM marketdata.md_shanxi_nodal_price_96 "
+    "WHERE market_name > m.name AND market_name <> :mx) FROM m WHERE m.name IS NOT NULL) "
+    "SELECT name FROM m WHERE name IS NOT NULL")
+_DAY_COUNT_SQL = (
+    "SELECT (metric_time AT TIME ZONE 'Asia/Shanghai')::date AS day, "
+    "count(DISTINCT metric_time) AS n FROM marketdata.md_shanxi_nodal_price_96 "
+    "WHERE market_name = :prov AND metric_time >= now() - make_interval(days => :lb) GROUP BY 1")
+_MENGXI_DAY_COUNT_SQL = (
+    "SELECT metric_time::date AS day, count(DISTINCT metric_time) AS n "
+    "FROM marketdata.md_mengxi_nodal_price_96_filled "
+    "WHERE metric_time >= (now() AT TIME ZONE 'Asia/Shanghai') - make_interval(days => :lb) GROUP BY 1")
+
+
 def list_provinces(eng, min_days: int, window_days: int = 90) -> list[str]:
     """Provinces with ≥ min_days covered days in their trailing window: every market in
-    md_shanxi_nodal_price_96 except 蒙西, plus 蒙西 from the filled (naive CST) table."""
+    md_shanxi_nodal_price_96 except 蒙西, plus 蒙西 from the filled (naive CST) table.
+    Markets come from a loose index scan; coverage is one index range-scan per market, each on
+    its own connection so one failure/timeout skips that market only."""
     text = _sql()
     lookback = int(window_days) + 14   # bounds the scan; a province silent longer than this is stale
-    q = text(
-        "SELECT market_name AS province, metric_time AT TIME ZONE 'Asia/Shanghai' AS ts_cst "
-        "FROM marketdata.md_shanxi_nodal_price_96 "
-        "WHERE metric_time >= now() - make_interval(days => :lb) "
-        "AND market_name IS NOT NULL AND market_name <> :mx GROUP BY 1, 2 "
-        "UNION ALL "
-        "SELECT CAST(:mx AS text) AS province, metric_time AS ts_cst FROM marketdata.md_mengxi_nodal_price_96_filled "
-        "WHERE metric_time >= (now() AT TIME ZONE 'Asia/Shanghai') - make_interval(days => :lb) "
-        "GROUP BY 1, 2")
-    with eng.connect() as conn:
-        conn.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
-        days = pd.read_sql(q, conn, params={"lb": lookback, "mx": MENGXI})
-    return covered_provinces(days, min_days, window_days)
+
+    frames = []
+    try:
+        with eng.connect() as conn:
+            conn.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
+            markets = [r[0] for r in conn.execute(text(_MARKETS_SQL), {"mx": MENGXI})]
+    except Exception as e:
+        _log.warning("list_provinces: market list failed (%s)", e)
+        markets = []
+    jobs = [(m, _DAY_COUNT_SQL, {"prov": m, "lb": lookback}) for m in markets]
+    jobs.append((MENGXI, _MENGXI_DAY_COUNT_SQL, {"lb": lookback}))
+    for prov, sql, params in jobs:
+        try:
+            with eng.connect() as conn:
+                conn.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
+                df = pd.read_sql(text(sql), conn, params=params)
+        except Exception as e:
+            _log.warning("list_provinces: skipping %s (%s)", prov, e)
+            continue
+        if not df.empty:
+            frames.append(df.assign(province=prov))
+    if not frames:
+        return []
+    return covered_from_counts(pd.concat(frames, ignore_index=True), min_days, window_days)
