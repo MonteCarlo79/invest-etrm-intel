@@ -1099,3 +1099,17 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Verify the backfill ingest result and the 01:30 extra_roots run. Possible duplicate of 资产管理团队双周会议文档 (old bare `feishu:` copy).
 - Owner decisions pending: fix sysopfee row 1408 (prod write); keep or delete the 三-1 own-data line in the speech; include/exclude the 征求意见稿 org doc.
 - WeCom groups not yet scanned: 广西机制电量竞价工作组, 储能交易小群, 售电团队负责人.
+
+## Session Summary, 2026-12-09 — adopt all dossiers, watermark-tolerant check, Mac disk cleanup
+**Worked on:** Adopt all pending province dossier drafts, stop watermark false flags, and free Mac disk space without affecting work.
+**Completed:**
+- **All 19 remaining dossier drafts adopted** (previous versions in provinces/_archive/<省>-2026-12-09.md; drafts moved to _drafts/_adopted/). Flag review: 13 of 18 confirmed (watermark-split digits); 辽宁 电力用户 corrected 32174 → 21745 (sum check vs total 22630); 江西 批零价差 labelled as computed; 3 flags kept (江苏 城镇 −4.18%, 江苏 太阳能 20.755, 甘肃 光伏累计 +3.77%).
+- **Watermark-tolerant number check** (5ecd8cf3, hermes v20261209-watermark/td:240): matches after removing ≤3 CJK/space chars between digit fragments; digit-bearing watermarks still flag.
+- **Disk cleanup: 7 GB → 24 GB free.** Removed installer DMGs in Downloads, old crystal-ball Docker images (v47–v51; v52 kept) + build cache, session /tmp files, uv cache (`uv cache clean`; ~/.local/share/uv/python untouched; only ~2 GB actually freed because venvs share APFS clone blocks with the cache), and nomination/_unclassified (12 GB; owner + work session confirmed; all 4,368 files also in OneDrive mirror data/raw/nomination/_unclassified and WeCom cache; station folders verified unchanged).
+**Decisions made:**
+- Feishu exports (~/feishu-ingest/downloads) must be KEPT: weekly_sync.exported() derives change detection from local export mtimes — deleting them would trigger ~2,600 re-exports.
+- Trash left untouched (contains a 民勤储能 settlement bill and personal statements).
+**Next session:**
+- `_unclassified` will regrow (collector copies new non-station WeCom files); fix belongs to the work session (log-only or mirror-only for unmatched files).
+- Docker Desktop's disk image (6.8 GB) shrinks lazily; Troubleshoot → Clean/Purge to reclaim now.
+- Optional space: WeCom in-app cache (19 GB), Chrome cache (5.7 GB), Ollama model (5.1 GB), pricefm-eval (2.9 GB).
