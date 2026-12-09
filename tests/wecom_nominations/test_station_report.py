@@ -14,7 +14,7 @@ from services.wecom_nominations import station_report as sr
 T = [dt.time(h, m) for h in range(24) for m in (0, 15, 30, 45)]
 
 
-def _template(name, day, header, curve, charge=42.1742, discharge=66.7231, aux=0.385,
+def _template(name, day, header, curve, charge=42.1742, discharge=None, aux=0.385,
               revenue=3446559.5, side_table=False, faults=()):
     """「储能日报」 sheet rows. `header` = labels for the columns after the time column (None = blank cell);
     `curve(i)` = the numbers for row i."""
@@ -53,10 +53,10 @@ def test_labelled_template(tmp_path):
     curve = lambda i: (100.0 if i % 2 else -80.0, 99.0 if i % 2 else -79.0, 300.0 + i, 1.0)
     p = _book(tmp_path, [("巴盟大储", _template("景怡查干哈达储能电站", "2026.12.04",
                                                 ["申报曲线", "实际充放曲线", "节点电价", "实际与申报偏差"], curve,
-                                                faults=["4号箱变2PCS入口温度高"]))])
+                                                discharge=118.8, faults=["4号箱变2PCS入口温度高"]))])
     r = _one(sr.parse_station_report(p), "bameng")
     assert r["report_date"] == date(2026, 12, 4)
-    assert r["discharge_mwh"] == pytest.approx(667.231) and r["charge_mwh"] == pytest.approx(421.742)
+    assert r["discharge_mwh"] == pytest.approx(1188.0) and r["charge_mwh"] == pytest.approx(421.742)   # = curve 48×99×0.25
     assert r["aux_mwh"] == pytest.approx(3.85) and r["conversion_pct"] == pytest.approx(87.0)
     assert r["spread_revenue_yuan"] == pytest.approx(3446559.5) and r["cycles_text"] == "2充2放"
     assert r["faults"] == ["4号箱变2PCS入口温度高"]
@@ -123,7 +123,8 @@ def test_foreign_station_sheets_ignored(tmp_path):
 
 
 def test_short_curve_block_keeps_daily_row(tmp_path):
-    rows = _template("景蓝乌尔图储能电站", "2026.11.01", ["申报", "实际充放", "节点电价"], lambda i: (1, 1, 1))
+    rows = _template("景蓝乌尔图储能电站", "2026.11.01", ["申报", "实际充放", "节点电价"], lambda i: (1, 1, 1),
+                     discharge=66.7231)
     del rows[30]                      # drop one time row → 95 rows
     r = _one(sr.parse_station_report(_book(tmp_path, [("苏右", rows)])), "suyou")
     assert r["points"] == [] and r["discharge_mwh"] == pytest.approx(667.231)
@@ -170,3 +171,66 @@ def test_collect_station_reports_scans_client_reports(tmp_path):
     reps = rd.collect_station_reports(tmp_path)
     assert [(r["asset_code"], r["report_date"]) for r in reps] == [("suyou", date(2026, 12, 4))]
     assert reps[0]["source_mtime"] > 0
+
+
+# ── Final-review fixes ────────────────────────────────────────────────────────
+
+def test_trailing_subtotal_columns_ignored(tmp_path):
+    # 阿拉善 09-29..11-18 layout: 收益 | 收益合 | 实际充放合 | 均价 to the right of 偏差.
+    hdr = ["申报曲线", "实际充放曲线", "节点电价", "实际与申报偏差", "收益", "收益合", "实际充放合", "均价"]
+    curve = lambda i: (100, 100, 300, 0, 7500, 99999 if i == 0 else None, 9999 if i == 0 else None, 300)
+    rows = _template("景敖乌珠日储能电站", "2026.10.01", hdr, curve, discharge=0.25 * 100 * 96 / 10)
+    r = _one(sr.parse_station_report(_book(tmp_path, [("阿拉善大储", rows)])), "alashan")
+    assert r["points"][0]["actual_mw"] == 100.0 and r["points"][0]["node_price"] == 300.0
+
+
+def test_curve_dropped_when_far_from_meter(tmp_path):
+    # curve discharge = 100 MW × 96 × 0.25 = 2400 MWh; meter says 1000 MWh → curve not stored
+    rows = _template("景蓝乌尔图储能电站", "2026.11.20", ["申报", "实际充放", "节点电价"],
+                     lambda i: (100, 100, 300), discharge=100.0)
+    r = _one(sr.parse_station_report(_book(tmp_path, [("苏右", rows)])), "suyou")
+    assert r["points"] == [] and r["discharge_mwh"] == pytest.approx(1000.0)
+
+
+def test_curve_kept_when_close_to_meter(tmp_path):
+    rows = _template("景蓝乌尔图储能电站", "2026.11.20", ["申报", "实际充放", "节点电价"],
+                     lambda i: (100, 100, 300), discharge=230.0)          # 2300 vs 2400 MWh
+    assert len(_one(sr.parse_station_report(_book(tmp_path, [("苏右", rows)])), "suyou")["points"]) == 96
+
+
+def test_dedupe_prefers_file_whose_name_date_matches():
+    good = {**_rec(mtime=1.0, src="【12月04日】裕昭沙子坝储能电站运营统计.xlsx"), "file_date": date(2026, 12, 4)}
+    copy = {**_rec(mtime=9.0, src="【12月05日】裕昭沙子坝储能电站运营统计 - 副本(1).xlsx"), "file_date": date(2026, 12, 5)}
+    assert [r["source_file"] for r in sr.dedupe_reports([good, copy])] == [good["source_file"]]
+
+
+def test_file_date_from_name():
+    assert sr.file_date("【12月05日】裕昭沙子坝储能电站运营统计 - 副本(1).xlsx", 2026) == date(2026, 12, 5)
+    assert sr.file_date("景敖乌珠日储能电站电价日报2026-12.07.xlsx", 2026) == date(2026, 12, 7)
+    assert sr.file_date("旭纯哈乐储能电站电价日报2026.12.06 .xlsx", 2026) == date(2026, 12, 6)
+    assert sr.file_date("plan.xlsx", 2026) is None
+
+
+def test_blank_value_cell_does_not_take_next_label(tmp_path):
+    rows = _template("景蓝乌尔图储能电站", "2026.11.20", ["申报", "实际充放", "节点电价"], lambda i: (1, 1, 1))
+    rows[6] = ["充/放电次数 （次）", None, "日充放电转换率 （%）", 0.87]
+    r = _one(sr.parse_station_report(_book(tmp_path, [("苏右", rows)])), "suyou")
+    assert r["cycles_text"] is None and r["conversion_pct"] == pytest.approx(87.0)
+
+
+def test_collect_skips_unclassified(tmp_path):
+    from services.wecom_nominations import run_daily as rd
+    tpl = _template("景蓝乌尔图储能电站", "2026.12.04", ["申报", "实际充放", "节点电价"], lambda i: (1, 1, 1))
+    (tmp_path / "_unclassified" / "client-reports").mkdir(parents=True)
+    _book(tmp_path, [("x", tpl)], fname="_unclassified/client-reports/x.xlsx")
+    assert rd.collect_station_reports(tmp_path) == []
+
+
+def test_writer_replaces_points_per_station_day(monkeypatch):
+    from services.wecom_nominations import run_daily as rd
+    seen = {}
+    monkeypatch.setattr(rd, "_s3_put", lambda tmp, key: None)
+    monkeypatch.setattr(rd, "_launch_writer", lambda w: seen.setdefault("w", w))
+    rd.ship_station_reports([_rec()], "t")
+    assert "DELETE FROM marketdata.bess_station_96" in seen["w"]
+    compile(seen["w"], "writer", "exec")

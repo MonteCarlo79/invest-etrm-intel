@@ -73,10 +73,15 @@ def _num(v) -> float | None:
         return None
 
 
+_KNOWN_LABEL = re.compile(r"^(日期|电站名称|值班人员|日充电量|日放电量|周充电量|周放电量|月累|充/放电次数|"
+                          r"日充放电转换率|场站容量|综合站用电|损耗电量|当日价差收益|当日放电量)")
+
+
 def _right_of(row: list, i: int):
+    """The first non-empty cell right of a label; None when that cell is itself a label (blank value)."""
     for v in row[i + 1:]:
         if v is not None and str(v).strip() != "":
-            return v
+            return None if isinstance(v, str) and _KNOWN_LABEL.search(v.strip()) else v
     return None
 
 
@@ -129,7 +134,7 @@ def _report_date(rows: list[list]) -> dt.date | None:
 
 def _classify(header: str | None) -> str | None:
     h = (header or "").replace("\n", "")
-    if "偏差" in h:
+    if "偏差" in h or "合" in h or "收益" in h or "均价" in h:    # 偏差 / subtotal (收益合, 实际充放合) / 均价
         return "ignore"
     if "节点电价" in h or "电价" in h:
         return "price"
@@ -157,6 +162,12 @@ def _curve(rows: list[list]) -> list[dict]:
     # Unnamed columns before the first labelled price/deviation column take the 「储能日报」 template order
     # (申报 → 实际 → 节点电价), skipping kinds a header already supplies.
     stop = min([j for j in cols if kinds[j] in ("price", "ignore")], default=width)
+    # Columns right of the first price/deviation column are never curve data (阿拉善 09-29..11-18
+    # carries 收益 | 收益合 | 实际充放合 | 均价 there).
+    first_price = min([j for j in cols if kinds[j] == "price"], default=None)
+    for j in cols:
+        if j > stop and not (kinds[j] == "price" and j == first_price):
+            kinds[j] = "ignore"
     missing = [k for k in ("nominated", "actual", "price") if k not in kinds.values()]
     for j, kind in zip([j for j in cols if kinds[j] is None and j < stop], missing):
         kinds[j] = kind
@@ -207,8 +218,39 @@ def _sheet_row(rows: list[list], source: str) -> dict | None:
             n *= 100.0
         rec[field] = n
     rec["faults"] = _faults(rows)
-    rec["points"] = _curve(rows)
+    rec["points"] = _plausible(_curve(rows), rec.get("discharge_mwh"), code, day)
     return rec
+
+
+METER_TOLERANCE = 0.25
+
+
+def _plausible(points: list[dict], meter_mwh, code, day) -> list[dict]:
+    """Keep the curve only when its discharge is within ±25 % of the meter's 日放电量 (catches columns
+    mis-assigned by layout drift). No meter reading → curve kept."""
+    if not points or not meter_mwh:
+        return points
+    curve_mwh = sum(max(p["actual_mw"] or 0.0, 0.0) for p in points) * 0.25
+    if abs(curve_mwh - meter_mwh) > METER_TOLERANCE * meter_mwh:
+        logger.warning("station_report: %s %s curve discharge %.0f MWh vs meter %.0f MWh — curve dropped",
+                       code, day, curve_mwh, meter_mwh)
+        return []
+    return points
+
+
+_FILE_MD = re.compile(r"【(\d{1,2})月(\d{1,2})日】")
+
+
+def file_date(name: str, year: int) -> dt.date | None:
+    """Date in a report filename: 【MM月DD日】 (year from the sheet) or YYYY.MM.DD / YYYY-MM.DD / YYYY-MM-DD."""
+    m = _DATE_RE.search(name)
+    try:
+        if m:
+            return dt.date(int(m[1]), int(m[2]), int(m[3]))
+        m = _FILE_MD.search(name)
+        return dt.date(year, int(m[1]), int(m[2])) if m else None
+    except ValueError:
+        return None
 
 
 def _file_station(name: str) -> str | None:
@@ -246,6 +288,10 @@ def parse_station_report(path, filename: str | None = None) -> list[dict]:
             logger.info("station_report: %s / %s is a %s sheet in a %s file — ignored",
                         name, title, rec["asset_code"], only)
             continue
+        rec["file_date"] = file_date(name, rec["report_date"].year)
+        if rec["file_date"] and rec["file_date"] != rec["report_date"]:
+            logger.info("station_report: %s sheet date %s ≠ filename date %s", name, rec["report_date"],
+                        rec["file_date"])
         out.append(rec)
     return out
 
@@ -300,11 +346,13 @@ _DAILY_KEYS = ("asset_code", "report_date", "charge_mwh", "discharge_mwh", "aux_
 
 
 def dedupe_reports(rows: list[dict]) -> list[dict]:
-    """One report per (station, day): the most recently modified source file wins."""
+    """One report per (station, day): a file whose filename date matches wins, then the newest file."""
+    def rank(r):   # a file whose name carries the same date beats a newer mismatched copy (「副本」)
+        return (r.get("file_date") in (None, r["report_date"]), r.get("source_mtime", 0))
     best: dict[tuple, dict] = {}
     for r in rows:
         key = (r["asset_code"], r["report_date"])
-        if key not in best or r.get("source_mtime", 0) >= best[key].get("source_mtime", 0):
+        if key not in best or rank(r) >= rank(best[key]):
             best[key] = r
     return list(best.values())
 

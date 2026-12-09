@@ -239,10 +239,11 @@ print('DONE', n, flush=True)
 
 def collect_station_reports(root) -> list[dict]:
     """Parse every 电价日报 / 运营统计 file under <root>/<station>/client-reports/ (WeCom and Feishu
-    downloads are filed there by the collector); one report per station-day, newest file wins."""
+    downloads are filed there by the collector); one report per station-day (filename-date match first,
+    then newest). `_unclassified/` holds unrelated workbooks and is skipped."""
     reps = []
     for f in sorted(Path(root).glob("*/client-reports/*")):
-        if f.suffix.lower() not in (".xlsx", ".xls"):
+        if f.suffix.lower() not in (".xlsx", ".xls") or f.parent.parent.name == "_unclassified":
             continue
         mtime = f.stat().st_mtime
         for r in station_report.parse_station_report(f):
@@ -273,6 +274,11 @@ with engine.begin() as c:
     for stmt in DDL.split(';'):
         if stmt.strip():
             c.execute(text(stmt))
+    # a newer file replaces the whole curve: no mix of two versions, no stale points behind a failed curve
+    keys = [{{'a': d['asset_code'], 'd': d['report_date']}} for d in body['daily']]
+    for i in range(0, len(keys), 5000):
+        c.execute(text("DELETE FROM marketdata.bess_station_96 WHERE asset_code = :a AND report_date = CAST(:d AS DATE)"),
+                  keys[i:i+5000])
     for sql, rows in ((text('''{station_report.DAILY_UPSERT}'''), body['daily']),
                       (text('''{station_report.POINTS_UPSERT}'''), body['points'])):
         for i in range(0, len(rows), 5000):

@@ -245,7 +245,7 @@ def test_estimate_rows_after_asof():
 
 def test_no_estimate_when_station_not_newer():
     txt = mp.render_dashboard(_frame(), NAMES, END, END, station=_station([END]))
-    assert "估算（场站日报）" not in txt
+    assert "## ⓪" not in txt
 
 
 def test_fault_line():
@@ -269,3 +269,26 @@ def test_faults_use_each_stations_latest_report():
                                    "station_revenue_yuan": 1.0, "estimate_pnl": 1.0, "faults": []}])])
     txt = mp.render_dashboard(_frame(), NAMES, END, later, station=st)
     assert f"景蓝乌尔图（{END.isoformat()}）：3号PCS过流" in txt
+
+
+def test_estimate_requires_fully_populated_curve(monkeypatch):
+    sqls = []
+    class _C:
+        def close(self): pass
+        def cursor(self):
+            class Cur:
+                def __enter__(s): return s
+                def __exit__(s, *a): return False
+                def execute(s, q): pass
+                def fetchall(s): return []
+            return Cur()
+    monkeypatch.setattr(mp, "_connect", lambda pg: _C())
+    monkeypatch.setattr(mp.pd, "read_sql", lambda sql, conn, params=None: sqls.append(sql) or pd.DataFrame())
+    mp.load_station("pg")
+    assert any("COUNT(actual_mw * node_price)" in q for q in sqls)
+
+
+def test_station_render_error_isolated():
+    bad = pd.DataFrame([{"trade_date": END + timedelta(days=1), "asset_code": "suyou"}])   # no faults/estimate cols
+    txt = mp.render_dashboard(_frame(), NAMES, END, END, station=bad)
+    assert "## ① 当日盈亏" in txt
