@@ -1151,3 +1151,13 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
    - Node-zone `restricted_hours` signal not built.
    - 山东 lacks 60/90 days of nodal coverage.
 4. Next asset-risk step (owner): monthly bill-based P&L notes for the non-蒙西 assets.
+
+## Session Summary, 2026-12-09 (later) — WeCom collector stops refilling local _unclassified
+**Worked on:** Stop the nomination collector re-growing the local `_unclassified` folder after the 12 GB cleanup.
+**Completed:**
+- `services/wecom_nominations/collector.py` (56467657): unmatched files go straight to the OneDrive mirror `data/raw/nomination/_unclassified/` (`UNCLASSIFIED_ROOT = ONEDRIVE_ROOT`); local working root holds only station folders. New test; 39 collector tests pass; dry run in the launchd environment confirmed routing. Deployed by copying collector.py into the OneDrive checkout (launchd WorkingDirectory), cmp-verified it was unchanged before.
+- Removed 2 files the 16:00 run had re-created locally (both already in OneDrive).
+**Decisions made:**
+- Unmatched files stay available to the work session via OneDrive (not dropped), just no longer duplicated locally.
+**Next session:**
+- Check the next scheduled nomination run (11:00/13:00/16:00/19:00) logs no errors writing into the OneDrive mirror from launchd.
