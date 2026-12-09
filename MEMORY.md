@@ -1166,3 +1166,44 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 **Worked on:** Research only — offline evaluation of open-source intraday and imbalance price-forecast models (outside this repo).
 **Completed:** No platform code, data or deploy changes.
 **Next session:** Nothing platform-side carried forward from this session.
+
+## Session Summary, 2026-12-09 (work session, evening)
+**Worked on:** 沧州 roundtable material, splitting the day job into lane sessions, and the first agent feedback loop (test set → agent fixes → weekly harvest).
+**Completed:**
+- 沧州零碳大会 圆桌三:
+  - v3 investor-optimistic answers, merged with the revised 主持词 into one PDF (`work/08_events/`).
+  - Owner title: 电力市场与资产管理总经理.
+- Lane folders, each with its own CLAUDE.md:
+  - `work/01_trading … 09_management`; shared rules in `work/CLAUDE.md`.
+  - Notes moved into the lanes; `tea/` scripts path-fixed.
+  - 03 (HR) and 09 (management) are restricted.
+- Agent feedback loop:
+  - `work/_agent_feedback/` (README, test_set T001–T010, raw answers).
+  - Convention: lane notes end with `## 给 agent` items.
+- Baseline vs fix: headless Strategist 4/8 → 8/8 after adding `get_province_dossier` + `get_sysopfee` and an empty-answer retry.
+  - Commits e0ba2b16, then policy_tools shared with the Quant agent (bc499658).
+  - Router rule: 容量电价/系统运行费/policy questions → spot.
+- 给 agent harvest: the Sunday 认知 draft reads lanes 01/04/05/07 (011d9078).
+  - First real items are in `04_investment_policy/河北电力市场研究群_20261208.md`.
+- Deploys:
+  - hermes td:242 (v20261209-dossiertool).
+  - hermes td:243 (v20261209-giveagent). Both were built FROM the live digest with baseline sha asserts, 31 env, digest verified.
+- province_sysopfee_monthly: deleted 深圳 2026-11 (row 1120, June-xlsx row that can't be an actual). Backup table `province_sysopfee_monthly_bak_20261209` now holds 610 / 1037 / 1120 / 1313.
+**In progress:**
+- First harvest runs Sun 2026-12-13 20:30 CST.
+  - Check that the draft contains the 3 河北 items.
+  - The note's cloud copy was still the 12-08 version at 22:00, because OneDrive kept quitting.
+- Owner to re-ask "河北4h 储能容量单价多少？" in Feishu on td:243 (test case T010).
+**Decisions made:**
+- One Claude session per lane, not one session for everything; off-lane topics get flagged.
+- Agent fixes are judged on the `work/_agent_feedback` test set before deploy (overlay run on the live td, no deploy needed).
+- Lanes 03 and 09 never feed agents.
+- Harvested items go verbatim to 认知 pages:
+  - investment item naming a province → 省份-<省>
+  - other investment items → 工作反馈-投资
+  - trading items → 工作反馈-交易 (agent_memory: mengxi_trader)
+**Next session:**
+- OneDrive died ~30× on 12-09. Watchdog relaunches it, and DiagnosticReports show cpu_resource diags. Diagnose in a platform session before it costs vault edits.
+- Deal Structurer image is not rebuilt. Its Dockerfile now copies the policy-tool modules; rebuild picks them up.
+- The 9 `tests/hermes/test_exchange_watcher.py` failures are pre-existing (fail at e0ba2b16^ too).
+- The headless Strategist does not read agent_memory (approved beliefs reach the app agents and the Quant/Trader memory, not `run_market_query("spot")`).
