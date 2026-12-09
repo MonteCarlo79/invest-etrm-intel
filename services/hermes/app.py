@@ -1304,7 +1304,8 @@ def create_app() -> FastAPI:
             elif res.get("skipped"):
                 msg = f"🧠 本周认知草稿：{res['skipped']}"
             else:
-                msg = (f"🧠 本周认知草稿：{res['items']} 条 → knowledge/认知/_drafts/{week}.md"
+                work = f"（含工作笔记「给 agent」{res['work_items']} 条）" if res.get("work_items") else ""
+                msg = (f"🧠 本周认知草稿：{res['items']} 条{work} → knowledge/认知/_drafts/{week}.md"
                        "（在 Obsidian 勾选并把 review_status 改为 reviewed，次日凌晨合并）")
             _oid = os.environ.get("FEISHU_OWNER_OPEN_ID", "")
             if feishu and _oid:

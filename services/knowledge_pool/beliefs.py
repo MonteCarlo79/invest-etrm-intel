@@ -33,6 +33,7 @@ _EXCLUDED_TOPICS = {"_index", "数据总览"}
 _CONF_FLOOR = {"high": ["high"], "medium": ["high", "medium"], "low": ["high", "medium", "low"]}
 _CONF_ZH = {"high": "高", "medium": "中", "low": "低"}
 _TAGS = ("新增", "修订", "矛盾")
+_WORK_KIND = {"correction": "纠错", "rule": "规则", "decision": "决定", "outcome": "结果", "belief": "观点"}
 
 _Q_INSIGHTS = (
     "SELECT id, insight_text, insight_type, province, confidence, source_doc_ids "
@@ -177,37 +178,43 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
         floor = _CONF_FLOOR[rules.params["belief_min_confidence"]]
         since = now - timedelta(days=7)
         ins = lib._read(conn, _Q_INSIGHTS, (since, floor))
-        if not ins:
+        vclient = vw._client()
+        work_items, work_errors = [], []
+        if vclient:
+            from services.knowledge_pool import give_agent
+            work_items, work_errors = give_agent.harvest(vclient, vw.VAULT_ROOT, now)
+        if not ins and not work_items:
             res["skipped"] = "无新洞见"
             return res
         insights = {r[0]: dict(id=r[0], text=r[1], type=r[2], province=r[3] or "",
                                confidence=r[4], docs=list(r[5] or [])) for r in ins}
-        if client is None:
-            from shared.anthropic_client import is_llm_available, make_client
-            if not is_llm_available(api_key):
-                res["error"] = "LLM not available"
+        raw_items, llm_rep, allowed = [], {}, []
+        if ins:
+            if client is None:
+                from shared.anthropic_client import is_llm_available, make_client
+                if not is_llm_available(api_key):
+                    res["error"] = "LLM not available"
+                    return res
+                client = make_client(api_key)
+            topics = _topic_stems(vclient) if vclient else []
+            allowed = allowed_pages(topics)
+            provs = sorted({i["province"] for i in insights.values() if i["province"]})
+            existing = _existing_pages(vclient, provs) if vclient else {}
+            prompt = _PROMPT.format(
+                max_items=rules.params["belief_max_items"],
+                rules=lr.prompt_block(rules),
+                pages="\n".join(f"- {p}" for p in allowed),
+                existing="\n\n".join(f"### {k}\n{v}" for k, v in existing.items()) or "(无)",
+                insights="\n".join(f"[{i['id']}] ({i['type']}/{i['province'] or '全国'}/{i['confidence']}) "
+                                   f"{i['text']}" for i in insights.values()))
+            resp = client.messages.create(model=MODEL, max_tokens=MAX_TOKENS,
+                                          messages=[{"role": "user", "content": prompt}])
+            if getattr(resp, "stop_reason", None) == "max_tokens":
+                res["error"] = "LLM 输出被截断（max_tokens）"
                 return res
-            client = make_client(api_key)
-        vclient = vw._client()
-        topics = _topic_stems(vclient) if vclient else []
-        allowed = allowed_pages(topics)
-        provs = sorted({i["province"] for i in insights.values() if i["province"]})
-        existing = _existing_pages(vclient, provs) if vclient else {}
-        prompt = _PROMPT.format(
-            max_items=rules.params["belief_max_items"],
-            rules=lr.prompt_block(rules),
-            pages="\n".join(f"- {p}" for p in allowed),
-            existing="\n\n".join(f"### {k}\n{v}" for k, v in existing.items()) or "(无)",
-            insights="\n".join(f"[{i['id']}] ({i['type']}/{i['province'] or '全国'}/{i['confidence']}) "
-                               f"{i['text']}" for i in insights.values()))
-        resp = client.messages.create(model=MODEL, max_tokens=MAX_TOKENS,
-                                      messages=[{"role": "user", "content": prompt}])
-        if getattr(resp, "stop_reason", None) == "max_tokens":
-            res["error"] = "LLM 输出被截断（max_tokens）"
-            return res
-        data = _parse_json(resp.content[0].text)
-        raw_items = data.get("items") if isinstance(data.get("items"), list) else []
-        llm_rep = data.get("report") if isinstance(data.get("report"), dict) else {}
+            data = _parse_json(resp.content[0].text)
+            raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+            llm_rep = data.get("report") if isinstance(data.get("report"), dict) else {}
 
         items, dropped = [], []
         for it in raw_items:
@@ -242,18 +249,32 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
                         seen.append(link)
             evidence[n] = seen[:EVIDENCE_LINKS]
 
+        # Owner's work-lane 给 agent items: verbatim (no LLM), after the insight items.
+        for w in work_items:
+            stmt = f"（{_WORK_KIND[w['kind']]}）{w['statement']}".replace("→", "⇒").replace(" · ", "，")
+            items.append(dict(statement=stmt, confidence=w["confidence"], page=w["page"],
+                              tag="修订" if w["kind"] == "correction" else "新增", insight_ids=[]))
+            evidence[len(items)] = [f"`{w['source']}`", f"给agent:{w['agent']}"]
+
         unfiled = _unfiled(conn, lib, since)
         pending = sum(1 for ln in (rules.body or "").split("\n") if ln.lstrip().startswith("- [待确认"))
         report = dict(unfiled=unfiled, unfiled_count=len(unfiled), pending_rules=pending,
                       unsure=_strs(llm_rep.get("unsure")),
                       proposed_rules=_strs(llm_rep.get("proposed_rules")),
-                      useless_sources=_strs(llm_rep.get("useless_sources")), dropped=dropped)
+                      useless_sources=_strs(llm_rep.get("useless_sources")) +
+                      [f"工作笔记读取失败: {e}" for e in work_errors], dropped=dropped)
         text = render_draft(week, items, report, evidence)
         item = vw._upload_item(DRAFT_AREA, f"{week}.md", text)
         if not item:
             res["error"] = f"vault upload failed: {vw.last_error or 'unknown error'}"[:300]
             return res
         res["path"], res["items"] = item["path"], len(items)
+        if work_items:
+            res["work_items"] = len(work_items)
+            from services.knowledge_pool import give_agent
+            seen = give_agent.load_seen(vclient, vw.VAULT_ROOT) | {w["hash"] for w in work_items}
+            if not give_agent.save_seen(seen):
+                logger.warning("give_agent: seen-state save failed; items may repeat next week")
     except Exception as exc:
         logger.exception("weekly beliefs draft failed")
         res["error"] = f"{type(exc).__name__}: {exc}"[:300]
@@ -269,7 +290,8 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
 # ── Merge reviewed drafts into 认知 pages; mirror approved beliefs to agent_memory ──
 
 MEMORY_APPS = {"default": ["spot_market", "bess_map"],
-               "省份-蒙西": ["spot_market", "bess_map", "mengxi_trader"]}
+               "省份-蒙西": ["spot_market", "bess_map", "mengxi_trader"],
+               "工作反馈-交易": ["mengxi_trader"]}
 MEMORY_CATEGORY = "approved_belief"
 SOURCE_PREFIX = "认知:"
 _GRAPH = "https://graph.microsoft.com/v1.0"
