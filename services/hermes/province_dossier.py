@@ -400,11 +400,15 @@ def flag_unverified_numbers(changes: list[dict], source: str) -> list[dict]:
     """Mark proposed bullets containing any number that does not appear verbatim in the source
     excerpts (copy errors like 5.01% → 5.501%). The citation part（《…》，入库 …）is not checked."""
     src = source.replace(",", "")
+    # 国网 settlement PDFs carry a text watermark (「…源有限公司」) interleaved into the extracted text,
+    # splitting digits: 2256.42 → 「225 源 6.有4 限 2」. Also accept a match after removing up to 3
+    # CJK/space characters between digit fragments (digits inside the watermark still fail → flagged).
+    joined = re.sub(r"(?<=[\d.])[\s\u4e00-\u9fff]{1,3}(?=[\d.])", "", src)
     out = []
     for ch in changes:
         bullet = ch.get("new_bullet") or ""
         claim = re.sub(r"（《[^》]*》[^（）]*）\s*$", "", bullet).replace(",", "")
-        if any(n not in src for n in _NUM.findall(claim)) and not bullet.endswith(NUM_FLAG):
+        if any(n not in src and n not in joined for n in _NUM.findall(claim)) and not bullet.endswith(NUM_FLAG):
             ch = {**ch, "new_bullet": bullet + NUM_FLAG}
         out.append(ch)
     return out

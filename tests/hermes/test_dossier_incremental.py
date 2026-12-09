@@ -128,3 +128,15 @@ def test_flag_unverified_numbers():
     out = pd.flag_unverified_numbers([ok, bad], src)
     assert out[0]["new_bullet"] == ok["new_bullet"]
     assert out[1]["new_bullet"].endswith(pd.NUM_FLAG) and "5.501" in out[1]["new_bullet"]
+
+
+def test_flag_ignores_watermark_split_digits():
+    src = "（1）火电：结算电量 74.0 亿千瓦时，分摊市场结构平衡费用 225 源 6.有4 限 2 公 万元；电力用户 月32 0 1745 户"
+    ok = {"qid": "Q1", "action": "add", "new_bullet": "火电分摊2256.42万元（《A》，入库 2026-12-05）"}
+    # digit-bearing watermarks (「月30」 inside 21745) cannot be undone by joining → stay flagged for review
+    ok2 = {"qid": "Q1", "action": "add", "new_bullet": "电力用户21745户（《A》，入库 2026-12-05）"}
+    bad = {"qid": "Q1", "action": "add", "new_bullet": "火电结算电量74.5亿千瓦时（《A》，入库 2026-12-05）"}
+    out = pd.flag_unverified_numbers([ok, ok2, bad], src)
+    assert not out[0]["new_bullet"].endswith(pd.NUM_FLAG)
+    assert out[1]["new_bullet"].endswith(pd.NUM_FLAG)
+    assert out[2]["new_bullet"].endswith(pd.NUM_FLAG)
