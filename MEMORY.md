@@ -1207,3 +1207,14 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Deal Structurer image is not rebuilt. Its Dockerfile now copies the policy-tool modules; rebuild picks them up.
 - The 9 `tests/hermes/test_exchange_watcher.py` failures are pre-existing (fail at e0ba2b16^ too).
 - The headless Strategist does not read agent_memory (approved beliefs reach the app agents and the Quant/Trader memory, not `run_market_query("spot")`).
+
+## Session Summary, 2026-12-09 (work session, addendum after the evening summary)
+**Worked on:** making the lane sessions self-sufficient.
+**Completed:**
+- Work-session memory copied into each lane's `work/<lane>/CLAUDE.md` ("Carried context" sections). Reading methods and owner roles went into `work/CLAUDE.md`.
+- Source routing table in `work/CLAUDE.md` (owner decision):
+  - Read each WeCom/Feishu source in its lane session.
+  - The root session only handles cross-lane sources (团队负责人群, 向琛 1:1) and splits them into lane notes.
+  - HR and boss chats are read only in 03 / 09.
+- `09_management/CLAUDE.md` task hand-off rule: boss tasks become `<lane>/任务_<boss>_YYYYMMDD.md` briefs (task, deadline, output, facts only). The full chat stays in 09; the report back is drafted in 09.
+**Next session:** start a session in `work/09_management` to scroll 张雷's WeCom chat (owner asked at the end of this session; not started here, per the routing rule).
