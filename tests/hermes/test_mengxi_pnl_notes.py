@@ -210,3 +210,85 @@ def test_load_frame_queries_only_attribution_columns(monkeypatch):
     monkeypatch.setattr(mp.pd, "read_sql", lambda sql, conn, params=None: seen.setdefault("sql", sql) and pd.DataFrame())
     mp.load_frame("pg")
     assert "exchange_cleared_pnl" not in seen["sql"] and "cleared_actual_pnl" in seen["sql"]
+
+
+# ── 2026-12-09: 场站日报 (station meter, station-reported revenue, faults, early estimate) ──
+
+def _station(days, faults_on=None):
+    rows = []
+    for d in days:
+        rows.append({"trade_date": d, "asset_code": "suyou", "meter_discharge_mwh": 650.0,
+                     "station_revenue_yuan": 280_000.0, "estimate_pnl": 245_000.0,
+                     "faults": ["3号PCS过流"] if d == faults_on else []})
+    return pd.DataFrame(rows)
+
+
+def test_columns_meter_and_station_revenue():
+    txt = mp.render_dashboard(_frame(), NAMES, END, END, station=_station([END]))
+    head = next(l for l in txt.splitlines() if l.startswith("| 站 | 实际执行 |"))
+    assert "站端计量放电" in head and "场站自报价差（各站口径不一）" in head
+    row = next(l for l in txt.splitlines() if l.startswith("| 景蓝乌尔图 | 20.0 |"))
+    assert row.rstrip().endswith("| 650 | 28.0 |")
+
+
+def test_estimate_rows_after_asof():
+    d1, d2 = END + timedelta(days=1), END + timedelta(days=2)
+    st = pd.concat([_station([END, d1, d2]),
+                    pd.DataFrame([{"trade_date": d2, "asset_code": "wulate", "meter_discharge_mwh": 1.0,
+                                   "station_revenue_yuan": 1.0, "estimate_pnl": 99_000.0, "faults": []}])])
+    txt = mp.render_dashboard(_frame(), NAMES, END, d2 + timedelta(days=2), station=st)
+    block = txt.split("## ⓪ 估算（场站日报，万元）")[1].split("## ")[0]
+    assert f"| 站 | {d1.isoformat()} | {d2.isoformat()} |" in block
+    assert "| 景蓝乌尔图 | 24.5 | 24.5 |" in block and "| 远景乌拉特 | — | 9.9 |" in block
+    assert "⚠️" in txt                                  # staleness still measured on the attribution asof
+
+
+def test_no_estimate_when_station_not_newer():
+    txt = mp.render_dashboard(_frame(), NAMES, END, END, station=_station([END]))
+    assert "## ⓪" not in txt
+
+
+def test_fault_line():
+    txt = mp.render_dashboard(_frame(), NAMES, END, END, station=_station([END], faults_on=END))
+    assert "场站故障" in txt and f"景蓝乌尔图（{END.isoformat()}）：3号PCS过流" in txt
+
+
+def test_station_load_failure_isolated(monkeypatch, vw):
+    monkeypatch.setattr(mp, "load_frame", lambda pg, days=70: _frame())
+    monkeypatch.setattr(mp, "load_names", lambda pg: NAMES)
+    def boom(pg, days=70):
+        raise RuntimeError("no table")
+    monkeypatch.setattr(mp, "load_station", boom)
+    assert mp.write_mengxi_pnl_notes("pg", today=END)["ok"] is True
+
+
+def test_faults_use_each_stations_latest_report():
+    later = END + timedelta(days=1)
+    st = pd.concat([_station([END], faults_on=END),
+                    pd.DataFrame([{"trade_date": later, "asset_code": "wulate", "meter_discharge_mwh": 1.0,
+                                   "station_revenue_yuan": 1.0, "estimate_pnl": 1.0, "faults": []}])])
+    txt = mp.render_dashboard(_frame(), NAMES, END, later, station=st)
+    assert f"景蓝乌尔图（{END.isoformat()}）：3号PCS过流" in txt
+
+
+def test_estimate_requires_fully_populated_curve(monkeypatch):
+    sqls = []
+    class _C:
+        def close(self): pass
+        def cursor(self):
+            class Cur:
+                def __enter__(s): return s
+                def __exit__(s, *a): return False
+                def execute(s, q): pass
+                def fetchall(s): return []
+            return Cur()
+    monkeypatch.setattr(mp, "_connect", lambda pg: _C())
+    monkeypatch.setattr(mp.pd, "read_sql", lambda sql, conn, params=None: sqls.append(sql) or pd.DataFrame())
+    mp.load_station("pg")
+    assert any("COUNT(actual_mw * node_price)" in q for q in sqls)
+
+
+def test_station_render_error_isolated():
+    bad = pd.DataFrame([{"trade_date": END + timedelta(days=1), "asset_code": "suyou"}])   # no faults/estimate cols
+    txt = mp.render_dashboard(_frame(), NAMES, END, END, station=bad)
+    assert "## ① 当日盈亏" in txt

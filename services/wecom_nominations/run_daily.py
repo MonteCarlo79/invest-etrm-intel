@@ -35,6 +35,7 @@ from services.mengxi_nodal.nomination_curves import (
     parse_nomination_curves,
 )
 from services.wecom_nominations import collector
+from services.wecom_nominations import station_report
 from services.wecom_nominations.collector import collect
 from services.wecom_nominations.status import (
     _DDL as _STATUS_DDL,
@@ -236,6 +237,57 @@ print('DONE', n, flush=True)
     _launch_writer(writer)
 
 
+def collect_station_reports(root) -> list[dict]:
+    """Parse every 电价日报 / 运营统计 file under <root>/<station>/client-reports/ (WeCom and Feishu
+    downloads are filed there by the collector); one report per station-day (filename-date match first,
+    then newest). `_unclassified/` holds unrelated workbooks and is skipped."""
+    reps = []
+    for f in sorted(Path(root).glob("*/client-reports/*")):
+        if f.suffix.lower() not in (".xlsx", ".xls") or f.parent.parent.name == "_unclassified":
+            continue
+        mtime = f.stat().st_mtime
+        for r in station_report.parse_station_report(f):
+            r["source_mtime"] = mtime
+            reps.append(r)
+    return station_report.dedupe_reports(reps)
+
+
+def ship_station_reports(reports: list[dict], tag: str) -> None:
+    """Upload station daily reports to S3 and trigger the ECS upsert writer
+    (marketdata.bess_station_daily_report + bess_station_96)."""
+    if not reports:
+        return
+    daily, points = station_report.to_db_rows(reports)
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump({"daily": daily, "points": points}, fh, ensure_ascii=False, default=str)
+        tmp = fh.name
+    key = f"{S3_KEY_PREFIX}station_reports_{tag}.json"
+    _s3_put(tmp, key)
+    writer = f"""
+import json, os, boto3
+from sqlalchemy import create_engine, text
+body = json.loads(boto3.client('s3', region_name='ap-southeast-1').get_object(
+    Bucket='{BUCKET}', Key='{key}')['Body'].read())
+engine = create_engine(os.environ['PGURL'])
+DDL = '''{station_report.DDL}'''
+with engine.begin() as c:
+    for stmt in DDL.split(';'):
+        if stmt.strip():
+            c.execute(text(stmt))
+    # a newer file replaces the whole curve: no mix of two versions, no stale points behind a failed curve
+    keys = [{{'a': d['asset_code'], 'd': d['report_date']}} for d in body['daily']]
+    for i in range(0, len(keys), 5000):
+        c.execute(text("DELETE FROM marketdata.bess_station_96 WHERE asset_code = :a AND report_date = CAST(:d AS DATE)"),
+                  keys[i:i+5000])
+    for sql, rows in ((text('''{station_report.DAILY_UPSERT}'''), body['daily']),
+                      (text('''{station_report.POINTS_UPSERT}'''), body['points'])):
+        for i in range(0, len(rows), 5000):
+            c.execute(sql, rows[i:i+5000])
+print('DONE', len(body['daily']), len(body['points']), flush=True)
+"""
+    _launch_writer(writer)
+
+
 NETWORK_PROBE = ("s3.ap-southeast-1.amazonaws.com", 443)
 
 
@@ -328,6 +380,12 @@ def main() -> None:
                 "rows, %d actual rows; shipping",
                 len(zone_rows), len(zone_rows) - len(voter_rows),
                 len(nom_rows), len(act_rows))
+    try:
+        station_reps = collect_station_reports(collector.NOMINATION_ROOT)
+        logger.info("parsed %d station daily reports", len(station_reps))
+    except Exception as ex:   # a parser failure must not block the other ships
+        logger.error("station report parse failed: %s", ex)
+        station_reps = []
     from datetime import date
     tag = date.today().isoformat()
     # Each ship is independent: a failure in one must not skip the others
@@ -336,7 +394,8 @@ def main() -> None:
     for name, fn, rows in (("zones", ship_zones, zone_rows),
                            ("nominations", ship_nominations, dedupe_rows(nom_rows)),
                            ("actuals", ship_actuals, dedupe_rows(act_rows)),
-                           ("status", ship_status, file_stats)):
+                           ("status", ship_status, file_stats),
+                           ("station_reports", ship_station_reports, station_reps)):
         try:
             fn(rows, tag)
         except Exception as ex:

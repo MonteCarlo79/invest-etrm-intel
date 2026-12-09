@@ -119,7 +119,19 @@ def movers(df: pd.DataFrame, asof: date) -> list[dict]:
     return sorted(out, key=lambda m: -abs(m["pct"]))
 
 
-def _section_pnl(df: pd.DataFrame, names: dict, day: date) -> list[str]:
+def _svalue(station, code: str, day: date, col: str):
+    if station is None or station.empty or col not in station.columns:
+        return None
+    hit = station[(station["asset_code"] == code) & (station["trade_date"] == day)]
+    return None if hit.empty else hit[col].iloc[0]
+
+
+def _mwh(v) -> str:
+    f = _num(v)
+    return DASH if f is None else f"{f:.0f}"
+
+
+def _section_pnl(df: pd.DataFrame, names: dict, day: date, station=None) -> list[str]:
     rows = []
     month = df[(df["trade_date"] >= day.replace(day=1)) & (df["trade_date"] <= day)]
     for code, mw in STATIONS.items():
@@ -134,9 +146,38 @@ def _section_pnl(df: pd.DataFrame, names: dict, day: date) -> list[str]:
             _wan(mtd.sum()) if not mtd.empty else DASH,
             f"{v / mw:.0f}" if v is not None else DASH,
             _wan(_value(df, code, day, EXCHANGE)),
+            _mwh(_svalue(station, code, day, "meter_discharge_mwh")),
+            _wan(_svalue(station, code, day, "station_revenue_yuan")),
         ])
     return ["## ① 当日盈亏（万元）", ""] + _table(
-        ["站", "实际执行", "vs前日", "vs7日均", "本月累计", "元/MW·日", "中标出清"], rows)
+        ["站", "实际执行", "vs前日", "vs7日均", "本月累计", "元/MW·日", "中标出清",
+         "站端计量放电(MWh)", "场站自报价差（各站口径不一）"], rows)
+
+
+def _section_estimate(station, names: dict, days: list) -> list[str]:
+    rows = [[_name(names, code)] + [_wan(_svalue(station, code, d, "estimate_pnl")) for d in days]
+            for code in STATIONS]
+    return (["## ⓪ 估算（场站日报，万元）", "",
+             "> 归因数据尚未覆盖这些日期：按场站日报的实际充放曲线 × 本站节点电价 + 放电补偿估算，价格完整后以①为准。", ""]
+            + _table(["站"] + [d.isoformat() for d in days], rows))
+
+
+def _section_faults(station, names: dict, day: date | None = None) -> list[str]:
+    """Faults from each station's own latest report (or from *day* only, for a day note)."""
+    lines = []
+    for code in STATIONS:
+        rows = station[station["asset_code"] == code]
+        rows = rows[rows["trade_date"] == day] if day is not None else rows
+        if rows.empty:
+            continue
+        last = rows.loc[rows["trade_date"].idxmax()]
+        faults = last["faults"]
+        if isinstance(faults, (list, tuple)) and faults:
+            lines.append(f"- {_name(names, code)}（{last['trade_date'].isoformat()}）："
+                         + "；".join(str(f) for f in faults[:5])
+                         + (f"（另 {len(faults) - 5} 条）" if len(faults) > 5 else ""))
+    title = "## ⑥ 场站故障（场站日报" + (f"，{day.isoformat()}）" if day is not None else "，各站最新一期）")
+    return [title, ""] + (lines or ["无"])
 
 
 def _section_cols(df: pd.DataFrame, names: dict, day: date, title: str, cols) -> list[str]:
@@ -170,7 +211,7 @@ def _section_movers(df: pd.DataFrame, names: dict, day: date) -> list[str]:
                     for m in mv]
 
 
-def render_dashboard(df: pd.DataFrame, names: dict, asof: date, today: date) -> str:
+def render_dashboard(df: pd.DataFrame, names: dict, asof: date, today: date, station=None) -> str:
     lines = ["---", "note_type: trading_dashboard", "market: 蒙西", f"asof: {asof.isoformat()}",
              "source: reports.bess_asset_daily_attribution", "---", "",
              "# 蒙西储能交易看板", "",
@@ -178,22 +219,42 @@ def render_dashboard(df: pd.DataFrame, names: dict, asof: date, today: date) -> 
              BASIS_NOTE, ""]
     if (today - asof).days > STALE_DAYS:
         lines += [f"> ⚠️ 数据已滞后 {(today - asof).days} 天，请检查结算/价格管道。", ""]
-    for sec in (_section_pnl(df, names, asof),
+    latest = None
+    try:
+        latest = max(station["trade_date"]) if station is not None and not station.empty else None
+        if latest is not None and latest > asof:
+            days = sorted(d for d in station["trade_date"].unique() if d > asof)[-5:]
+            lines += _section_estimate(station, names, days) + [""]
+    except Exception as exc:   # station sections are optional; the attribution notes still go out
+        logger.warning("[mengxi_pnl_notes] station estimate section failed: %s", exc)
+        latest, station = None, None
+    for sec in (_section_pnl(df, names, asof, station),
                 _section_cols(df, names, asof, "## ② 价值阶梯（万元）", RUNGS),
                 _section_cols(df, names, asof, "## ③ 损失拆解（万元）", LOSSES),
                 _section_trend(df, names, asof), _section_movers(df, names, asof)):
         lines += sec + [""]
+    if latest is not None:
+        try:
+            lines += _section_faults(station, names) + [""]
+        except Exception as exc:
+            logger.warning("[mengxi_pnl_notes] station fault section failed: %s", exc)
     lines.append(f"日报：[[{DAY_AREA}/{asof.isoformat()}]]")
     return "\n".join(lines) + "\n"
 
 
-def render_day(df: pd.DataFrame, names: dict, day: date) -> str:
+def render_day(df: pd.DataFrame, names: dict, day: date, station=None) -> str:
     lines = ["---", "note_type: trading_pnl", "market: 蒙西", f"date: {day.isoformat()}",
              "source: reports.bess_asset_daily_attribution", "---", "",
              f"# 蒙西储能 {day.isoformat()} 盈亏", "", BASIS_NOTE, ""]
-    for sec in (_section_pnl(df, names, day),
-                _section_cols(df, names, day, "## ② 价值阶梯（万元）", RUNGS),
-                _section_cols(df, names, day, "## ③ 损失拆解（万元）", LOSSES)):
+    secs = [_section_pnl(df, names, day, station),
+            _section_cols(df, names, day, "## ② 价值阶梯（万元）", RUNGS),
+            _section_cols(df, names, day, "## ③ 损失拆解（万元）", LOSSES)]
+    if station is not None and not station.empty:
+        try:
+            secs.append(_section_faults(station, names, day))
+        except Exception as exc:
+            logger.warning("[mengxi_pnl_notes] station fault section failed: %s", exc)
+    for sec in secs:
         lines += sec + [""]
     lines.append(f"看板：[[{AREA}/看板]]")
     return "\n".join(lines) + "\n"
@@ -271,6 +332,43 @@ def load_exchange(pg_url: str, days: int = LOAD_DAYS) -> pd.DataFrame:
     return exchange_daily(agg, rates)
 
 
+def load_station(pg_url: str, days: int = LOAD_DAYS) -> pd.DataFrame:
+    """场站日报: meter discharge, station-reported revenue, faults, and an estimate from the station's own
+    actual curve × node price + discharge × compensation rate."""
+    conn = _connect(pg_url)
+    try:
+        daily = pd.read_sql(
+            "SELECT report_date AS trade_date, asset_code, discharge_mwh AS meter_discharge_mwh, "
+            "spread_revenue_yuan AS station_revenue_yuan, faults "
+            "FROM marketdata.bess_station_daily_report WHERE report_date >= current_date - %(days)s",
+            conn, params={"days": int(days)})
+        curve = pd.read_sql(
+            "SELECT report_date AS trade_date, asset_code, "
+            "SUM(actual_mw * node_price) * 0.25 AS market_yuan, "
+            "SUM(GREATEST(actual_mw, 0)) * 0.25 AS discharge_mwh, COUNT(actual_mw * node_price) AS n "
+            "FROM marketdata.bess_station_96 WHERE report_date >= current_date - %(days)s GROUP BY 1, 2",
+            conn, params={"days": int(days)})
+        with conn.cursor() as cur:
+            cur.execute("SELECT asset_code, effective_month, compensation_yuan_per_mwh "
+                        "FROM core.asset_monthly_compensation WHERE active_flag = TRUE")
+            rates = [(c, m, float(r)) for c, m, r in cur.fetchall()]
+    finally:
+        conn.close()
+    for f in (daily, curve):
+        if not f.empty:
+            f["trade_date"] = pd.to_datetime(f["trade_date"]).dt.date
+    if not curve.empty:
+        curve = curve[curve["n"] == 96].copy()      # only fully populated curves give an estimate
+        curve["estimate_pnl"] = [r.market_yuan + r.discharge_mwh * comp_rate(rates, r.asset_code, r.trade_date)
+                                 for r in curve.itertuples()]
+        daily = daily.merge(curve[["trade_date", "asset_code", "estimate_pnl"]],
+                            on=["trade_date", "asset_code"], how="left")
+    if daily.empty or "asset_code" not in daily.columns:
+        return pd.DataFrame(columns=["trade_date", "asset_code", "meter_discharge_mwh",
+                                     "station_revenue_yuan", "faults", "estimate_pnl"])
+    return daily[daily["asset_code"].isin(list(STATIONS))]
+
+
 def load_names(pg_url: str) -> dict:
     conn = _connect(pg_url)
     try:
@@ -302,11 +400,16 @@ def write_mengxi_pnl_notes(pg_url: str, today: date | None = None) -> dict:
             res["error"] = "no cleared data"
             return res
         names = load_names(pg_url)
+        try:
+            station = load_station(pg_url)
+        except Exception as exc:   # notes still render, with "—"
+            logger.warning("[mengxi_pnl_notes] station reports failed: %s", exc)
+            station = None
         res["asof"] = asof.isoformat()
         days = sorted((d for d in df.loc[df[CLEARED].notna(), "trade_date"].unique() if d <= asof),
                       reverse=True)[:REFRESH_DAYS]
-        uploads = [(AREA, "看板.md", render_dashboard(df, names, asof, today))]
-        uploads += [(DAY_AREA, f"{d.isoformat()}.md", render_day(df, names, d)) for d in days]
+        uploads = [(AREA, "看板.md", render_dashboard(df, names, asof, today, station))]
+        uploads += [(DAY_AREA, f"{d.isoformat()}.md", render_day(df, names, d, station)) for d in days]
         for area, fname, text in uploads:
             item = vw._upload_item(area, fname, text)
             if item is None:
