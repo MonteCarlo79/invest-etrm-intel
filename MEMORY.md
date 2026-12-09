@@ -1113,3 +1113,41 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - `_unclassified` will regrow (collector copies new non-station WeCom files); fix belongs to the work session (log-only or mirror-only for unmatched files).
 - Docker Desktop's disk image (6.8 GB) shrinks lazily; Troubleshoot → Clean/Purge to reclaim now.
 - Optional space: WeCom in-app cache (19 GB), Chrome cache (5.7 GB), Ollama model (5.1 GB), pricefm-eval (2.9 GB).
+
+## Session Summary, 2026-12-09 (session 55299fe2: node zones → cost cuts → 蒙西储能 P&L in Obsidian)
+**Worked on:** The node-zone classifier went live. Web apps moved to on-demand. The 蒙西储能 trading results (daily P&L, the PF→申报→中标出清→实际执行 ladder, and station daily reports) now land in Obsidian.
+**Completed:**
+- **Node zone classifier** LIVE (merge 3d432705):
+  - Builds: deal-structurer v36/td:40 + `:latest`, and hermes td:236.
+  - Table `marketdata.node_zone_profile`.
+  - Owner rules: 风电富集 (always C), congestion share 0.3, A needs +10 ¥/MWh over the province median.
+  - First run: 10 provinces in 17 min.
+- **RDS** upgraded 281 → 400 GB gp3 with 12k IOPS / 500 MB/s (3adadcc9). Index `ix_shanxi_nodal_market_time` (4.7 GB). `enable_seqscan=off` for per-market reads (辽宁 had planned a 148 GB seq scan).
+- **Cost:** spot, bess-map, mengxi, asset-risk, retail-risk, market-maker and gb are now ON_DEMAND (02:00 auto-stop; Feishu 启动). GB jobs moved to EventBridge `bess-gb-jobs-{morning,elexon,modo}` (gb v111/td:35).
+- **冀北 220 kV diagram:** vault note plus PNG (knowledge/zones/冀北-电网分区.md).
+- **蒙西储能 P&L notes** (`trading/蒙西储能/看板` + `日报/`, daily 09:00, linked from Home): ① P&L, ② ladder, ③ losses, ④ 30-day trend, ⑤ movers; plus the 中标出清 rung (same basis as the ranking report).
+- **Compensation bug fixed** (2a1a53c5; mengxi-dashboard v77/td:92 + `:latest`). The exact-month lookup made 武川/阿拉善 use 350 instead of 280. Backfilled 09-23→12-07: 实际执行 −1,679.3 万 (武川) / −1,193.4 万 (阿拉善).
+- **场站日报 ingest** (merge 90696d13; hermes td:241):
+  - Parser for 电价日报/运营统计 (station meter, 96-point curve, faults).
+  - New tables `bess_station_daily_report` / `bess_station_96`.
+  - 690 station-days backfilled, 670 curves, 0 more than 25 % off the meter.
+  - Collector synced to the OneDrive tree (launchd).
+  - 看板 gains: ⓪ early estimate, 站端计量, 自报价差, ⑥ faults.
+**In progress:**
+- 看板 attribution data is still at 12-04 (⚠️ 5-day lag). 12-05 attribution rows exist but cleared_actual is NULL. Check the attribution / price pipeline if it is still 12-04 tomorrow.
+**Decisions made:**
+- Obsidian is the owner's main window. Daily P&L = 实际执行 (ops-file actual, closest to settlement). 中标出清 is shown alongside to reconcile with 《排名日报》.
+- Station self-reported 当日价差收益 is not comparable across stations (labelled 各站口径不一).
+- Real station xlsx files are never committed (blocked as sensitive). Tests use synthetic workbooks.
+- Hermes deltas are always built FROM the image of the CURRENT td. On 12-08 I briefly overwrote a parallel session's td:233 (restored within about 2 min).
+**Next session:**
+1. Confirm 看板 advances past 12-04 after the 09:00 run.
+2. 裕昭沙子坝 12-05 report missing: only a mis-dated 副本 file exists. Ask the station to resend if needed.
+3. Deferred items:
+   - The collector re-ships full station-report history every run (add a changed-files checkpoint).
+   - Make the collector log-only for unmatched WeCom files (the `_unclassified` folder regrows; 12 GB cleared by the other session).
+   - `apps/trading/bess/mengxi/pnl_attribution/calc.py` still uses the exact-month comp lookup (job disabled).
+   - Portal still offers 'scheduler mode' for gb until the next portal deploy.
+   - Node-zone `restricted_hours` signal not built.
+   - 山东 lacks 60/90 days of nodal coverage.
+4. Next asset-risk step (owner): monthly bill-based P&L notes for the non-蒙西 assets.
