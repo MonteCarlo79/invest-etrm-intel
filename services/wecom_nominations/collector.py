@@ -57,6 +57,10 @@ _LOCAL_ROOT = os.environ.get("WECOM_NOMINATION_ROOT")
 NOMINATION_ROOT = Path(_LOCAL_ROOT) if _LOCAL_ROOT else ONEDRIVE_ROOT
 STATE_FILE = (NOMINATION_ROOT / ".checkpoint" if _LOCAL_ROOT
               else Path("services/wecom_nominations/.checkpoint"))
+# Unmatched files (policy PDFs, decks, …) are never parsed by the job — they go straight into the
+# OneDrive copy (write-only copy-in, like mirror_to) so the local working tree holds only station
+# folders. Before 2026-12-09 they piled up locally (12 GB in _unclassified/, a third copy).
+UNCLASSIFIED_ROOT = ONEDRIVE_ROOT
 
 # Filename → station folder (place name). Verified against rm_assets plants
 # and the existing folders.
@@ -245,7 +249,7 @@ def collect(since: float | None = None, dry_run: bool = False) -> dict:
         if cls.station is None:
             stats["unclassified"] += 1
             logger.warning("unclassified file: %s", f.name)
-        station_dir = NOMINATION_ROOT / folder
+        station_dir = (NOMINATION_ROOT if cls.station else UNCLASSIFIED_ROOT) / folder
         if dry_run:
             logger.info("DRY %s → %s [%s]", name, station_dir, cls.kind)
             continue

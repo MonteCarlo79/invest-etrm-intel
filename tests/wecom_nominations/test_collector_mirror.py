@@ -101,3 +101,22 @@ def test_collect_keeps_newer_version_of_monthless_plan(tmp_path, monkeypatch):
     assert (root / "武川" / f"{stem}11.18.xlsx").exists()        # fullest in root
     assert (root / "武川" / "archived" / f"{stem}11.04.xlsx").exists()
     assert not (root / "武川" / f"{stem}11.04.xlsx").exists()
+
+
+def test_unclassified_goes_to_mirror_not_local_root(tmp_path, monkeypatch):
+    """Unmatched WeCom files are copied straight into the OneDrive mirror's _unclassified/;
+    the local working root (launchd) only holds station folders, so it no longer grows."""
+    cache, root, mirror = tmp_path / "cache", tmp_path / "root", tmp_path / "mirror"
+    (cache / "a").mkdir(parents=True)
+    (cache / "a" / "资产管理部组织架构261101.pptx").write_bytes(b"x" * 10)
+    _xlsx(cache / "a" / "220kV旭纯哈乐储能电站电站电力交易调度计划表11月.xlsx", ["11.01"])
+    monkeypatch.setattr(collector, "CACHE_ROOT", cache)
+    monkeypatch.setattr(collector, "FEISHU_ROOT", tmp_path / "no-feishu")
+    monkeypatch.setattr(collector, "NOMINATION_ROOT", root)
+    monkeypatch.setattr(collector, "UNCLASSIFIED_ROOT", mirror)
+    monkeypatch.setattr(collector, "STATE_FILE", root / ".checkpoint")
+    stats = collector.collect(since=0)
+    assert stats["unclassified"] == 1
+    assert (mirror / "_unclassified" / "资产管理部组织架构261101.pptx").exists()
+    assert not (root / "_unclassified").exists()
+    assert any((root / "武川").rglob("*.xlsx"))
