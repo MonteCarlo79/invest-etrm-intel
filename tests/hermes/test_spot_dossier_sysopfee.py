@@ -1,0 +1,102 @@
+"""Headless Strategist: dossier + sysopfee tools and the empty-answer retry (no DB, no API)."""
+import json
+from unittest.mock import patch
+
+import services.hermes.market_agent_bridge as bridge
+from services.hermes import province_dossier as pd
+
+DOC = "# 陕西 市场档案\n\n摘要\n\n## Q7 储能价差与调频收益\n\n- a\n\n## Q8 系统运行费\n\n- 0.1149\n\n## Q9 售电\n\n- c\n"
+
+
+def test_select_sections_keeps_title_and_matches():
+    out = pd.select_sections(DOC, ["Q8"])
+    assert out.startswith("# 陕西 市场档案")
+    assert "0.1149" in out and "## Q7" not in out and "## Q9" not in out
+    assert "## Q7" in pd.select_sections(DOC, ["调频"])
+    assert pd.select_sections(DOC, None) == DOC
+
+
+def test_dossier_for_tool_alias_and_unknown(monkeypatch):
+    pd._CACHE.clear()
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": DOC if p == "河北南网" else "")
+    hit = pd.dossier_for_tool("河北", ["Q8"])
+    assert hit["province"] == "河北南网" and "0.1149" in hit["text"] and not hit["truncated"]
+    assert "error" in pd.dossier_for_tool("火星")
+    pd._CACHE.clear()
+
+
+class _Block:
+    def __init__(self, type_, **kw):
+        self.type = type_
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+class _Resp:
+    def __init__(self, stop_reason, content):
+        self.stop_reason = stop_reason
+        self.content = content
+
+
+class _Scripted:
+    """Turn 1: call get_sysopfee. Turn 2: empty end_turn. Turn 3 (no tools): the answer."""
+
+    def __init__(self):
+        self.calls = []
+
+    @property
+    def messages(self):
+        return self
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        n = len(self.calls)
+        if n == 1:
+            return _Resp("tool_use", [_Block("tool_use", name="get_sysopfee", id="t1",
+                                             input={"provinces": ["陕西"], "start_month": "2026-12"})])
+        if n == 2:
+            return _Resp("end_turn", [])
+        return _Resp("end_turn", [_Block("text", text="陕西 2026-12 为 0.1149 元/kWh")])
+
+
+def _run(client, sysop_rows):
+    patches = [
+        patch("services.knowledge_pool.expert_memory.get_relevant_insights", return_value=[]),
+        patch("services.knowledge_pool.expert_memory.inject_expert_memory", return_value=""),
+        patch("services.knowledge_pool.expert_memory.extract_spot_insights", return_value=None),
+        patch("shared.anthropic_client.make_client", return_value=client),
+        patch("services.hermes.sysopfee_etl.read_sysopfee", return_value=sysop_rows),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        return bridge._run_spot_query("陕西 2026 年 12 月系统运行费？", api_key="k")
+    finally:
+        for p in patches:
+            p.stop()
+
+
+def test_sysopfee_tool_and_empty_answer_retry():
+    client = _Scripted()
+    rows = [{"province": "陕西", "month": "2026-12", "fee_yuan_kwh": 0.1149, "source": "x", "ingested": "2026-12-08"}]
+    out = _run(client, rows)
+    assert out == "陕西 2026-12 为 0.1149 元/kWh"
+    assert len(client.calls) == 3
+    assert {t["name"] for t in client.calls[0]["tools"]} >= {"get_province_dossier", "get_sysopfee"}
+    assert client.calls[2]["tools"] == []                       # retry is tool-free
+    last_user = client.calls[2]["messages"][-1]
+    assert last_user["role"] == "user"
+    tool_result = next(b for b in last_user["content"] if b.get("type") == "tool_result")
+    assert json.loads(tool_result["content"])["rows"][0]["fee_yuan_kwh"] == 0.1149
+    assert any(b.get("type") == "text" for b in last_user["content"])  # nudge appended, no empty assistant turn
+
+
+class _AlwaysEmpty(_Scripted):
+    def create(self, **kw):
+        self.calls.append(kw)
+        return _Resp("end_turn", [])
+
+
+def test_empty_twice_returns_message_not_blank():
+    out = _run(_AlwaysEmpty(), [])
+    assert out.startswith("（未能生成回答")

@@ -549,3 +549,32 @@ def dossier_context(text: str, max_chars: int = 7000) -> str:
     if not doc:
         return ""
     return f"--- {prov} 市场档案（主人审核的长期知识）---\n{doc[:max_chars]}\n--- END {prov} 档案 ---"
+
+
+def select_sections(text: str, sections: list[str] | None) -> str:
+    """Keep the title block plus the '## ' sections whose heading starts with or contains any of
+    `sections` (e.g. ["Q8"], ["系统运行费"]). Whole text when `sections` is empty."""
+    if not sections:
+        return text
+    parts = re.split(r"(?m)^(?=## )", text)
+    keep = [parts[0]] if parts and not parts[0].startswith("## ") else []
+    for p in parts:
+        head = p.split("\n", 1)[0][3:].strip() if p.startswith("## ") else ""
+        if head and any(head.startswith(s) or s in head for s in sections):
+            keep.append(p)
+    return "".join(keep)
+
+
+def dossier_for_tool(province: str, sections: list[str] | None = None, max_chars: int = 15000) -> dict:
+    """get_province_dossier tool payload: the owner-reviewed dossier (optionally only some sections)."""
+    name = dossier_name((province or "").strip())
+    if not name:
+        return {"error": f"no dossier for '{province}'", "available": DOSSIER_PROVINCES}
+    hit = _CACHE.get(name)
+    if not hit or time.time() - hit[0] > 900:
+        _CACHE[name] = (time.time(), read_dossier(name))
+    doc = _CACHE[name][1]
+    if not doc:
+        return {"error": f"dossier for {name} could not be read"}
+    body = select_sections(doc, sections)
+    return {"province": name, "truncated": len(body) > max_chars, "text": body[:max_chars]}

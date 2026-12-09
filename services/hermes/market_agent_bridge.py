@@ -218,6 +218,41 @@ def _run_spot_query(question: str, api_key: str, kb_app: str | None = "strategis
                 "required": ["query"],
             },
         },
+        {
+            "name": "get_province_dossier",
+            "description": (
+                "Owner-reviewed province market dossier (vault note): rules, capacity price, "
+                "系统运行费, storage economics, policy changes, field intelligence. Sections: "
+                "Q1–Q16 (Q7 储能价差与调频收益, Q8 系统运行费, ...). Takes precedence over "
+                "search_reference_docs snippets. Chinese province names, e.g. 陕西, 河北南网, 蒙西."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "province": {"type": "string"},
+                    "sections": {"type": "array", "items": {"type": "string"},
+                                 "description": "Optional section ids or keywords, e.g. ['Q7','Q8']. Omit for the whole dossier."},
+                },
+                "required": ["province"],
+            },
+        },
+        {
+            "name": "get_sysopfee",
+            "description": (
+                "Monthly 系统运行费 (代理购电价格表 系统运行费折合度电, 元/kWh) by province from "
+                "province_sysopfee_monthly, with source file and ingest date. Chinese province names "
+                "(陕西, 河北南网, 冀北, 深圳, 蒙西, ...). A month that is not returned has no data."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "provinces":   {"type": "array", "items": {"type": "string"}},
+                    "start_month": {"type": "string", "description": "YYYY-MM"},
+                    "end_month":   {"type": "string", "description": "YYYY-MM"},
+                },
+                "required": [],
+            },
+        },
     ]
 
     def dispatch(name: str, inputs: dict) -> str:
@@ -246,6 +281,15 @@ def _run_spot_query(question: str, api_key: str, kb_app: str | None = "strategis
                     limit=min(int(inputs.get("limit", 5)), 10),
                 )
                 result = {"count": len(rows), "chunks": rows}
+            elif name == "get_province_dossier":
+                from services.hermes.province_dossier import dossier_for_tool
+                result = dossier_for_tool(inputs.get("province", ""), inputs.get("sections"))
+            elif name == "get_sysopfee":
+                from services.hermes.sysopfee_etl import read_sysopfee
+                rows = read_sysopfee(os.environ.get("PGURL") or os.environ.get("DATABASE_URL", ""),
+                                     inputs.get("provinces"), inputs.get("start_month"),
+                                     inputs.get("end_month"))
+                result = {"count": len(rows), "rows": rows}
             else:
                 return json.dumps({"error": f"Unknown tool: {name}"})
             return json.dumps(result, ensure_ascii=False, default=str)
@@ -277,7 +321,12 @@ Hebei-South, Qinghai, Jiangxi, Hainan, Chongqing, Shanghai, Beijing, Tianjin.
 5. For BESS asset performance in Inner Mongolia, call get_bess_pnl.
 6. For market rules, policy docs, or knowledge base questions, call search_reference_docs.
 7. Keep responses concise — this is a chat interface, not a full report.
-8. Respond in the same language as the question (Chinese or English).\
+8. Respond in the same language as the question (Chinese or English).
+9. For a province's rules, policy, capacity price, 系统运行费 or storage economics, call \
+get_province_dossier FIRST (owner-reviewed; it wins over KB snippets), then search_reference_docs \
+only for detail the dossier lacks.
+10. For monthly 系统运行费 values, call get_sysopfee. If the month is not returned, say there is \
+no data — never substitute another month, a forecast, or a KB figure.\
 """
 
     # Inject accumulated expert insights (READ path — same pattern as GB Strategist)
@@ -290,16 +339,35 @@ Hebei-South, Qinghai, Jiangxi, Hainan, Chongqing, Shanghai, Beijing, Tianjin.
     except Exception:
         pass
 
+    def _text(content) -> str:
+        return "\n".join(b.text for b in content if getattr(b, "type", "") == "text" and b.text).strip()
+
     messages = [{"role": "user", "content": question}]
     rounds = 0
+    nudged = False
     while True:
         resp = client.messages.create(
             model="claude-sonnet-4-6", max_tokens=4096,  # tool-use; global.anthropic.claude-sonnet-4-6 is the only confirmed-working model
-            system=system, tools=tools if rounds < _MAX_TOOL_ROUNDS else [], messages=messages,
+            system=system, tools=tools if rounds < _MAX_TOOL_ROUNDS and not nudged else [],
+            messages=messages,
         )
+        if resp.stop_reason == "end_turn" and not _text(resp.content) and not nudged:
+            # The model sometimes ends a turn with no text right after tool results (baseline
+            # 2026-12-09: 2/8 answers empty). Ask once more, without tools, for the final answer.
+            nudged = True
+            last = messages[-1]
+            nudge = {"type": "text", "text": "请基于以上工具结果直接给出最终回答。"}
+            if last["role"] == "user" and isinstance(last["content"], list):
+                messages = messages[:-1] + [{"role": "user", "content": last["content"] + [nudge]}]
+            else:
+                messages = messages + [{"role": "assistant", "content": "（检索完成）"},
+                                       {"role": "user", "content": [nudge]}]
+            continue
         messages = messages + [{"role": "assistant", "content": resp.content}]
         if resp.stop_reason == "end_turn":
-            answer = next((b.text for b in resp.content if hasattr(b, "text")), "")
+            answer = _text(resp.content)
+            if not answer:
+                return "（未能生成回答，请换个问法重试。）"
             # Extract and store new insights from this exchange (WRITE path)
             try:
                 from services.knowledge_pool.expert_memory import extract_spot_insights
@@ -313,6 +381,6 @@ Hebei-South, Qinghai, Jiangxi, Hainan, Chongqing, Shanghai, Beijing, Tianjin.
                 result_str = dispatch(block.name, block.input)
                 tool_results.append({"type": "tool_result", "tool_use_id": block.id, "content": result_str})
         if not tool_results:
-            return next((b.text for b in resp.content if hasattr(b, "text")), "")
+            return _text(resp.content)
         rounds += 1
         messages = messages + [{"role": "user", "content": tool_results}]

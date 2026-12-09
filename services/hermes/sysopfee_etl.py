@@ -271,6 +271,32 @@ def upsert_sysopfee(
     return upsert_sysopfee_rows(rows, pg_url, filename)
 
 
+def read_sysopfee(pg_url: str, provinces: list[str] | None = None,
+                  start_month: str | None = None, end_month: str | None = None) -> list[dict]:
+    """Rows of province_sysopfee_monthly (元/kWh), oldest first. Months as 'YYYY-MM'."""
+    sql = ("SELECT province, to_char(year_month, 'YYYY-MM'), fee_yuan_kwh, source_file, "
+           "to_char(ingested_at, 'YYYY-MM-DD') FROM province_sysopfee_monthly WHERE TRUE")
+    args: list = []
+    if provinces:
+        sql += " AND province = ANY(%s)"
+        args.append(list(provinces))
+    if start_month:
+        sql += " AND year_month >= %s"
+        args.append(date.fromisoformat(start_month[:7] + "-01"))
+    if end_month:
+        sql += " AND year_month <= %s"
+        args.append(date.fromisoformat(end_month[:7] + "-01"))
+    sql += " ORDER BY province, year_month LIMIT 500"
+    conn = psycopg2.connect(pg_url)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            return [{"province": p, "month": m, "fee_yuan_kwh": float(f), "source": s, "ingested": i}
+                    for p, m, f, s, i in cur.fetchall()]
+    finally:
+        conn.close()
+
+
 def is_sysopfee_file(filename: str) -> bool:
     """Return True if filename looks like a 系统运行费 Excel file."""
     name = filename.lower()
