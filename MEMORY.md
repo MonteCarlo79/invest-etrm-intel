@@ -1161,3 +1161,8 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Unmatched files stay available to the work session via OneDrive (not dropped), just no longer duplicated locally.
 **Next session:**
 - Check the next scheduled nomination run (11:00/13:00/16:00/19:00) logs no errors writing into the OneDrive mirror from launchd.
+
+## Session Summary, 2026-12-08
+**Worked on:** Research only — offline evaluation of open-source intraday and imbalance price-forecast models (outside this repo).
+**Completed:** No platform code, data or deploy changes.
+**Next session:** Nothing platform-side carried forward from this session.
