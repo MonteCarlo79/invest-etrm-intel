@@ -248,3 +248,75 @@ def parse_station_report(path, filename: str | None = None) -> list[dict]:
             continue
         out.append(rec)
     return out
+
+
+# ── Storage ───────────────────────────────────────────────────────────────────
+
+DDL = """
+CREATE TABLE IF NOT EXISTS marketdata.bess_station_daily_report (
+    asset_code          TEXT NOT NULL,
+    report_date         DATE NOT NULL,
+    charge_mwh          DOUBLE PRECISION,
+    discharge_mwh       DOUBLE PRECISION,
+    aux_mwh             DOUBLE PRECISION,
+    conversion_pct      DOUBLE PRECISION,
+    cycles_text         TEXT,
+    spread_revenue_yuan DOUBLE PRECISION,
+    faults              JSONB,
+    source_file         TEXT,
+    parsed_at           TIMESTAMPTZ DEFAULT now(),
+    PRIMARY KEY (asset_code, report_date)
+);
+CREATE TABLE IF NOT EXISTS marketdata.bess_station_96 (
+    asset_code   TEXT NOT NULL,
+    report_date  DATE NOT NULL,
+    slot         SMALLINT NOT NULL,
+    nominated_mw DOUBLE PRECISION,
+    actual_mw    DOUBLE PRECISION,
+    node_price   DOUBLE PRECISION,
+    PRIMARY KEY (asset_code, report_date, slot)
+);
+"""
+DAILY_UPSERT = """
+INSERT INTO marketdata.bess_station_daily_report
+    (asset_code, report_date, charge_mwh, discharge_mwh, aux_mwh, conversion_pct, cycles_text,
+     spread_revenue_yuan, faults, source_file, parsed_at)
+VALUES (:asset_code, :report_date, :charge_mwh, :discharge_mwh, :aux_mwh, :conversion_pct, :cycles_text,
+        :spread_revenue_yuan, CAST(:faults AS JSONB), :source_file, now())
+ON CONFLICT (asset_code, report_date) DO UPDATE SET
+    charge_mwh = EXCLUDED.charge_mwh, discharge_mwh = EXCLUDED.discharge_mwh, aux_mwh = EXCLUDED.aux_mwh,
+    conversion_pct = EXCLUDED.conversion_pct, cycles_text = EXCLUDED.cycles_text,
+    spread_revenue_yuan = EXCLUDED.spread_revenue_yuan, faults = EXCLUDED.faults,
+    source_file = EXCLUDED.source_file, parsed_at = now()
+"""
+POINTS_UPSERT = """
+INSERT INTO marketdata.bess_station_96 (asset_code, report_date, slot, nominated_mw, actual_mw, node_price)
+VALUES (:asset_code, :report_date, :slot, :nominated_mw, :actual_mw, :node_price)
+ON CONFLICT (asset_code, report_date, slot) DO UPDATE SET
+    nominated_mw = EXCLUDED.nominated_mw, actual_mw = EXCLUDED.actual_mw, node_price = EXCLUDED.node_price
+"""
+_DAILY_KEYS = ("asset_code", "report_date", "charge_mwh", "discharge_mwh", "aux_mwh", "conversion_pct",
+               "cycles_text", "spread_revenue_yuan", "faults", "source_file")
+
+
+def dedupe_reports(rows: list[dict]) -> list[dict]:
+    """One report per (station, day): the most recently modified source file wins."""
+    best: dict[tuple, dict] = {}
+    for r in rows:
+        key = (r["asset_code"], r["report_date"])
+        if key not in best or r.get("source_mtime", 0) >= best[key].get("source_mtime", 0):
+            best[key] = r
+    return list(best.values())
+
+
+def to_db_rows(reports: list[dict]) -> tuple[list[dict], list[dict]]:
+    import json
+    daily, points = [], []
+    for r in reports:
+        day = r["report_date"].isoformat()
+        rec = {k: r.get(k) for k in _DAILY_KEYS}
+        rec["report_date"] = day
+        rec["faults"] = json.dumps(r.get("faults") or [], ensure_ascii=False)
+        daily.append(rec)
+        points += [{"asset_code": r["asset_code"], "report_date": day, **p} for p in r.get("points") or []]
+    return daily, points

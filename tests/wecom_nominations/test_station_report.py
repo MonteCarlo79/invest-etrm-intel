@@ -127,3 +127,46 @@ def test_short_curve_block_keeps_daily_row(tmp_path):
     del rows[30]                      # drop one time row → 95 rows
     r = _one(sr.parse_station_report(_book(tmp_path, [("苏右", rows)])), "suyou")
     assert r["points"] == [] and r["discharge_mwh"] == pytest.approx(667.231)
+
+
+# ── Task 2: storage shapes ────────────────────────────────────────────────────
+
+def _rec(code="suyou", day=date(2026, 12, 4), mtime=1.0, n=96, src="a.xlsx"):
+    return {"asset_code": code, "report_date": day, "source_file": src, "source_mtime": mtime,
+            "charge_mwh": 1.0, "discharge_mwh": 2.0, "aux_mwh": 0.1, "conversion_pct": 87.0,
+            "cycles_text": "2充2放", "spread_revenue_yuan": 5.0, "faults": ["x"],
+            "points": [{"slot": i + 1, "nominated_mw": 1.0, "actual_mw": 1.0, "node_price": 300.0} for i in range(n)]}
+
+
+def test_dedupe_latest_wins():
+    rows = sr.dedupe_reports([_rec(mtime=1.0, src="old.xlsx"), _rec(mtime=5.0, src="new(2).xlsx"),
+                              _rec(code="bameng")])
+    assert sorted((r["asset_code"], r["source_file"]) for r in rows) == [("bameng", "a.xlsx"), ("suyou", "new(2).xlsx")]
+
+
+def test_to_db_rows_shapes():
+    daily, points = sr.to_db_rows([_rec(), _rec(code="bameng", n=0)])
+    assert set(daily[0]) == {"asset_code", "report_date", "charge_mwh", "discharge_mwh", "aux_mwh",
+                             "conversion_pct", "cycles_text", "spread_revenue_yuan", "faults", "source_file"}
+    assert daily[0]["report_date"] == "2026-12-04" and daily[0]["faults"] == '["x"]'
+    assert len(points) == 96 and set(points[0]) == {"asset_code", "report_date", "slot", "nominated_mw",
+                                                    "actual_mw", "node_price"}
+
+
+def test_ddl_file_matches_module():
+    from pathlib import Path
+    ddl = (Path(__file__).resolve().parents[2] / "db/ddl/marketdata/bess_station_report.sql").read_text()
+    assert ddl.strip() == sr.DDL.strip()
+
+
+def test_collect_station_reports_scans_client_reports(tmp_path):
+    from services.wecom_nominations import run_daily as rd
+    d = tmp_path / "苏右" / "client-reports"
+    d.mkdir(parents=True)
+    tpl = _template("景蓝乌尔图储能电站", "2026.12.04", ["申报", "实际充放", "节点电价"], lambda i: (1, 1, 1))
+    _book(d.parent.parent, [("苏右", tpl)], fname="苏右/client-reports/【12月04日】景蓝乌尔图储能电站运营统计.xlsx")
+    _book(d.parent.parent, [("苏右", tpl)], fname="苏右/client-reports/【12月04日】景蓝乌尔图储能电站运营统计(1).xlsx")
+    (tmp_path / "苏右" / "plan.xlsx").write_bytes(b"not a report")          # outside client-reports: ignored
+    reps = rd.collect_station_reports(tmp_path)
+    assert [(r["asset_code"], r["report_date"]) for r in reps] == [("suyou", date(2026, 12, 4))]
+    assert reps[0]["source_mtime"] > 0

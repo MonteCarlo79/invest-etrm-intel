@@ -46,6 +46,8 @@ def test_one_failed_ship_does_not_skip_the_others(monkeypatch):
     monkeypatch.setattr(run_daily, "ship_nominations", ok("nominations"))
     monkeypatch.setattr(run_daily, "ship_actuals", ok("actuals"))
     monkeypatch.setattr(run_daily, "ship_status", ok("status"))
+    monkeypatch.setattr(run_daily, "collect_station_reports", lambda root: [])
+    monkeypatch.setattr(run_daily, "ship_station_reports", ok("station_reports"))
     with pytest.raises(RuntimeError, match="zones"):
         run_daily.main()
-    assert shipped == ["nominations", "actuals", "status"]
+    assert shipped == ["nominations", "actuals", "status", "station_reports"]
