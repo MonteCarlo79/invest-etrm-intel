@@ -91,6 +91,10 @@ def _run_spot_query(question: str, api_key: str, kb_app: str | None = "strategis
     import json
 
     client = _make_anthropic_client(api_key)
+    try:
+        from services.hermes import policy_tools as _policy_tools
+    except ImportError:  # images that ship only part of services/hermes
+        _policy_tools = None
 
     try:
         from services.spot_mcp.tools import (
@@ -218,41 +222,7 @@ def _run_spot_query(question: str, api_key: str, kb_app: str | None = "strategis
                 "required": ["query"],
             },
         },
-        {
-            "name": "get_province_dossier",
-            "description": (
-                "Owner-reviewed province market dossier (vault note): rules, capacity price, "
-                "系统运行费, storage economics, policy changes, field intelligence. Sections: "
-                "Q1–Q16 (Q7 储能价差与调频收益, Q8 系统运行费, ...). Takes precedence over "
-                "search_reference_docs snippets. Chinese province names, e.g. 陕西, 河北南网, 蒙西."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "province": {"type": "string"},
-                    "sections": {"type": "array", "items": {"type": "string"},
-                                 "description": "Optional section ids or keywords, e.g. ['Q7','Q8']. Omit for the whole dossier."},
-                },
-                "required": ["province"],
-            },
-        },
-        {
-            "name": "get_sysopfee",
-            "description": (
-                "Monthly 系统运行费 (代理购电价格表 系统运行费折合度电, 元/kWh) by province from "
-                "province_sysopfee_monthly, with source file and ingest date. Chinese province names "
-                "(陕西, 河北南网, 冀北, 深圳, 蒙西, ...). A month that is not returned has no data."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "provinces":   {"type": "array", "items": {"type": "string"}},
-                    "start_month": {"type": "string", "description": "YYYY-MM"},
-                    "end_month":   {"type": "string", "description": "YYYY-MM"},
-                },
-                "required": [],
-            },
-        },
+        *(_policy_tools.TOOLS if _policy_tools else []),
     ]
 
     def dispatch(name: str, inputs: dict) -> str:
@@ -281,15 +251,8 @@ def _run_spot_query(question: str, api_key: str, kb_app: str | None = "strategis
                     limit=min(int(inputs.get("limit", 5)), 10),
                 )
                 result = {"count": len(rows), "chunks": rows}
-            elif name == "get_province_dossier":
-                from services.hermes.province_dossier import dossier_for_tool
-                result = dossier_for_tool(inputs.get("province", ""), inputs.get("sections"))
-            elif name == "get_sysopfee":
-                from services.hermes.sysopfee_etl import read_sysopfee
-                rows = read_sysopfee(os.environ.get("PGURL") or os.environ.get("DATABASE_URL", ""),
-                                     inputs.get("provinces"), inputs.get("start_month"),
-                                     inputs.get("end_month"))
-                result = {"count": len(rows), "rows": rows}
+            elif _policy_tools and name in _policy_tools.NAMES:
+                result = _policy_tools.run(name, inputs)
             else:
                 return json.dumps({"error": f"Unknown tool: {name}"})
             return json.dumps(result, ensure_ascii=False, default=str)

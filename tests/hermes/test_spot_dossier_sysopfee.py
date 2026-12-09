@@ -100,3 +100,43 @@ class _AlwaysEmpty(_Scripted):
 def test_empty_twice_returns_message_not_blank():
     out = _run(_AlwaysEmpty(), [])
     assert out.startswith("（未能生成回答")
+
+
+class _QuantScripted(_Scripted):
+    """Quant agent: turn 1 reads the 河北南网 dossier, turn 2 answers."""
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        if len(self.calls) == 1:
+            return _Resp("tool_use", [_Block("tool_use", name="get_province_dossier", id="d1",
+                                             input={"province": "河北", "sections": ["Q7"]})])
+        return _Resp("end_turn", [_Block("text", text="4h 为 133.3 元/kW·年")])
+
+
+def test_quant_agent_has_policy_tools(monkeypatch):
+    import services.bess_map.headless_agent as quant
+    pd._CACHE.clear()
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": "# 河北南网\n\n## Q7 储能\n\n- 4h 133.3\n")
+    client = _QuantScripted()
+    patches = [
+        patch("shared.anthropic_client.make_client", return_value=client),
+        patch("services.knowledge_pool.expert_memory.get_relevant_insights", return_value=[]),
+        patch("services.knowledge_pool.expert_memory.inject_expert_memory", return_value=""),
+        patch("services.knowledge_pool.expert_memory.extract_spot_insights", return_value=None),
+        patch("services.knowledge_pool.advanced_retrieval.retrieve_for_agent", return_value=""),
+        patch("services.knowledge_pool.vault_reader.retrieve_vault_context", return_value=""),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        out = quant.run_bess_map_query("河北4h 储能容量单价多少？", api_key="k", pg_url="sqlite://")
+    finally:
+        for p in patches:
+            p.stop()
+        pd._CACHE.clear()
+    assert out == "4h 为 133.3 元/kW·年"
+    first = client.calls[0]
+    assert {"get_province_dossier", "get_sysopfee"} <= {t["name"] for t in first["tools"]}
+    assert "get_province_dossier FIRST" in first["system"]
+    result = client.calls[1]["messages"][-1]["content"][0]["content"]
+    assert json.loads(result)["province"] == "河北南网" and "133.3" in json.loads(result)["text"]

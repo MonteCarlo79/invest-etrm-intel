@@ -323,6 +323,10 @@ def run_bess_map_query(question: str, api_key: str, pg_url: str) -> str:
     from shared.anthropic_client import make_client as _make_anthropic_client
     client = _make_anthropic_client(api_key)
     engine = _make_engine(pg_url)
+    try:
+        from services.hermes import policy_tools as _policy_tools
+    except ImportError:  # images that ship only part of services/hermes
+        _policy_tools = None
 
     system = (
         "You are a specialist BESS investment analyst for PJH ETRM, "
@@ -345,6 +349,8 @@ def run_bess_map_query(question: str, api_key: str, pg_url: str) -> str:
         "5. Any province installed capacity / 储能装机 / 独立储能容量 → call get_province_installed_capacity(province=<name>)\n"
         "   Returns monthly MW data from province_installed_monthly. Latest row = current installed.\n"
         "   For 蒙西 capacity questions about specific owners, use get_mengxi_capacity instead.\n"
+        + ("6. Province capacity price / 容量电价 / 容量补偿 / 系统运行费 / policy → get_province_dossier "
+           "and get_sysopfee (see rule below).\n\n" + _policy_tools.PROMPT_RULES + "\n" if _policy_tools else "")
 
     )
 
@@ -376,6 +382,9 @@ def run_bess_map_query(question: str, api_key: str, pg_url: str) -> str:
                 if not rows:
                     return "No installed capacity data found for the requested province."
                 return _json.dumps(rows, ensure_ascii=False, default=str)
+
+            elif _policy_tools and name in _policy_tools.NAMES:
+                return _policy_tools.run_json(name, inp, pg_url)
 
             elif name == "get_irr_estimate":
                 econ = _load_avg_economics(engine, inp["province"], float(inp.get("duration_h", 4.0)))
@@ -459,7 +468,7 @@ def run_bess_map_query(question: str, api_key: str, pg_url: str) -> str:
     while True:
         resp = client.messages.create(
             model="claude-sonnet-4-6", max_tokens=4096,
-            system=system, tools=_TOOLS, messages=messages,
+            system=system, tools=_TOOLS + (_policy_tools.TOOLS if _policy_tools else []), messages=messages,
         )
         messages = messages + [{"role": "assistant", "content": resp.content}]
         if resp.stop_reason == "end_turn":

@@ -63,6 +63,11 @@ COPY services/retail_risk/     ./services/retail_risk/
 COPY services/hermes/__init__.py            ./services/hermes/__init__.py
 COPY services/hermes/market_agent_bridge.py ./services/hermes/market_agent_bridge.py
 COPY services/hermes/export_utils.py        ./services/hermes/export_utils.py
+# shared dossier + 系统运行费 tools (Strategist and Quant agents)
+COPY services/hermes/policy_tools.py        ./services/hermes/policy_tools.py
+COPY services/hermes/province_dossier.py    ./services/hermes/province_dossier.py
+COPY services/hermes/sysopfee_etl.py        ./services/hermes/sysopfee_etl.py
+COPY services/hermes/onedrive_client.py     ./services/hermes/onedrive_client.py
 # tool modules lazily imported by the asset_risk / retail_risk headless agents
 COPY apps/asset_risk/__init__.py   ./apps/asset_risk/__init__.py
 COPY apps/asset_risk/tab_agent.py  ./apps/asset_risk/tab_agent.py
