@@ -350,7 +350,8 @@ def run_bess_map_query(question: str, api_key: str, pg_url: str) -> str:
         "   Returns monthly MW data from province_installed_monthly. Latest row = current installed.\n"
         "   For 蒙西 capacity questions about specific owners, use get_mengxi_capacity instead.\n"
         + ("6. Province capacity price / 容量电价 / 容量补偿 / 系统运行费 / policy → get_province_dossier "
-           "and get_sysopfee (see rule below).\n\n" + _policy_tools.PROMPT_RULES + "\n" if _policy_tools else "")
+           "and get_sysopfee (see rule below).\n\n" + _policy_tools.PROMPT_RULES + "\n"
+           + _policy_tools.GROUNDING_RULES + "\n" if _policy_tools else "")
 
     )
 

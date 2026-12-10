@@ -286,10 +286,18 @@ def run_mengxi_query(question: str, api_key: str, pg_url: str = "") -> str:
 
     client = _make_anthropic_client(api_key)
     engine = _make_engine(pg_url)
+    try:
+        from services.hermes import policy_tools as _policy_tools
+    except ImportError:  # images that ship only part of services/hermes
+        _policy_tools = None
+    tools = _TOOLS + (_policy_tools.TOOLS if _policy_tools else [])
 
     # Build system prompt with expert insights injected (READ path)
     system = (f"今天是 {date.today().isoformat()}。涉及日期/时期的问题一律以该日期为基准,"
               "使用最新可得数据——模型的内部日期感可能滞后于真实当前日期。\n\n" + _SYSTEM)
+    if _policy_tools:
+        system += ("\n9. For 蒙西 rules, policy, capacity compensation, 系统运行费 or the owner's field "
+                   "records, call get_province_dossier(province='蒙西').\n\n" + _policy_tools.GROUNDING_RULES)
     try:
         from services.knowledge_pool.expert_memory import get_relevant_insights, inject_expert_memory
         insights = get_relevant_insights(question, limit=4)
@@ -313,7 +321,7 @@ def run_mengxi_query(question: str, api_key: str, pg_url: str = "") -> str:
             model="claude-sonnet-4-6",
             max_tokens=2048,
             system=system,
-            tools=_TOOLS if rounds < _MAX_TOOL_ROUNDS else [],
+            tools=tools if rounds < _MAX_TOOL_ROUNDS else [],
             messages=messages,
         )
         messages = messages + [{"role": "assistant", "content": resp.content}]
@@ -329,7 +337,10 @@ def run_mengxi_query(question: str, api_key: str, pg_url: str = "") -> str:
         tool_results = []
         for block in resp.content:
             if block.type == "tool_use":
-                result_str = _dispatch(block.name, block.input, engine)
+                if _policy_tools and block.name in _policy_tools.NAMES:
+                    result_str = _policy_tools.run_json(block.name, block.input, pg_url)
+                else:
+                    result_str = _dispatch(block.name, block.input, engine)
                 tool_results.append({
                     "type": "tool_result",
                     "tool_use_id": block.id,

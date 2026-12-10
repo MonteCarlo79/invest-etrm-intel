@@ -553,14 +553,15 @@ def dossier_context(text: str, max_chars: int = 7000) -> str:
 
 def select_sections(text: str, sections: list[str] | None) -> str:
     """Keep the title block plus the '## ' sections whose heading starts with or contains any of
-    `sections` (e.g. ["Q8"], ["系统运行费"]). Whole text when `sections` is empty."""
+    `sections` (e.g. ["Q8"], ["系统运行费"]). Whole text when `sections` is empty. The owner's
+    现场情报 section is always kept: it often corrects the topic sections."""
     if not sections:
         return text
     parts = re.split(r"(?m)^(?=## )", text)
     keep = [parts[0]] if parts and not parts[0].startswith("## ") else []
     for p in parts:
         head = p.split("\n", 1)[0][3:].strip() if p.startswith("## ") else ""
-        if head and any(head.startswith(s) or s in head for s in sections):
+        if head and (head.startswith("现场情报") or any(head.startswith(s) or s in head for s in sections)):
             keep.append(p)
     return "".join(keep)
 

@@ -291,6 +291,8 @@ only for detail the dossier lacks.
 10. For monthly 系统运行费 values, call get_sysopfee. If the month is not returned, say there is \
 no data — never substitute another month, a forecast, or a KB figure.\
 """
+    if _policy_tools:
+        system += "\n\n" + _policy_tools.GROUNDING_RULES
 
     # Inject accumulated expert insights (READ path — same pattern as GB Strategist)
     try:

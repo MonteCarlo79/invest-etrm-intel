@@ -54,6 +54,19 @@ PROMPT_RULES = (
     "month, a forecast, or a KB figure."
 )
 
+# Appended by every headless agent (Strategist, Quant, Trader) — run 3 of the test set (2026-12-10)
+# showed confident causal stories built from general knowledge when tools returned nothing decisive.
+GROUNDING_RULES = (
+    "FIELD RECORDS: a dossier's 现场情报 section is the owner's own field record — use it, cite it "
+    "as 主人现场记录, and prefer it over KB snippets.\n"
+    "CAUSES: when asked why something happened (a price going to zero, a value looking high), state "
+    "a cause only if a tool result shows it; otherwise say 数据中未能确定原因 and list what data would "
+    "establish it — never fill the gap with general market knowledge.\n"
+    "SPREADS: a province-wide RT daily max−min is a price range, not a storage spread. For storage "
+    "spread or revenue use realised station or capture-adjusted figures, and say whether a quoted "
+    "figure includes subsidies or capacity compensation."
+)
+
 
 def run(name: str, inputs: dict, pg_url: str = "") -> dict:
     """Execute one of TOOLS; returns a JSON-serialisable dict."""

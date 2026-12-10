@@ -16,6 +16,22 @@ def test_select_sections_keeps_title_and_matches():
     assert pd.select_sections(DOC, None) == DOC
 
 
+def test_select_sections_always_keeps_field_intel():
+    doc = pd.add_field_intel(DOC, "2025-04-08", "correction", "含 0.35 补贴，真实价差 0.18")
+    out = pd.select_sections(doc, ["Q7"])
+    assert "## Q7" in out and "真实价差 0.18" in out and "## Q8" not in out
+
+
+def test_grounding_rules_reach_all_three_agents():
+    import inspect
+    from services.hermes import policy_tools
+    import services.bess_map.headless_agent as bm
+    import services.mengxi_trading.headless_agent as mx
+    assert "数据中未能确定原因" in policy_tools.GROUNDING_RULES
+    for mod in (bridge, bm, mx):
+        assert "GROUNDING_RULES" in inspect.getsource(mod)
+
+
 def test_dossier_for_tool_alias_and_unknown(monkeypatch):
     pd._CACHE.clear()
     monkeypatch.setattr(pd, "read_dossier", lambda p, path="": DOC if p == "河北南网" else "")
