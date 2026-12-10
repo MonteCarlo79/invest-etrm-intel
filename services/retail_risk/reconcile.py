@@ -129,12 +129,21 @@ def expected_cfd_cost(hourly: pd.DataFrame, da: pd.DataFrame) -> tuple[float, in
     return float((m["volume_mwh"] * (m["price_cny_mwh"] - m["da_price"])).sum()), missing
 
 
+def _top_mask(codes: pd.Series) -> pd.Series:
+    """True for codes with no proper prefix among `codes` (NaN codes: top)."""
+    present = {c for c in codes if isinstance(c, str)}
+    return codes.map(lambda c: not isinstance(c, str)
+                     or not any(c[:n] in present for n in range(2, len(c))))
+
+
 def invoice_by_category_frame(items: pd.DataFrame) -> dict[str, float]:
     """Per-category amounts from hierarchical subject lines.
 
-    For each category, take lines whose subject code (notes) has the MINIMUM
-    length within that category (top line of the subtree), ignoring longer
-    sub-lines. The 2-digit header lines are excluded from category sums.
+    For each category, take its TOP lines: codes with no proper ancestor (code
+    prefix) among the category's lines. With a full hierarchy that is the
+    minimum-length line; 江苏 lists leaves at mixed depths (能量块 0101020304
+    beside 中长期合约 01011001, no 0101 parent), so every such leaf counts.
+    The 2-digit header lines are excluded from category sums.
     Cost categories (midlong/spot/fees) use BUY-side （购电侧） lines only;
     'retail_revenue' comes from SELL-side （售电侧） 01-tree lines.
     CRITICAL: when a child's category differs from its ancestors' (e.g. 0202 ->
@@ -162,7 +171,7 @@ def invoice_by_category_frame(items: pd.DataFrame) -> dict[str, float]:
             g2 = g2[g2["_clen"] >= 4]     # 2-digit headers excluded from cost sums
         if g2.empty:
             continue
-        top = g2[g2["_clen"] == g2["_clen"].min()]
+        top = g2[_top_mask(g2["_code"])]
         out[cat] = float(top["amount_cny"].sum())
 
     # descendant-subtraction, restricted to codes that actually entered the sums:
@@ -176,7 +185,7 @@ def invoice_by_category_frame(items: pd.DataFrame) -> dict[str, float]:
         g2 = g2[g2["_clen"] >= 4]
         if g2.empty:
             continue
-        for c in g2[g2["_clen"] == g2["_clen"].min()]["_code"]:
+        for c in g2[_top_mask(g2["_code"])]["_code"]:
             if isinstance(c, str):
                 summed[c] = cat
     amt_by_code = dict(zip(df["_code"], df["amount_cny"]))

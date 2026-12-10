@@ -160,6 +160,14 @@ SHANDONG_CATEGORY_RULES: list[tuple[str, str]] = [
     ("0302", "other"),                # 清算
 ]
 
+JIANGSU_CATEGORY_RULES: list[tuple[str, str]] = [  # 江苏 JSPX
+    ("0101", "midlong_energy"),       # 中长期合约 / 能量块
+    ("0102", "spot_energy"),          # 日前偏差 / 实时偏差 / 调平电量
+    ("0201", "green_premium"),        # 绿电环境权益预结
+    ("0202", "market_redistribution"),  # 启停补偿 / 量价不平衡分摊
+    ("0204", "imbalance"),            # 偏差收益回收/返还
+]
+
 PACKAGE_CLASS_TO_CONTRACT_TYPE = {
     "联动": "indexed",
     "固定": "fixed",
