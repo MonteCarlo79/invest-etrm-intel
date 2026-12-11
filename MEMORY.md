@@ -1237,3 +1237,37 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - OneDrive was running but had not uploaded the local dossier edits hours later; Hermes read stale text. The same bytes were written via Hermes `write_note` (guarded against a non-baseline cloud copy). After any vault edit, probe `read_dossier` on ECS rather than trusting OneDrive. Check the three dossiers have no conflict copies.
 - Known weak spots: Strategist equates a price level with a spread (T016); T005 still adds a single-month "high" scenario.
 - Pre-existing failures: 9 tests in tests/hermes/test_exchange_watcher.py fail on main independent of this session.
+
+## Session Summary, 2026-12-11 (work root session)
+**Worked on:** fed trading data from colleagues' WeCom/Feishu 1:1 chats into the lanes, the retail build queue and the KB; labelled every asset book 自持 or 代理.
+**Completed:**
+- Read five 1:1 chat sources (WeCom autoscroll + pane-only OCR; one headless Feishu read). Each source is filed by period into its lane:
+  - retail trading 01; earlier roles 02 / 04 / 05 / 07; AI feedback 06.
+  - 尤洋 2026 蒙西 storage trading → 01, with a 05 pointer; his 2025 绿电直连 / 工商储 consulting → 04.
+  - Each note ends in `## 给 agent` items; all parse with `give_agent.parse_items`. HR content was excluded.
+  - Raw OCR and screenshots were deleted; `~/wecom-cap` is gone. It held credential lines, none of which were copied into notes.
+- Routing table rows added to `work/CLAUDE.md` for the new sources. `work/01_trading/CLAUDE.md` and `work/05_asset_management/CLAUDE.md` gained a Books section.
+- Retail expansion approved by the owner: new books 江苏 → 上海 → 广东 → 广西 → 福建. Brief: `work/01_trading/任务_retail-risk_新book与parser_20261210.md`. 江苏 book 26 and its parser have since landed (af06f4df / c4bd8347).
+- Source files staged under `work/01_trading/inbox/` (retail packs, 复盘, 尤洋 files) and `work/04_investment_policy/inbox/`.
+- KB ingests, all tagged `work:…`:
+  - provincial retail 复盘 (doc ids 11832–11901): 11 image-only docs were replaced by OCR text through a guarded prestep;
+  - 蒙西 storage 复盘 series from `assets/operating/复盘/储能/蒙西` (11919–11925, 819 chunks).
+- Owner confirmed the ownership of all 17 asset books, now in both lane CLAUDE.md Books tables:
+  - 售后代交易 (agency, fee 万/yr): book 1 (150), 3 (75), 4 (75), 8 (75), 10 (120).
+  - Every other book is 自持. Book 5 查干哈达 is 自持, overriding the 0507 workbook's 售后.
+- The asset-risk request to store ownership as `rm_assets.ownership` + `agency_fee_cny_yr` is written: `work/01_trading/任务_asset-risk_自持代理标签_20261211.md`. Not executed.
+**In progress:**
+- Feishu doc export via `services/feishu_ingest/export.py`, with an isolated `FEISHU_INGEST_HOME=~/.cache/kathy_export`, hung for 1h46m with zero downloads and was stopped. The 6 links are in `work/01_trading/Katherine_飞书_20261211.md`.
+- Files still to be resent by colleagues: 蒙西 申报 SOP, 策略收益对比汇总, 调度计划表 8月.zip, plus 区域1部 monthly reports. 江苏 Sep–Nov is done.
+- The 8月 and 9月 蒙西 复盘 decks in `assets/operating/复盘/储能/蒙西/` are untracked in git.
+**Decisions made:**
+- Ownership labels (自持/代理) are owner-confirmed. The DB column is a separate asset-risk decision that needs the owner's yes there. Market Maker owned/agency exposure split is cross-pillar and needs a separate sign-off.
+- Exported chat docs go to an isolated FEISHU_INGEST_HOME, so the nightly sync can't auto-ingest them without approval.
+- Infosec-marked decks (禁止拷贝扩散) stay in the lane inbox only: never in the KB.
+- Commercially sensitive history (named-client prices, channel fees, off-book handling) stays in the lane note only, pending owner review.
+**Next session:**
+- Run the asset-risk ownership 任务.
+- Cross-check two 蒙西 trading facts against the trader session: charge settles at the node hourly-average price and discharge at the node 15-min price; zones are fleet-wide, one set per day.
+- 蒙西 real-time trial (phase 1 from 2026-11; Q1 real-time offers; Q2 DA 量价) will need a nodal-writer path.
+- Sun 2026-12-13: check that the 认知 draft picked up the new 给 agent items.
+- Retry the Feishu doc export.
