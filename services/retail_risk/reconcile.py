@@ -35,7 +35,7 @@ from sqlalchemy import text
 
 from services.retail_risk import schemas
 
-MIDLONG_MODE = {"浙江": "cfd", "山东": "cfd"}   # default 'physical'
+MIDLONG_MODE = {"浙江": "cfd", "山东": "cfd", "上海": "cfd"}   # default 'physical'
 
 FEE_CATEGORIES = ["imbalance", "penalty", "govt_surcharges", "market_redistribution",
                   "rule_charges", "other", "green_premium", "frequency"]

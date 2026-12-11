@@ -168,6 +168,15 @@ JIANGSU_CATEGORY_RULES: list[tuple[str, str]] = [  # 江苏 JSPX
     ("0204", "imbalance"),            # 偏差收益回收/返还
 ]
 
+SHANGHAI_CATEGORY_RULES: list[tuple[str, str]] = [  # 上海 SHPX
+    ("0101", "midlong_energy"),       # 中长期 (CfD vs spot; negative prices normal)
+    ("0102", "spot_energy"),          # 省间现货 日前/实时
+    ("0201", "green_premium"),
+    ("0202", "market_redistribution"),  # 市场运营费用 / 月度结算差额
+    ("0204", "imbalance"),            # 偏差 / 超分考核
+    ("0211", "rule_charges"),         # 售电公司服务费
+]
+
 PACKAGE_CLASS_TO_CONTRACT_TYPE = {
     "联动": "indexed",
     "固定": "fixed",
