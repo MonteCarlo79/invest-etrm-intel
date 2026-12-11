@@ -1341,3 +1341,18 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Province lessons go to dossier 现场情报; province-free lessons go to knowledge/agents/<agent>.md, read live, so Obsidian edits apply without a rebuild.
 - Trim the agent notes rather than raise the 6k cap. Strategist #18 was rewritten as "高渗透省份不能一刀切"; #17 was deleted.
 **Next session:** run the book 17 fix in asset-risk, then retest T019. Because the Feishu agents read the vault copy first, any repo edit to knowledge/agents/*.md must also reach the OneDrive vault (cloud). After an edit, probe with read_dossier("", "agents/<a>.md") on ECS; 14ce74ab was verified in sync.
+
+## Session Summary, 2026-12-11 (book 17 双计 review)
+**Worked on:** 定远 (book 17) settlement double-count task from the work session's brief.
+**Completed:**
+- Verified on RDS: the asset-risk app ALREADY showed the corrected 2026 numbers (口径 A `prefer_canonical_by`, v116): 2026-01..09 = 338.7/360.2/187.8/195.4/215.2/251.1/219.1/341.9/300.7 万; "5,158.6" was the raw DB sum. The rule drops 29 of 202 book-17 items (16 统推 售电侧合计 + 13 购电侧合计).
+- Records 1205–1209 were same-hash duplicates created by my own 2026-11-20 statement re-parse (not user re-uploads). Deleted 1206–1209 (+8 items) and, for 2025-10, 747 + 1205's sell row; app numbers unchanged to the cent except 2025-10.
+- Ingested the missing 2025-10 下网 grid bill as record 1292 (two photographed 分次结算 sheets hand-read, each tied to its printed 电费合计; 6,261.792 MWh, −¥1,770,349.12). App Oct net now ¥714,467.
+- Backup: `rm_settlements_dy_dblcount_bak_20261211` / `rm_settlement_items_dy_dblcount_bak_20261211` (65 records / 202 items, pre-change).
+- Checked the 3 raw consumers (deal_committee/economics, option_engine/scout/validate, mengxi_nodal/settlement_bridge): none can see book 17 → no code change.
+**In progress:** none. No repo code changed, nothing to deploy.
+**Decisions made:** option (a) (delete duplicates, rely on the read-time rule) over physical supersede of the 19 other dropped rows; 2025-10 keeps the statement 购电侧合计, grid bill wins.
+**Next session:**
+- Held back by the owner: 2026-01 price ≈612 元/MWh (single document, looks high), 2026-08/09 large "other" (153.8 / 184.5 万, composition unknown), 2025-10/11 statements not yet ingested — need the original bills.
+- If 安徽/山东 are ever added to economics.py `_REGISTER_PROVINCE_MAP` or the bridge, apply `prefer_canonical_by` first (滨州 has 4 statement 合计 rows too).
+- Reading photographed sheets: render with pymupdf, crop the fee block at ~330 dpi, Read the PNG (OCR drops minus signs).
