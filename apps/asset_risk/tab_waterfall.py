@@ -22,6 +22,7 @@ import streamlit as st
 from sqlalchemy import text
 
 from libs.asset_risk import waterfall as _wf
+from libs.asset_risk.settlement.analytics import OWNERSHIP_CN, OWNERSHIP_OPTIONS, book_matches_ownership
 from libs.asset_risk.legs_store import ensure_table, get_or_compute, legs_inputs_key
 from libs.asset_risk.waterfall import (
     CLEARED_VOLUME_TOLERANCE,
@@ -63,11 +64,17 @@ from libs.asset_risk.chain import _attach_prices, _check_sign, _load_chain, _loa
 def _load_assets(engine) -> pd.DataFrame:
     with engine.connect() as conn:
         df = pd.read_sql(text(
-            "SELECT id, name, capacity_mw, bess_duration_h, commission_date "
+            "SELECT id, name, capacity_mw, bess_duration_h, commission_date, ownership "
             "FROM marketdata.rm_assets WHERE asset_type = 'bess' ORDER BY name"
         ), conn)
     return df[df["name"].isin(chain_asset_names(engine))].reset_index(drop=True)
 
+
+
+def filter_assets_by_ownership(assets: pd.DataFrame, sel_ownership: list[str]) -> pd.DataFrame:
+    """Assets whose rm_assets.ownership is selected (NULL shows only while every option is ticked)."""
+    keep = [book_matches_ownership(None if pd.isna(o) else o, sel_ownership) for o in assets["ownership"]]
+    return assets[keep]
 
 
 def stage_waterfall_figure(wf: pd.DataFrame) -> go.Figure:
@@ -305,9 +312,20 @@ def render_waterfall(engine):
     chain["month"] = chain["ts"].dt.strftime("%Y-%m")
 
     months = sorted(chain["month"].unique().tolist())
-    c1, c2 = st.columns([1, 2])
+    c0, c1, c2 = st.columns([1, 1, 2])
+    with c0:
+        # 自持 = we carry the merchant risk; 售后代交易 = agency: the P&L is the station owner's.
+        # 全部资产 sums only the ticked ownership classes.
+        sel_own = st.multiselect("所有权", OWNERSHIP_OPTIONS, default=OWNERSHIP_OPTIONS,
+                                 format_func=OWNERSHIP_CN.get, key="wf_own")
+    shown = filter_assets_by_ownership(assets, sel_own)
+    if shown.empty:
+        st.info("请选择所有权类别。")
+        return
+    agency_names = set(shown.loc[shown["ownership"] == "agency", "name"])
     with c1:
-        sel_asset = st.selectbox("资产", ["全部资产"] + assets["name"].tolist(), key="wf_asset")
+        sel_asset = st.selectbox("资产", ["全部资产"] + shown["name"].tolist(), key="wf_asset",
+                                 format_func=lambda n: f"{n} (代理)" if n in agency_names else n)
     with c2:
         sel_months = st.multiselect("月份", months, default=months[-1:] if months else [],
                                     key="wf_months")
@@ -330,6 +348,9 @@ def render_waterfall(engine):
     if sel_asset != "全部资产":
         df = df[df["asset"] == sel_asset]
         assets = assets[assets["name"] == sel_asset]
+    else:
+        df = df[df["asset"].isin(shown["name"])]
+        assets = shown
 
     if df.empty:
         # 查干哈达 2025-09: month exists in the chain via other assets — after the

@@ -18,6 +18,7 @@ from apps.asset_risk.tab_waterfall import (
     attribution_rows,
     build_waterfall,
     guard_cleared_leg,
+    filter_assets_by_ownership,
     stage_arbitrage,
     stage_capacity,
 )
@@ -525,3 +526,12 @@ def test_benchmark_leg_puts_subsidy_in_the_lp_objective(monkeypatch):
     assert seen["max_cycles_per_day"] == 1.5 and seen["ramp_rate_pct_per_min"] == 3.3
     assert r["dis_mwh"] == 100.0 and r["cap_cny"] == 100.0 * 350.0     # subsidy still reported separately
     assert r["arb_cny"] == 1000.0 * r["days_solved"]                   # market-only arbitrage
+
+
+def test_filter_assets_by_ownership_drops_agency_from_all_assets():
+    assets = pd.DataFrame({"name": ["A", "B", "C"], "ownership": ["owned", "agency", None]})
+    both = ["owned", "agency"]
+    assert filter_assets_by_ownership(assets, both)["name"].tolist() == ["A", "B", "C"]
+    assert filter_assets_by_ownership(assets, ["owned"])["name"].tolist() == ["A"]      # NULL hidden unless both ticked
+    assert filter_assets_by_ownership(assets, ["agency"])["name"].tolist() == ["B"]
+    assert filter_assets_by_ownership(assets, [])["name"].tolist() == []

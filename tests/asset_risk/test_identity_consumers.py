@@ -20,7 +20,7 @@ def _engine(extra_rows=()):
         conn.execute(text("ATTACH DATABASE ':memory:' AS marketdata"))
         conn.execute(text("CREATE TABLE marketdata.rm_assets "
                           f"(id INTEGER PRIMARY KEY, name TEXT, {code_col}asset_type TEXT, "
-                          "capacity_mw REAL, bess_duration_h REAL, commission_date TEXT)"))
+                          "capacity_mw REAL, bess_duration_h REAL, commission_date TEXT, ownership TEXT)"))
         conn.execute(text("CREATE TABLE marketdata.rm_books "
                           "(id INTEGER PRIMARY KEY, name TEXT, book_type TEXT, asset_id INTEGER)"))
         rows = [(n, AUTO_NOM_CODE[n], "bess") for n in _LEGACY] + \
