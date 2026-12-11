@@ -441,6 +441,14 @@ def run_bess_map_query(question: str, api_key: str, pg_url: str) -> str:
             return f"Error: {e}"
         return "Unknown tool"
 
+    if _policy_tools:
+        try:
+            reviewed = _policy_tools.agent_notes_block("quant")  # knowledge/agents/quant.md
+            if reviewed:
+                system += f"\n\n{reviewed}"
+        except Exception:
+            pass
+
     # Inject KB context + expert insights (READ path)
     try:
         from services.knowledge_pool.advanced_retrieval import retrieve_for_agent

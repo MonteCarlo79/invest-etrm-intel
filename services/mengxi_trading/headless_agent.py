@@ -299,8 +299,11 @@ def run_mengxi_query(question: str, api_key: str, pg_url: str = "") -> str:
         system += ("\n9. For 蒙西 rules, policy, capacity compensation, 系统运行费 or the owner's field "
                    "records, call get_province_dossier(province='蒙西').\n\n" + _policy_tools.GROUNDING_RULES)
     try:
-        from shared.agent_notes import reviewed_notes
-        reviewed, _ = reviewed_notes("trader")  # knowledge/agents/trader.md, same file as the dashboard Trader
+        if _policy_tools:  # knowledge/agents/trader.md, same file as the dashboard Trader (live vault first)
+            reviewed = _policy_tools.agent_notes_block("trader")
+        else:
+            from shared.agent_notes import reviewed_notes
+            reviewed = reviewed_notes("trader")[0]
         if reviewed:
             system += f"\n\n{reviewed}"
     except Exception:

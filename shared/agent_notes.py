@@ -16,13 +16,17 @@ _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 _COMMENT = re.compile(r"\s*<!--.*?-->", re.S)
 
 
-def reviewed_notes(agent: str, max_chars: int = 6000) -> tuple[str, set[int]]:
-    """(prompt block, exported memory ids) for knowledge/agents/<agent>.md; ('', set()) if absent."""
-    path = NOTES_DIR / f"{agent}.md"
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
-        return "", set()
+def reviewed_notes(agent: str, max_chars: int = 6000, text: str | None = None) -> tuple[str, set[int]]:
+    """(prompt block, exported memory ids) for knowledge/agents/<agent>.md; ('', set()) if absent.
+
+    `text` = the note's content from elsewhere (e.g. the live vault); default reads the shipped file."""
+    if text is not None:
+        raw = text
+    else:
+        try:
+            raw = (NOTES_DIR / f"{agent}.md").read_text(encoding="utf-8")
+        except OSError:
+            return "", set()
     ids: set[int] = set()
     m = _FRONTMATTER.match(raw)
     if m:

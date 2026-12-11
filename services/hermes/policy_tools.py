@@ -83,6 +83,19 @@ def run(name: str, inputs: dict, pg_url: str = "") -> dict:
     return {"error": f"Unknown tool: {name}"}
 
 
+def agent_notes_block(agent: str) -> str:
+    """Prompt block from knowledge/agents/<agent>.md: the live vault copy (owner edits in Obsidian
+    apply without a rebuild), falling back to the copy shipped in the image."""
+    from shared.agent_notes import reviewed_notes
+    live = ""
+    try:
+        from services.hermes.province_dossier import read_dossier
+        live = read_dossier("", f"agents/{agent}.md")
+    except Exception:
+        pass
+    return reviewed_notes(agent, text=live or None)[0]
+
+
 def run_json(name: str, inputs: dict, pg_url: str = "") -> str:
     try:
         return json.dumps(run(name, inputs, pg_url), ensure_ascii=False, default=str)

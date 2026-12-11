@@ -165,3 +165,22 @@ def test_headless_trader_reads_reviewed_trader_note():
     assert 'reviewed_notes("trader")' in inspect.getsource(headless_agent.run_mengxi_query)
     block, _ = reviewed_notes("trader")
     assert "时标口径" in block
+
+
+def test_agent_notes_prefer_live_vault_copy(monkeypatch):
+    import services.hermes.province_dossier as pd_
+    from services.hermes import policy_tools
+    monkeypatch.setattr(pd_, "read_dossier", lambda province, path="": "---\nexported_ids: [7]\n---\n# T\n- 实时版本")
+    assert "实时版本" in policy_tools.agent_notes_block("trader")
+    monkeypatch.setattr(pd_, "read_dossier", lambda province, path="": "")  # vault unreachable -> shipped file
+    assert "时标口径" in policy_tools.agent_notes_block("trader")
+
+
+def test_all_three_headless_agents_load_their_notes():
+    import inspect
+    from services.hermes import market_agent_bridge
+    from services.bess_map import headless_agent as quant
+    from services.mengxi_trading import headless_agent as trader
+    assert 'agent_notes_block("strategist")' in inspect.getsource(market_agent_bridge)
+    assert 'agent_notes_block("quant")' in inspect.getsource(quant)
+    assert 'agent_notes_block("trader")' in inspect.getsource(trader)

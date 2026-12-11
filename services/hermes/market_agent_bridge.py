@@ -293,6 +293,12 @@ no data — never substitute another month, a forecast, or a KB figure.\
 """
     if _policy_tools:
         system += "\n\n" + _policy_tools.GROUNDING_RULES
+        try:
+            reviewed = _policy_tools.agent_notes_block("strategist")  # knowledge/agents/strategist.md
+            if reviewed:
+                system += "\n\n" + reviewed
+        except Exception:
+            pass
 
     # Inject accumulated expert insights (READ path — same pattern as GB Strategist)
     try:
