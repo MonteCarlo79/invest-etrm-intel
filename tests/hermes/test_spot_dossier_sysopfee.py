@@ -156,3 +156,12 @@ def test_quant_agent_has_policy_tools(monkeypatch):
     assert "get_province_dossier FIRST" in first["system"]
     result = client.calls[1]["messages"][-1]["content"][0]["content"]
     assert json.loads(result)["province"] == "河北南网" and "133.3" in json.loads(result)["text"]
+
+
+def test_headless_trader_reads_reviewed_trader_note():
+    import inspect
+    from services.mengxi_trading import headless_agent
+    from shared.agent_notes import reviewed_notes
+    assert 'reviewed_notes("trader")' in inspect.getsource(headless_agent.run_mengxi_query)
+    block, _ = reviewed_notes("trader")
+    assert "时标口径" in block
