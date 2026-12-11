@@ -1284,3 +1284,28 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Undecided: asset-risk book views filter/label by ownership; agency-fee booking rule (fee/12 monthly?) and start date; Market Maker owned/agency split (needs its owner's sign-off).
 - Rollback: `ALTER TABLE marketdata.rm_assets DROP COLUMN IF EXISTS ownership, DROP COLUMN IF EXISTS agency_fee_cny_yr;`
 - /tmp/mm_deploy/runtask.sh recreated this session (gone if /tmp is cleaned).
+
+## Session Summary, 2026-12-11 (session 55299fe2, continued: 看板 stale fix + 滨州 group recon)
+**Worked on:** Found and fixed why the 蒙西储能 Obsidian dashboard stayed at 12-04, then researched capturing the 滨州储能对接群 Feishu group the way the 蒙西 nomination group is captured.
+**Completed:**
+- **Dashboard stuck at 12-04** diagnosed and fixed on 12-10: the nightly catch-up computed 12-05/06 before the stations' node prices landed in `md_mengxi_nodal_price_96_filled` and stored NaN P&L. Fixed with `catch_up(date(2026,12,7), 3)` on mengxi-dashboard td:92, then re-ran the notes job (server copy asof 12-07; 12-05/06 8/8 stations, 12-07 6/8). No repo changes.
+- **滨州储能对接群 recon** (read-only, no code written): the group is on Feishu. Its Files tab holds 22 files from 2026-12-05, one unit (滨州远凌新能源有限责任公司 = our 滨州储能, 102 MW, book 16). Kinds:
+  - 日前充放电填充模板: 24 hourly states, one charge hour and one discharge hour; identical to 滨州北海储能充放电状态缺省参数 (a default fill, not the bid).
+  - 发电侧日前交易结果查询.xls: DA result per 15 min (MW, MWh, price, 开停); no date inside.
+  - 日内机组计划出清数据.xlsx: intraday plan.
+  - 调频市场日前/日内出清结果.xlsx: FM hourly 中标 + price.
+**In progress:**
+- 滨州 capture is at the brainstorming stage. Waiting for the owner's answer: where is the 报价差 bid recorded, and could it be captured (chat text or screenshot, trading-client export, someone's sheet)?
+**Decisions made:**
+- Owner correction: 山东 滨州 is 报量报价 (price-spread bid) and can join the FM market, unlike 蒙西 (MW curve, price-taker). So the ladder differs: PF on DA prices → what the bid cleared → intraday → FM revenue as its own line. The bid itself is NOT in the group files.
+- Probe samples sit in /tmp/probe (ephemeral; scripts binzhou_probe.py, binzhou_dl.py, read_dl.py). The fetcher is reusable: set `feishu_fetch.GROUP`, then `_open_files_tab` / `_download`.
+**Next session:**
+1. Get the owner's answer on the 报价差 source, then write the spec.
+2. Open design points:
+   - File dates must come from posting time (cross-check vs 山东 DA prices).
+   - The actual charge/discharge source for 滨州 is still unknown (only monthly bills today).
+   - Add the group to the Mac collector (about 2 extra minutes per run), or use a separate job.
+3. Carry-forward from the dashboard fix:
+   - Possible hardening: don't write ops P&L rows when traded-slot prices are NaN.
+   - Exchange `md_id_cleared_energy` still stops at 12-04, so the 中标出清 rung and the ranking report lag.
+   - The Mac OneDrive client keeps quitting overnight (guard.log); check it before assuming a job failed.
