@@ -194,6 +194,14 @@ GUANGXI_CATEGORY_RULES: list[tuple[str, str]] = [  # 广西 SD0403 — synthetic
     ("0204", "imbalance"),
 ]
 
+FUJIAN_CATEGORY_RULES: list[tuple[str, str]] = [  # 福建 FJPX
+    ("0101", "midlong_energy"),       # 电力直接交易 (省内 + 省间绿电)
+    ("0102", "spot_energy"),          # 实时偏差 / 调平
+    ("0201", "green_premium"),
+    ("0202", "market_redistribution"),  # 启动补偿分摊 / 不平衡资金清算
+    ("0302", "rule_charges"),         # 市场调节类费用 (超额/缺额获利回收, 返还)
+]
+
 PACKAGE_CLASS_TO_CONTRACT_TYPE = {
     "联动": "indexed",
     "固定": "fixed",
