@@ -1218,3 +1218,22 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
   - HR and boss chats are read only in 03 / 09.
 - `09_management/CLAUDE.md` task hand-off rule: boss tasks become `<lane>/任务_<boss>_YYYYMMDD.md` briefs (task, deadline, output, facts only). The full chat stays in 09; the report back is drafted in 09.
 **Next session:** start a session in `work/09_management` to scroll 张雷's WeCom chat (owner asked at the end of this session; not started here, per the routing rule).
+
+## Session Summary, 2026-12-10 (work 04_investment_policy)
+**Worked on:** captured a former team head's WeCom 1:1 chat (2024-10 → 2026-08) into lane notes, turned its corrections into agent test cases, and fixed the agents that failed them.
+**Completed:**
+- WeCom auto-scroll capture: Terminal now has Accessibility; `~/.claude/scripts/wecom_capture/scroll.swift` + `autoscroll.py` scroll the message pane and hash only that pane (side-list updates no longer create frames); documented in `work/CLAUDE.md` as the preferred method. 1,576 frames → OCR → transcript (OCR boxes are full-window coords: crop x ≥ 0.235 and drop the toolbar row y > 0.95 before `assemble.py`).
+- Lane 04 notes: business transcript + topic summary with 31 `## 给 agent` items; HR parts split to lane 03 (never committed, never in KB/vault/memory).
+- Test cases T012–T016 added to `work/_agent_feedback/test_set.md`. Run 3 on hermes td:243: 0 pass / 1 partial / 8 fail (knowledge gaps + invented causes).
+- Fix (73638561): `policy_tools.GROUNDING_RULES` appended to the headless Strategist, Quant and Trader (no cause without tool evidence → 数据中未能确定原因; province RT max−min ≠ storage spread; flag subsidy-inclusive figures); Trader gets get_province_dossier + get_sysopfee; `select_sections` always keeps 现场情报. Overlay test 9/9, regression T001–T009 8/8.
+- Deployed hermes v20261210-grounding / td:244 (digest 901a5b49, FROM td:243 digest, baseline sha of the 5 files asserted, image-only jq-swap, 31 env, Feishu WS connected); manifest 3ae4f11d. Post-deploy live check 3/3.
+- 5 现场情报 entries written to vault dossiers 蒙西 ×3, 云南, 山东.
+**In progress:**
+- 26 remaining 给 agent items (rules/beliefs/outcomes) from the lane-04 summary await Sunday's 认知 harvest for owner approval.
+**Decisions made:**
+- Owner chose lane 04 for this source; HR content goes to 03 only.
+- Agent fixes are tested by overlay run-task on the live td before deploy; owner approved go-live ("go ahead").
+**Next session:**
+- OneDrive was running but had not uploaded the local dossier edits hours later; Hermes read stale text. The same bytes were written via Hermes `write_note` (guarded against a non-baseline cloud copy). After any vault edit, probe `read_dossier` on ECS rather than trusting OneDrive. Check the three dossiers have no conflict copies.
+- Known weak spots: Strategist equates a price level with a spread (T016); T005 still adds a single-month "high" scenario.
+- Pre-existing failures: 9 tests in tests/hermes/test_exchange_watcher.py fail on main independent of this session.
