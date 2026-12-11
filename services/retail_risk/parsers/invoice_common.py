@@ -50,13 +50,13 @@ def parse_subject_lines(text: str, rules: list[tuple[str, str]]) -> list[schemas
       hold the month values — amount is numerics[3], never the last
     - 1-3 numerics: amount = last numeric; volume/price left None
     - name missing (code + numerics only): label_cn = ''
-    - page-boundary repeats: dedup on (code, amount)
+    - page-boundary repeats: dedup on (side, code, amount)
     - 购电侧/售电侧 marker lines flip `side`; sell-side 01-subtree -> 'retail_revenue'.
     Fee aggregation downstream must use code length >= 4 lines; the 2-digit top
     lines ('01 电量清分') exist for settled-volume, not for category sums.
     """
     items = []
-    seen: set[tuple[str, float]] = set()
+    seen: set[tuple[str, str, float]] = set()
     side = "buy"
     seen_buy_01 = False
     for line in text.splitlines():
@@ -92,9 +92,9 @@ def parse_subject_lines(text: str, rules: list[tuple[str, str]]) -> list[schemas
             next((v for v in reversed(nums) if v is not None), None)
         if amount is None:
             continue
-        if (code, amount) in seen:
-            continue                             # page-repeat duplicate
-        seen.add((code, amount))
+        if (side, code, amount) in seen:
+            continue                             # page-repeat duplicate (same side only:
+        seen.add((side, code, amount))           # green pass-through repeats across sides)
         if side == "sell" and code.startswith("01"):
             category = "retail_revenue"
         else:

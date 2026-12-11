@@ -118,3 +118,20 @@ def test_shandong_7021_excel(tmp_path):
     assert doc.items[0]["delivery_date"].isoformat() == "2026-03-01"
     assert doc.total_amount_cny == pytest.approx(6176047.51)
     assert doc.total_kind == "spot_subtotal"    # 合计 = Σ spot energy, NOT a margin
+
+
+def test_subject_lines_keeps_same_line_on_both_sides():
+    """安徽 green pass-through prints the identical line on buy AND sell side;
+    page-repeat dedup must be per side, else the sell line is lost and the
+    sell 合计 (and margin) no longer ties."""
+    text = """
+购电侧
+02010300 绿证 3589.000 20.000 71780.00
+02010300 绿证 3589.000 20.000 71780.00
+售电侧
+0102 现货交易 58364.579 366.065 21365210.83
+02010300 绿证 3589.000 20.000 71780.00
+"""
+    items = parse_subject_lines(text, schemas.JINAN_CATEGORY_RULES)
+    green = [(i["side"], i["amount_cny"]) for i in items if i["notes"] == "02010300"]
+    assert green == [("buy", 71780.00), ("sell", 71780.00)]
