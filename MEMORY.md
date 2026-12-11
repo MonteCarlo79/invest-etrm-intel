@@ -1271,3 +1271,16 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - 蒙西 real-time trial (phase 1 from 2026-11; Q1 real-time offers; Q2 DA 量价) will need a nodal-writer path.
 - Sun 2026-12-13: check that the 认知 draft picked up the new 给 agent items.
 - Retry the Feishu doc export.
+
+## Session Summary, 2026-12-11
+**Worked on:** 自持/代理 ownership labels per asset (brief `work/01_trading/任务_asset-risk_自持代理标签_20261211.md`).
+**Completed:**
+- Verified book→asset mapping on RDS (17 asset books; book 25 → asset 21).
+- Migrated `rm_assets.ownership` ('owned'/'agency', CHECK) + `agency_fee_cny_yr` via run-task on asset-risk td:121 (`scripts/asset_risk/migrate_ownership.py`, one transaction, count-asserted): 5 agency (assets 2/6/7/8/10; ¥1.5M/0.75M×3/1.2M per yr = ¥4.95M), 12 owned, 0 NULL. DDL file updated; lane notes (OneDrive, untracked) updated. Pushed e1d8a49c.
+**Finding:** agency fees are NOT in `rm_settlement_items`; the 5 agency books carry the stations' full settlement (~¥544M all-history net, owners' money), so portfolio totals including books 1/3/4/8/10 overstate our P&L and omit our fee income.
+**In progress:** none.
+**Decisions made:** no default on `ownership` (new assets stay NULL until classified); 查干哈达 = owned (owner override of workbook).
+**Next session:**
+- Undecided: asset-risk book views filter/label by ownership; agency-fee booking rule (fee/12 monthly?) and start date; Market Maker owned/agency split (needs its owner's sign-off).
+- Rollback: `ALTER TABLE marketdata.rm_assets DROP COLUMN IF EXISTS ownership, DROP COLUMN IF EXISTS agency_fee_cny_yr;`
+- /tmp/mm_deploy/runtask.sh recreated this session (gone if /tmp is cleaned).
