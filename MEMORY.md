@@ -1322,3 +1322,22 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Still open: agency-fee P&L line (rule: fee/12 per month? start date? where shown — fee is NOT in `rm_settlement_items`); Market Maker owned/agency split (needs its owner's sign-off).
 - Tab renders (esp. Waterfall) were not exercised end to end in a browser — worth a glance after login.
 - `services/bess_map/headless_agent.py` has uncommitted edits from another session; leave it.
+
+## Session Summary, 2026-12-11 (work 04_investment_policy — 梁成竹 1:1 + agent knowledge files + 定远 reconciliation)
+**Worked on:** captured the 梁成竹 WeCom 1:1 (2022-09 → 2026-12) into lane notes, turned its lessons into dossier entries and agent tests, made the Feishu agents read their knowledge files live, and reconciled 定远 2026 against book 17.
+**Completed:**
+- Lane notes: 04 transcript + summary (14 给 agent items), 03 HR split, 01 trading note (定远 2025-01 + 2026-03~06 复盘 decks extracted to 01_trading/inbox/lcz_dingyuan_2026/). Test cases T017–T019.
+- 16 现场情报 entries written to vault dossiers via Hermes write_note: 蒙西, 山东, 河北南网, 青海, 安徽, 蒙东, 宁夏, 辽宁. Backups in S3 tmp/run5, tmp/run8.
+- Run 5 on td:244: T017 pass; T018 failed because province-free lessons have no home.
+- hermes v20261211-traderkb / td:245 (3a512cc5, 0e5c5bc5): the Feishu Trader reads knowledge/agents/trader.md, and the Dockerfile copies knowledge/agents/.
+- hermes v20261211-livenotes / td:246 (029e57dd): the Feishu Strategist, Quant and Trader read knowledge/agents/<agent>.md LIVE from the vault, with the image copy as fallback. Overlay 5/5; post-deploy checks pass.
+- strategist.md trimmed 32 → 14 entries (≈7.2k → 1.3k chars, under the 6k cap; 5e9d3a33). The stale 山东 0.5–0.6 spread was removed; 宁夏/辽宁/山东 notes moved to the dossiers.
+- 定远 reconciliation: book 17 double-counts discharge (上网 bill + 统推/合并 statement, 16 months) and has 5 duplicate 2025 uploads (ids 1205–1209). Corrected 2026 Jan–Sep = 2,410万 vs platform 5,159万; Mar–Jun match 梁成竹's 复盘 exactly.
+**In progress:**
+- book 17 fix: the owner has a paste-ready brief for the asset-risk session (backup, delete 1205–1209, discharge from the 上网 bill only, one charge source, recompute; acceptance table in the lane-01 note). Not started.
+- Open: 定远 2026-01 high 度电 (≈612 元/MWh), 2026-08/09 large "other" (154/185万), Oct–Nov bills not ingested.
+**Decisions made:**
+- Owner routing for 梁成竹: lane 04, with trading topics also in 01.
+- Province lessons go to dossier 现场情报; province-free lessons go to knowledge/agents/<agent>.md, read live, so Obsidian edits apply without a rebuild.
+- Trim the agent notes rather than raise the 6k cap. Strategist #18 was rewritten as "高渗透省份不能一刀切"; #17 was deleted.
+**Next session:** run the book 17 fix in asset-risk, then retest T019. Because the Feishu agents read the vault copy first, any repo edit to knowledge/agents/*.md must also reach the OneDrive vault (cloud). After an edit, probe with read_dossier("", "agents/<a>.md") on ECS; 14ce74ab was verified in sync.
