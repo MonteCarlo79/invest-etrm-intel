@@ -12,7 +12,9 @@
 --                          sell side present); before channel fee
 --   tie_gap_yuan         = (revenue − cost) − printed; non-zero = bill layout quirk, inspect
 --                          (福建 2026-03: 返还 lines coded 0302 printed under 0204)
---   volumes              = Σ volume of 01-tree top lines per side (电能量)
+--   retail_volume_mwh    = Σ volume of sell-side 01-tree top lines (电能量)
+--   wholesale_volume_mwh = bill header 结算电量 (raw_data.settled_volume_mwh — what the 交易中心
+--                          reports); falls back to Σ buy-side 01-tree top lines
 --   channel_fee_yuan     = NULL (not on bills; do not estimate)
 --   benchmark_price      = volume-weighted rm_market_benchmarks over channels, best-ranked
 --                          source per province-month (disclosure > review(_hourly) > infohub)
@@ -61,7 +63,8 @@ SELECT split_part(b.name, '-', 2)                          AS province,
        s.book_id,
        ROUND(a.rvol, 3)                                    AS retail_volume_mwh,
        ROUND(a.revenue, 2)                                 AS retail_revenue_yuan,
-       ROUND(a.wvol, 3)                                    AS wholesale_volume_mwh,
+       ROUND(COALESCE((s.raw_data->>'settled_volume_mwh')::numeric, a.wvol), 3)
+                                                           AS wholesale_volume_mwh,
        ROUND(a.cost, 2)                                    AS wholesale_cost_yuan,
        CASE WHEN a.has_sell THEN s.total_amount_cny END    AS profit_yuan,
        CASE WHEN a.has_sell
