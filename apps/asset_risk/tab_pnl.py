@@ -10,6 +10,7 @@ from libs.asset_risk.settlement.analytics import (  # noqa: F401  (re-exported f
     ASSET_CLASS_OPTIONS, CATEGORY_CN, _REVENUE_CATS, _asset_month_metric, _asset_summary,
     _days_in_months, _load_settlement_items, _portfolio_matrix, book_matches_classes,
     prefer_canonical_by,
+    OWNERSHIP_CN, OWNERSHIP_OPTIONS, book_matches_ownership,
 )
 
 from auth.rbac import get_user
@@ -24,7 +25,7 @@ def render_pnl(engine):
 
     with engine.connect() as conn:
         books = pd.read_sql(text(
-            "SELECT b.id, b.name, b.book_type, a.asset_type, a.province FROM marketdata.rm_books b "
+            "SELECT b.id, b.name, b.book_type, a.asset_type, a.province, a.ownership FROM marketdata.rm_books b "
             "LEFT JOIN marketdata.rm_assets a ON a.id = b.asset_id "
             "WHERE b.book_type = 'asset' ORDER BY b.name"  # load books live in retail-risk
         ), conn)
@@ -32,21 +33,29 @@ def render_pnl(engine):
     if books.empty:
         st.warning("No books found.")
         return
+    # agency books are the station owner's settlement — mark them in the picker
+    books["label"] = books["name"].where(books["ownership"] != "agency", books["name"] + " (代理)")
 
     # Province + asset class filters (user request 2026-08-27)
     provinces = sorted(p for p in books["province"].dropna().unique().tolist())
-    fcol1, fcol2 = st.columns(2)
+    fcol1, fcol2, fcol3 = st.columns(3)
     with fcol1:
         sel_provinces = st.multiselect("Province", provinces, default=provinces, key="pnl_prov")
     with fcol2:
         class_options = [c for c in ASSET_CLASS_OPTIONS if "load" not in c]
         sel_classes = st.multiselect("Asset class", class_options,
                                      default=class_options, key="pnl_class")
+    with fcol3:
+        # 自持 = we carry the merchant risk; 售后代交易 = agency: the settlement belongs to the
+        # station owner (our income is a fixed fee, not booked in settlement items).
+        sel_own = st.multiselect("Ownership", OWNERSHIP_OPTIONS, default=OWNERSHIP_OPTIONS,
+                                 format_func=OWNERSHIP_CN.get, key="pnl_own")
 
     all_prov_selected = len(sel_provinces) == len(provinces)
     mask = books.apply(
         lambda r: book_matches_classes(r["asset_type"], r["book_type"], sel_classes)
-        and (r["province"] in sel_provinces or (pd.isna(r["province"]) and all_prov_selected)),
+        and (r["province"] in sel_provinces or (pd.isna(r["province"]) and all_prov_selected))
+        and book_matches_ownership(None if pd.isna(r["ownership"]) else r["ownership"], sel_own),
         axis=1,
     )
     filtered_books = books[mask]
@@ -59,14 +68,14 @@ def render_pnl(engine):
     # in later sessions (user request 2026-11-16).
     pkey = pref_key("asset_risk", "pnl_books", (get_user() or {}).get("email"))
     saved_ids = {int(i) for i in load_pref(engine, pkey, [])}
-    filter_key = f"pnl_books_{len(sel_provinces)}p_{len(sel_classes)}c"
+    filter_key = f"pnl_books_{len(sel_provinces)}p_{len(sel_classes)}c_{len(sel_own)}o"
     selected_names = st.multiselect(
         "Book (select one for single view, multiple for portfolio)",
-        filtered_books["name"].tolist(),
-        default=filtered_books[filtered_books["id"].isin(saved_ids)]["name"].tolist(),
+        filtered_books["label"].tolist(),
+        default=filtered_books[filtered_books["id"].isin(saved_ids)]["label"].tolist(),
         key=filter_key,
     )
-    sel_ids = [int(i) for i in filtered_books[filtered_books["name"].isin(selected_names)]["id"]]
+    sel_ids = [int(i) for i in filtered_books[filtered_books["label"].isin(selected_names)]["id"]]
     # Books hidden by the current filters keep their saved state.
     new_saved = sorted((saved_ids - set(int(i) for i in filtered_books["id"])) | set(sel_ids))
     if new_saved != sorted(saved_ids):

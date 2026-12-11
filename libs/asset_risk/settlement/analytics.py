@@ -31,6 +31,18 @@ ASSET_CLASS_OPTIONS = ["wind", "solar", "bess", "thermal", "load",
                        "wind+bess", "wind+bess+load", "solar+bess+load"]
 
 
+OWNERSHIP_OPTIONS = ["owned", "agency"]
+OWNERSHIP_CN = {"owned": "自持", "agency": "售后代交易"}   # rm_assets.ownership (migrated 2026-12-11)
+
+
+def book_matches_ownership(ownership: str | None, sel_ownership: list[str]) -> bool:
+    """True if a book's asset ownership is selected. Unclassified (NULL — a newly added asset)
+    shows only while every option is selected, like a NULL province, so it can't silently vanish."""
+    if ownership is None:
+        return set(sel_ownership) >= set(OWNERSHIP_OPTIONS)
+    return ownership in sel_ownership
+
+
 def book_matches_classes(asset_type: str | None, book_type: str | None, sel_classes: list[str]) -> bool:
     """True if a book matches any of the selected asset classes.
 

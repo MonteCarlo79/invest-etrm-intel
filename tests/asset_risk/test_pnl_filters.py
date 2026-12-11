@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from apps.asset_risk.tab_pnl import book_matches_classes, ASSET_CLASS_OPTIONS
+from libs.asset_risk.settlement.analytics import OWNERSHIP_CN, OWNERSHIP_OPTIONS, book_matches_ownership
 
 
 def test_single_classes():
@@ -42,6 +43,22 @@ def test_solar_plus_bess_plus_load():
     assert book_matches_classes("bess", "asset", ["solar+bess+load"])
     assert book_matches_classes(None, "load", ["solar+bess+load"])
     assert not book_matches_classes("wind", "asset", ["solar+bess+load"])
+
+
+def test_ownership_filter_selects_by_label():
+    assert OWNERSHIP_OPTIONS == ["owned", "agency"]
+    assert OWNERSHIP_CN == {"owned": "自持", "agency": "售后代交易"}
+    assert book_matches_ownership("owned", ["owned"])
+    assert not book_matches_ownership("agency", ["owned"])
+    assert book_matches_ownership("agency", ["owned", "agency"])
+    assert not book_matches_ownership("owned", [])
+
+
+def test_ownership_unclassified_book_shown_only_when_all_selected():
+    # a newly added asset (ownership NULL) must not vanish under the default (both ticked)
+    assert book_matches_ownership(None, ["owned", "agency"])
+    assert not book_matches_ownership(None, ["owned"])
+    assert not book_matches_ownership(None, ["agency"])
 
 
 # --- Date-range filtering of the single-book settlement query ---
