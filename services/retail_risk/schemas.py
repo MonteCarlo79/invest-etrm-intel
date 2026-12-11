@@ -177,6 +177,16 @@ SHANGHAI_CATEGORY_RULES: list[tuple[str, str]] = [  # 上海 SHPX
     ("0211", "rule_charges"),         # 售电公司服务费
 ]
 
+GUANGDONG_CATEGORY_RULES: list[tuple[str, str]] = [  # 广东 GDPEC — synthetic codes, see invoice_guangdong
+    ("0101", "midlong_energy"),
+    ("0102", "spot_energy"),
+    ("0201", "green_premium"),
+    ("0202", "market_redistribution"),  # 分摊（分享）
+    ("0203", "market_redistribution"),  # 电能量峰谷平衡
+    ("0204", "imbalance"),            # 考核
+    ("0303", "rule_charges"),         # 批零差价回收与分享
+]
+
 PACKAGE_CLASS_TO_CONTRACT_TYPE = {
     "联动": "indexed",
     "固定": "fixed",

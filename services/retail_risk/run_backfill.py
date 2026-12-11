@@ -125,6 +125,8 @@ def run(root, provinces, kinds, dry_run: bool, echo=print) -> dict:
                 except Exception as e:                       # noqa: BLE001
                     echo(f"  !! {f.name}: {e}")
                     continue
+                if doc is None:                              # companion file, merged elsewhere
+                    continue
                 if dry_run:
                     echo(f"  {f.name}: items={len(doc.items)} total={doc.total_amount_cny}")
                     continue
