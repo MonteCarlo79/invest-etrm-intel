@@ -1309,3 +1309,16 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
    - Possible hardening: don't write ops P&L rows when traded-slot prices are NaN.
    - Exchange `md_id_cleared_energy` still stops at 12-04, so the 中标出清 rung and the ranking report lag.
    - The Mac OneDrive client keeps quitting overnight (guard.log); check it before assuming a job failed.
+
+## Session Summary, 2026-12-11 (ownership filters)
+**Worked on:** asset-risk ownership (自持/售后代交易) filters after the `rm_assets.ownership` migration.
+**Completed:**
+- Realised P&L: Ownership multiselect beside Province/Asset class (default both), agency books marked "(代理)" in the picker, NULL ownership visible only while both ticked — v119/td:122 (0e685b6a).
+- 收益瀑布: 所有权 multiselect; asset dropdown lists ticked classes, 全部资产 aggregate restricted to them — v120/td:123 (ca71811d).
+- Both verified on real RDS data via run-task (17 books: 12 owned / 5 agency; Waterfall chain has 8 BESS, 4/4; 乌海康富 not in chain). Pushed (e059b624).
+**In progress:** none.
+**Decisions made:** scope = Realised P&L + Waterfall only (not Settlement/Diagnostics/Review); default = both ticked (current behaviour, agency visibly labelled).
+**Next session:**
+- Still open: agency-fee P&L line (rule: fee/12 per month? start date? where shown — fee is NOT in `rm_settlement_items`); Market Maker owned/agency split (needs its owner's sign-off).
+- Tab renders (esp. Waterfall) were not exercised end to end in a browser — worth a glance after login.
+- `services/bess_map/headless_agent.py` has uncommitted edits from another session; leave it.
