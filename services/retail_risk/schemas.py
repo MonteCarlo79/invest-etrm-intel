@@ -187,6 +187,13 @@ GUANGDONG_CATEGORY_RULES: list[tuple[str, str]] = [  # 广东 GDPEC — syntheti
     ("0303", "rule_charges"),         # 批零差价回收与分享
 ]
 
+GUANGXI_CATEGORY_RULES: list[tuple[str, str]] = [  # 广西 SD0403 — synthetic codes, see invoice_guangxi
+    ("0102", "spot_energy"),          # 现货三部制
+    ("0103", "spot_energy"),          # 调平
+    ("0202", "market_redistribution"),
+    ("0204", "imbalance"),
+]
+
 PACKAGE_CLASS_TO_CONTRACT_TYPE = {
     "联动": "indexed",
     "固定": "fixed",

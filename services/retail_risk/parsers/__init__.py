@@ -2,7 +2,7 @@
 """Province parser registry."""
 from services.retail_risk.parsers import (
     trades_anhui, trades_jinan, trades_shandong, trades_zhejiang,
-    invoice_anhui, invoice_guangdong, invoice_jiangsu, invoice_shanghai, invoice_jinan, invoice_shandong_pdf, invoice_zhejiang,
+    invoice_anhui, invoice_guangdong, invoice_guangxi, invoice_jiangsu, invoice_shanghai, invoice_jinan, invoice_shandong_pdf, invoice_zhejiang,
     mtm_workbook, benchmark_infohub,
 )
 
@@ -28,4 +28,5 @@ INVOICE_GLOBS = {   # province -> (glob relative to root, parser)
     "上海": ("上海*/上海*结算单/*结算单*.pdf", invoice_shanghai.parse_shanghai_invoice),
     # 广东/<m>月/: main bill + 环境权益/绿电 bill; parser merges the green one (returns None for it)
     "广东": ("广东/*月/*.pdf", invoice_guangdong.parse_guangdong_invoice),
+    "广西": ("广西/*月/*SD0403_*.xlsx", invoice_guangxi.parse_guangxi_invoice),
 }
