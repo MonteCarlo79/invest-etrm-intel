@@ -53,6 +53,8 @@ COPY services/ /app/services/
 # libs/: asset-risk headless agent imports libs.asset_risk (restructure 2026-11-14)
 COPY libs/ /app/libs/
 COPY shared/ /app/shared/
+# Reviewed agent notes read by the headless Trader via shared/agent_notes.py
+COPY knowledge/agents/ /app/knowledge/agents/
 # Distilled persona profile(s) consumed by shared/persona_profile.py at runtime
 COPY skills/colleague/ /app/skills/colleague/
 
