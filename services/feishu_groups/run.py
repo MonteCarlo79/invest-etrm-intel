@@ -127,7 +127,10 @@ def group_files(st: dict) -> list[Path]:
                 names = pg.locator(r"text=/\.(xlsx|xls|docx|doc|pptx|ppt|pdf|zip|rar|csv|txt)\s*$/i")
                 for i in range(min(names.count(), 30)):
                     el = names.nth(i)
-                    b = el.bounding_box()
+                    try:
+                        b = el.bounding_box(timeout=5000)
+                    except Exception:  # noqa: BLE001 - row scrolled out / re-rendered
+                        continue
                     if not b or b["x"] < left:
                         continue
                     row = ff._row_of(el)

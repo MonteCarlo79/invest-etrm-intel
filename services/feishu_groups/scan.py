@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-GROUPS = ["资产管理部门群", "资产管理决策", "运维管理部 转商、电许、涉网试验跟踪日报"]
+GROUPS = ["资产管理部门群", "资产管理决策", "运维管理部 转商、电许、涉网试验跟踪日报", "资管交易运维产品沟通群"]
 MESSENGER = "https://envision-energy.feishu.cn/next/messenger/"
 SESSION = Path(os.environ.get("FEISHU_INGEST_HOME", Path.home() / "feishu-ingest")) / "state.json"
 STATE_DIR = Path(os.environ.get("FEISHU_SCAN_HOME", Path.home() / "feishu-scan"))
