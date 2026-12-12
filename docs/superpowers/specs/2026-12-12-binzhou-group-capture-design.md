@@ -1,6 +1,6 @@
 # 滨州储能对接群 capture — design
 
-Date: 2026-12-12 · Status: DRAFT for owner approval · Pillar 3 (trading data) · Asset: 滨州储能 (asset-risk book 16, 山东, 102 MW)
+Date: 2026-12-12 · Status: DRAFT for owner approval (three open items resolved by defaults, below) · Pillar 3 (trading data) · Asset: 滨州储能 (asset-risk book 16, 山东, 102 MW)
 
 ## Intent
 
@@ -30,7 +30,8 @@ trading book does for 蒙西. Attribution itself is a later project; this one on
   - the same day's 日前充放电填充模板.xlsx is re-posted with the bid (a default 24-hour state fill; it carries no price)
   - 12-05→12-07 bids were energy (charge −80, discharge 60/80; efficiency 94→93%); from 12-08 14:43 the bids are 调频
     (2, 10.9, 2, 1, 1 元 for 12-09…12-12).
-- **My reading of the numbers (to confirm):** 申报充电-80 / 放电60 are prices in ¥/MWh. Evidence: the market floor is
+- **Reading of the numbers (provisional; the owner could not confirm):** 申报充电-80 / 放电60 look like offers in
+  ¥/MWh. Evidence: the market floor is
   −80; the 12-08 day-ahead result charged 5.75 h at 118–356 ¥/MWh and discharged 2.75 h at 1,227–1,500 ¥/MWh
   (a price-taker pair whose 报价差 is 140). FM bids of 1 元 cleared at 1.00 in the 12-10 result.
 - **Result files** (posted by the submitter account), one unit, 滨州远凌新能源有限责任公司:
@@ -43,7 +44,12 @@ trading book does for 蒙西. Attribution itself is a later project; this one on
   | 调频市场日内出清结果.xlsx | same, intraday | ~08:28–09:00 on D | D |
 
   No file contains a date. The 24-hour state files carry no date either.
-- Submission deadline: not stated in the chat. Bids were accepted as late as 14:52 (12-08), so it is after 14:52.
+- Submission deadline: not stated in the chat, and the owner does not know it. Bids were accepted as late as 14:52
+  (12-08). Over 12-05→12-11 the last bid message of any day was at 14:43, the last 「已提交」 at 14:52, and nothing bid-like
+  was posted after 15:00.
+- 调频 results vs bids: of the four day-ahead FM results to date only 12-11 has awards (hours 3 and 11, price 1.00),
+  on the day the bid was 1元; the 2元 and 10.9元 days won nothing. This confirms the bid number is the FM offer price
+  and nothing about the deadline.
 
 ## Goals
 
@@ -63,7 +69,7 @@ trading book does for 蒙西. Attribution itself is a later project; this one on
 
 - The collector never types, sends, reacts or edits anything in Feishu. A run that cannot find a group fails loudly.
 - A bid or result is never stored under a guessed trading day. Unresolvable days are skipped and logged.
-- A message after the deadline is never applied to that day's bid.
+- A message after the cutoff is never applied to that day's bid.
 
 ## Approaches
 
@@ -94,13 +100,17 @@ row, so a re-run is idempotent. If the local log is lost, the next run re-scroll
 the whole history).
 
 **Bid parser** (pure function, per trading day D+1 from messages sent on day D):
-- sender must be in an allowlist (station operators: 高婷婷, 李菲 for now; the submitter account only confirms);
+- sender must be in an allowlist (default = the senders seen posting bids through 2026-12-11: 高婷婷, 李菲; the
+  submitter account only confirms). A first-time sender of a bid-looking message is flagged `unlisted` in the bid row
+  and in the run log, and not applied until the list is changed (the day is then re-derived);
 - `申报充电\s*(-?\d+(\.\d+)?)[，,]\s*放电\s*(\d+(\.\d+)?)` → energy charge / discharge price (¥/MWh);
 - `储能转换(效率|率)\s*(\d+(\.\d+)?)\s*%` → efficiency (%);
 - `明日申报调频` with `申报价格\s*(\d+(\.\d+)?)元` → FM price;
 - 「已提交」 from the submitter account → `submitted_at`; 「无需修改/无需更改」 → no change;
 - messages apply in time order and **merge field by field** (a message that only restates efficiency leaves the prices
-  alone); only messages up to the deadline count, later ones are stored flagged `late`;
+  alone); only messages up to the cutoff count, later ones are stored flagged `late`. The cutoff is a setting,
+  **provisionally 17:00 Beijing** (flagged `provisional` in the row): on every observed day it is equivalent to "the last
+  bid message of the day wins". When the real cutoff is learned, change the setting and re-derive from the stored messages;
 - `明日` = the Beijing calendar day after the message's send date, weekends included; a message sent 00:00–06:00 is
   applied the same way but flagged for review;
 - a field the day's messages never mention is NULL (no carry-forward from earlier days); 「无需修改/无需更改」 only
@@ -128,8 +138,9 @@ tables; keyed by `asset_code = 'binzhou'`, a standalone code (not in the 蒙西 
 - `bess_sd_da_clearing` (trading_day, slot 1–96, component total/发电/用电, mw, mwh, price, label, status, posted_at, source_file)
 - `bess_sd_intraday_plan` (trading_day, slot_time, plan_mw, posted_at, source_file)
 - `bess_sd_fm_clearing` (trading_day, stage day_ahead/intraday, hour 1–24, component, awarded, price, posted_at, source_file)
-- `bess_sd_daily_bid` (trading_day, energy_charge_price, energy_discharge_price, efficiency_pct, fm_price, submitted_at,
-  deadline_applied, effective_message_ids JSONB, messages JSONB, status)
+- `bess_sd_daily_bid` (trading_day, energy_charge_offer, energy_discharge_offer, efficiency_pct, fm_offer, submitted_at,
+  cutoff_applied, cutoff_provisional, unlisted_sender, effective_message_ids JSONB, messages JSONB). The offers are stored
+  exactly as written (¥/MWh for energy, ¥ for FM; the column names say "offer" because the bid semantics are not confirmed)
 
 A re-post of the same file for the same day replaces the earlier rows (latest `posted_at` wins).
 
