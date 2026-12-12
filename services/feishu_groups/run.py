@@ -256,6 +256,12 @@ def main() -> int:
         voice = (NOTE_DIR / "voice.md").read_text() if (NOTE_DIR / "voice.md").exists() else ""
         res = summarize(msgs, diff, files, voice)
         pf.unlink(missing_ok=True)
+        if now.hour >= 21:  # lane-01 feed covers the whole day, so it runs even with no new messages
+            try:
+                from services.feishu_groups.trading_feed import trading_feed
+                log(f"trading feed {trading_feed()}")
+            except Exception as e:  # noqa: BLE001
+                log(f"trading feed: {e}")
         if not res["summary_md"] and not files and not diff.strip():
             return 0
         added = queue_drafts(res["drafts"])
