@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from services.feishu_groups.scan import SESSION, STATE_DIR, open_group  # noqa: E402
 
-SENDABLE = {"资产管理部门群", "资产管理决策"}
+SENDABLE = {"资产管理部门群", "资产管理决策", "资管交易运维产品沟通群"}  # owner 2026-12-12: 3rd group added
 DRAFTS = STATE_DIR / "drafts.json"
 
 
