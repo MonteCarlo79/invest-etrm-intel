@@ -56,6 +56,36 @@ def open_reply(pg, msg_id: str) -> bool:
     return True
 
 
+MENTION = re.compile(r"@([^@()\n]+?) \(([\w.\-]+)\)")  # "@Ning (ning.zhang11)" -> real @-mention
+
+
+def type_text(pg, text: str) -> list[str]:
+    """Type text into the focused editor; each "@Name (handle)" becomes a real mention picked from
+    Feishu's suggestion list. Returns the handles mentioned. Raises if a mention can't be resolved."""
+    handles, pos = [], 0
+    for m in MENTION.finditer(text):
+        if text[pos:m.start()]:
+            pg.keyboard.insert_text(text[pos:m.start()])
+        handle = m.group(2)
+        pg.keyboard.type("@" + handle, delay=100)
+        opt = pg.locator(".lark-mention-box .mention-suggestion").filter(
+            has=pg.locator(".mention-suggestion_name", has_text=f"({handle})"))
+        try:
+            opt.first.wait_for(timeout=8000)
+        except Exception:  # noqa: BLE001
+            pg.keyboard.press("Escape")
+            raise RuntimeError(f"mention not found in suggestion list: {handle}")
+        opt.first.click()
+        time.sleep(0.6)
+        handles.append(handle)
+        pos = m.end()
+        if text[pos:pos + 1] == " ":  # Feishu adds a space after the mention
+            pos += 1
+    if text[pos:]:
+        pg.keyboard.insert_text(text[pos:])
+    return handles
+
+
 def clear_box(pg, box) -> None:
     """Leave no draft behind (Feishu syncs input drafts to the owner's other devices):
     empty the editor and close the quote bar."""
@@ -104,21 +134,28 @@ def main() -> int:
                     pg.screenshot(path=str(shots / f"draft{no}_noreply_{datetime.now():%Y%m%d-%H%M}.png"))
                     sys.exit(f"NOT SENT: could not open Reply on message {d.get('reply_to_id')} (use --plain to override)")
                 quoted = True
+            box.click()
+            try:
+                handles = type_text(pg, text)
+            except RuntimeError as e:
+                clear_box(pg, box)
+                sys.exit(f"NOT SENT: {e}")
+            time.sleep(1)
             if dry:
                 pg.screenshot(path=str(shots / f"draft{no}_dryrun_{datetime.now():%Y%m%d-%H%M}.png"))
                 clear_box(pg, box)
-                print(f"DRY-RUN ok: {'Reply opened on ' + d['reply_to_id'] if quoted else 'plain'} in {d['group']}; would send: {text}")
+                print(f"DRY-RUN ok: {'Reply opened on ' + d['reply_to_id'] if quoted else 'plain'} in {d['group']}; "
+                      f"mentions {handles}; would send: {text}")
                 return 0
-            box.click()
-            pg.keyboard.insert_text(text)
-            time.sleep(1)
             pg.keyboard.press("Enter")
             time.sleep(5)
             mine = pg.locator(".js-message-item.message-self").last
             got = mine.inner_text() if mine.count() else ""
             shot = shots / f"draft{no}_{datetime.now():%Y%m%d-%H%M}.png"
             pg.screenshot(path=str(shot))
-            ok = text[:20] in got.replace("\n", "") and (not quoted or "Reply to" in got or "回复" in got)
+            body = MENTION.sub("", text).strip()
+            ok = (body[:15] in got.replace("\n", "") and (not quoted or "Reply to" in got or "回复" in got)
+                  and all(mine.locator(".mention", has_text=f"({h})").count() for h in handles))
             d.update(status="sent" if ok else "unverified", sent_at=datetime.now().isoformat(timespec="minutes"),
                      sent_text=text, screenshot=str(shot))
             DRAFTS.write_text(json.dumps(drafts, ensure_ascii=False, indent=1))
