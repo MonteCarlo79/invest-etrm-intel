@@ -1356,3 +1356,8 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Held back by the owner: 2026-01 price ≈612 元/MWh (single document, looks high), 2026-08/09 large "other" (153.8 / 184.5 万, composition unknown), 2025-10/11 statements not yet ingested — need the original bills.
 - If 安徽/山东 are ever added to economics.py `_REGISTER_PROVINCE_MAP` or the bridge, apply `prefer_canonical_by` first (滨州 has 4 statement 合计 rows too).
 - Reading photographed sheets: render with pymupdf, crop the fee block at ~330 dpi, Read the PNG (OCR drops minus signs).
+
+## Session Summary, 2026-12-12 (work root session, addendum)
+**Worked on:** handing the 天机 / AI-trading items from the 12-11 chat capture to lane 06.
+**Completed:** `work/06_ai_trading/天机与AI交易_一线反馈汇总_20261212.md` (frontline AI evidence, 天机 weekly-report rebuttal, FDE org proposal, regional in-house AI tools, real-time trial, data gaps) + listed in lane 06 CLAUDE.md; cross-session message sent to work_06_aitrading, and a paste-ready version given to the owner. Paste-ready message for the asset-risk ownership 任务 also given to the owner.
+**Next session:** lane 06 revises 天机价值创造_汇报提纲 (comparison basis first); asset-risk runs the ownership 任务 (owner yes needed there).
