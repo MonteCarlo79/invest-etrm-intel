@@ -108,6 +108,12 @@ IMPORTANT: If the article excerpt is empty or very short (title-only scoring), b
   - A title clearly about 储能 (energy storage), 电力市场 (power market), 新能源 (new energy), 调频 (frequency regulation), 峰谷 (peak-valley pricing), 碳市场 (carbon market), or similar key terms should score at least 6–7.
   - Official sources (国家能源局, 中电联, 电力报, 能源局) should score at least 5 even for general articles.
 
+REGION RULES for "region_province" (it feeds province dossiers, so a wrong tag pollutes the wrong province):
+  - Use the province the article is ABOUT: where the project, market, policy or price it reports is located (e.g. a pumped-storage plant in 贵州水城 → 贵州). Never a province that is only mentioned in passing (a comparison, a supplier's home base, a company address, a site menu).
+  - Inter-provincial lines / cross-province trading (特高压, 外送, 跨省): if the article is about the line or flow as a whole (sending and receiving ends both named), use null; use one province only when the article is clearly about that single end (e.g. its receiving capacity or its market impact). Example: "金上—湖北特高压累计输送电量超百亿千瓦时" runs 西藏/四川 → 湖北 → null (never 新疆).
+  - Several provinces covered equally, or the province is unclear → null.
+  - Write the name in simplified Chinese (江苏, not 江蘇). For 内蒙古 write 蒙西 or 蒙东 (null if you cannot tell which market).
+
 Respond ONLY with valid JSON (no markdown, no code block):
 {{
   "relevance": <0-10 integer>,
@@ -974,6 +980,12 @@ IMPORTANT: If an article's excerpt is empty or very short (title-only scoring), 
   - A title clearly about 储能 (energy storage), 电力市场 (power market), 新能源 (new energy), 调频 (frequency regulation), 峰谷 (peak-valley pricing), 碳市场 (carbon market), or similar key terms should score at least 6–7.
   - Official sources (国家能源局, 中电联, 电力报, 能源局) should score at least 5 even for general articles.
 
+REGION RULES for "region_province" (it feeds province dossiers, so a wrong tag pollutes the wrong province):
+  - Use the province the article is ABOUT: where the project, market, policy or price it reports is located (e.g. a pumped-storage plant in 贵州水城 → 贵州). Never a province that is only mentioned in passing (a comparison, a supplier's home base, a company address, a site menu).
+  - Inter-provincial lines / cross-province trading (特高压, 外送, 跨省): if the article is about the line or flow as a whole (sending and receiving ends both named), use null; use one province only when the article is clearly about that single end (e.g. its receiving capacity or its market impact). Example: "金上—湖北特高压累计输送电量超百亿千瓦时" runs 西藏/四川 → 湖北 → null (never 新疆).
+  - Several provinces covered equally, or the province is unclear → null.
+  - Write the name in simplified Chinese (江苏, not 江蘇). For 内蒙古 write 蒙西 or 蒙东 (null if you cannot tell which market).
+
 Respond ONLY with a valid JSON array of exactly {n} objects, in the same order as the articles above (no markdown, no code block):
 [
   {{
@@ -1559,6 +1571,8 @@ def screen_news_sources(
                     "summary": ai_result.get("summary"),
                     "published_at": art.get("published_at"),
                     "is_new": is_new,
+                    "doc_id": doc_id,
+                    "region_province": ai_result.get("region_province"),
                 })
                 if is_new:
                     total_ingested += 1
@@ -1587,6 +1601,14 @@ def screen_news_sources(
                                             "本次公众号来源已跳过；网站来源不受影响。若连续多日出现，需要更换采集通道。")
         except Exception:
             pass
+
+    # 7. Province dossier fast path: new high-relevance articles → same-day draft (draft only).
+    if api_key:
+        try:
+            from services.hermes.province_dossier import trigger_from_news
+            trigger_from_news(all_results, pg_url, api_key, feishu, owner_open_id)
+        except Exception as exc:
+            logger.warning("dossier trigger failed: %s", exc)
 
     summary = {
         "total_discovered": len(all_results),

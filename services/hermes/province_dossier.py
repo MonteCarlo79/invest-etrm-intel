@@ -294,23 +294,38 @@ def _dossier_updated(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-def new_kb_docs(province: str, since: str, pg_url: str) -> list[tuple]:
-    """Active KB documents about `province` created after `since` (YYYY-MM-DD): (id, title, created date)."""
+def new_kb_docs(province: str, since: str, pg_url: str, after_ts: str | None = None) -> list[tuple]:
+    """Active KB documents about `province` created after `since` (YYYY-MM-DD): (id, title, created date).
+    after_ts (ISO timestamp) additionally requires created_at later than that moment."""
     import psycopg2
     like = f"%{province}%"
+    extra = " AND created_at > %s::timestamptz" if after_ts else ""
+    args = (since, province, like, like, like) + ((after_ts,) if after_ts else ())
     with psycopg2.connect(pg_url, options="-c statement_timeout=20000") as c, c.cursor() as cur:
-        cur.execute("""SELECT id, coalesce(title, file_name), created_at::date FROM staging.spot_knowledge_docs
+        cur.execute(f"""SELECT id, coalesce(title, file_name), created_at::date FROM staging.spot_knowledge_docs
                        WHERE active AND created_at > %s::date + 1
                          AND (province = %s OR title ILIKE %s OR file_name ILIKE %s OR source_name ILIKE %s)
-                         AND coalesce(title, file_name) NOT LIKE '%%归档%%'
-                       ORDER BY created_at LIMIT 40""",
-                    (since, province, like, like, like))
+                         AND coalesce(title, file_name) NOT LIKE '%%归档%%'{extra}
+                       ORDER BY created_at LIMIT 40""", args)
         return cur.fetchall()
 
 
-def new_doc_excerpts(docs: list[tuple], pg_url: str, max_chars: int = 16000) -> str:
-    """Text of the new documents (first chunks of each), headed by title and intake date."""
+def kb_docs_by_id(ids, pg_url: str) -> list[tuple]:
+    """(id, title, created date) of the active KB documents with these ids (news fast path: must-cite docs)."""
     import psycopg2
+    if not ids:
+        return []
+    with psycopg2.connect(pg_url, options="-c statement_timeout=20000") as c, c.cursor() as cur:
+        cur.execute("""SELECT id, coalesce(title, file_name), created_at::date FROM staging.spot_knowledge_docs
+                       WHERE active AND id = ANY(%s) ORDER BY created_at""", (list(ids),))
+        return cur.fetchall()
+
+
+def new_doc_excerpts(docs: list[tuple], pg_url: str, max_chars: int = 16000, must_ids=None) -> str:
+    """Text of the new documents (first chunks of each), headed by [#id], title and intake date.
+    Documents in must_ids are marked 【必引】 (the draft must cite them)."""
+    import psycopg2
+    must_ids = must_ids or set()
     per_doc = max(1500, max_chars // max(1, len(docs)))
     parts = []
     with psycopg2.connect(pg_url, options="-c statement_timeout=20000") as c, c.cursor() as cur:
@@ -319,7 +334,8 @@ def new_doc_excerpts(docs: list[tuple], pg_url: str, max_chars: int = 16000) -> 
                            ORDER BY page_no NULLS FIRST, chunk_index LIMIT 12""", (doc_id,))
             text = re.sub(r"\s+", " ", " ".join(r[0] or "" for r in cur.fetchall())).strip()
             if text:
-                parts.append(f"### 《{(title or '')[:80]}》（入库 {created}）\n{text[:per_doc]}")
+                mark = "【必引】" if doc_id in must_ids else ""
+                parts.append(f"### [#{doc_id}]{mark}《{(title or '')[:80]}》（入库 {created}）\n{text[:per_doc]}")
     out = "\n\n".join(parts)
     return out[:max_chars]
 
@@ -336,6 +352,7 @@ _CHANGE_TOOL = {
                 "action": {"type": "string", "enum": ["add", "replace"]},
                 "old_bullet": {"type": "string", "description": "replace 时：档案中被取代的要点原文（不含开头的「- 」），逐字复制"},
                 "new_bullet": {"type": "string", "description": "新要点，末尾注明来源：（《文档名》，入库 YYYY-MM-DD）"},
+                "source_doc_id": {"type": "integer", "description": "该要点主要依据的资料编号（资料标题前的 #数字）"},
             },
             "required": ["qid", "action", "new_bullet"],
         }}},
@@ -348,7 +365,9 @@ _CHANGE_SYSTEM = """你在维护{prov}的电力市场档案。下面先给出现
 - add：在对应主题 Q1–Q16 下新增一条要点；
 - replace：新资料明确更新或推翻了档案某条要点时，给出被取代要点的逐字原文与新要点。
 规则：只写新资料中明确出现的事实，数字照抄不推算；档案已有的内容不要重复、不要改写措辞；
-每条新要点末尾注明来源（《文档名》，入库 日期）；新资料没有带来新事实时提交空列表。"""
+每条新要点末尾注明来源（《文档名》，入库 日期），并用 source_doc_id 填写依据资料的编号（标题前的 #数字）；
+标注【必引】的资料必须被引用：只要其中有档案尚未包含的事实，就至少提交一条依据它的要点；
+新资料没有带来新事实时提交空列表。"""
 
 
 def propose_changes(live: str, excerpts: str, province: str, api_key: str) -> list[dict]:
@@ -469,13 +488,54 @@ def _with_snapshot(text: str, snapshot: str, stamp: str) -> str:
     return re.sub(r"^updated:\s*\S+\s*$", f"updated: {stamp}", text, count=1, flags=re.M)
 
 
-def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False) -> str:
+def _parse_draft_built(text: str):
+    """Build time stamped into a draft's frontmatter (draft_built: ISO), or None."""
+    m = re.search(r"^draft_built:\s*(\S+)\s*$", text or "", re.M)
+    try:
+        return datetime.fromisoformat(m.group(1)) if m else None
+    except ValueError:
+        return None
+
+
+def _stamp_draft_built(text: str, now: datetime) -> str:
+    line = f"draft_built: {now.isoformat(timespec='seconds')}"
+    if re.search(r"^draft_built:.*$", text, re.M):
+        return re.sub(r"^draft_built:.*$", line, text, count=1, flags=re.M)
+    return re.sub(r"^(updated:.*)$", lambda m: m.group(1) + "\n" + line, text, count=1, flags=re.M)
+
+
+def strip_draft_meta(text: str) -> str:
+    """Draft-only frontmatter (draft_built) must not leak into the live dossier on 采纳."""
+    return re.sub(r"^draft_built:.*\n", "", text, flags=re.M)
+
+
+def _latest_draft_built(province: str):
+    """(file name, build time) of the newest draft of `province` that carries a draft_built stamp, else None."""
+    try:
+        client, root = _vault()
+        if client is None:
+            return None
+        names = sorted(i["name"] for i in client.list_items(f"{root}/{AREA}/_drafts")
+                       if "folder" not in i and i["name"].startswith(province + "-"))
+        if not names:
+            return None
+        built = _parse_draft_built(read_dossier(province, f"{AREA}/_drafts/{names[-1]}"))
+        return (names[-1], built) if built else None
+    except Exception:
+        return None
+
+
+def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False, must_cite_doc_ids=None) -> str:
     """First build writes the dossier. With only_if_new (weekly job) an existing dossier gets an
     INCREMENTAL draft: only the new KB documents since `updated` are read, the model proposes
     add/replace changes, and they are applied to the live text (marked 🆕) — everything else stays
-    verbatim so the owner sees exactly what is new. No new docs / no new facts → no draft."""
+    verbatim so the owner sees exactly what is new. No new docs / no new facts → no draft.
+    The weekly run also skips a province whose newest draft is already built and has no later documents.
+    must_cite_doc_ids (news fast path): these KB documents are always read (first, marked 【必引】) even
+    when nothing else is new, and the draft is asked to cite them; the result reports how many were cited."""
     current = read_dossier(province)
-    stamp = datetime.now(_CST).strftime("%Y-%m-%d")
+    now = datetime.now(_CST)
+    stamp = now.strftime("%Y-%m-%d")
     if only_if_new and not current:
         # Weekly mode never writes the live note: an empty read is far more likely a transient
         # OneDrive failure than a missing dossier (贵州 was overwritten this way on 2026-12-08).
@@ -483,18 +543,34 @@ def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False)
     if current and only_if_new:
         since = _dossier_updated(current) or "2000-01-01"
         docs = new_kb_docs(province, since, pg_url)
-        if not docs:
-            return f"{province}：自 {since} 无新资料，跳过"
-        excerpts = new_doc_excerpts(docs, pg_url)
+        must = kb_docs_by_id(must_cite_doc_ids, pg_url) if must_cite_doc_ids else []
+        if must:
+            seen = {d[0] for d in must}
+            docs = must + [d for d in docs if d[0] not in seen]
+        else:
+            if not docs:
+                return f"{province}：自 {since} 无新资料，跳过"
+            latest = _latest_draft_built(province)
+            if latest and not new_kb_docs(province, since, pg_url, after_ts=latest[1].isoformat()):
+                return f"{province}：已有草稿 {latest[0]} 且无更晚资料，跳过"
+        must_ids = {d[0] for d in must}
+        excerpts = new_doc_excerpts(docs, pg_url, **({"must_ids": must_ids} if must_ids else {}))
         changes = flag_unverified_numbers(normalise_changes(propose_changes(current, excerpts, province, api_key)), excerpts)
         draft, n = apply_changes(current, changes)
         if n == 0:
             return f"{province}：新资料 {len(docs)} 篇未带来新事实（提议 {len(changes)} 条，应用 0 条），未生成草稿"
-        draft = _with_snapshot(draft, data_snapshot(province, pg_url), stamp)
+        cited_note = ""
+        if must_ids:
+            cited = {int(c["source_doc_id"]) for c in changes if str(c.get("source_doc_id") or "").isdigit()} & must_ids
+            for d in must:
+                if d[0] not in cited:
+                    logger.warning("dossier %s: must-cite doc #%s 《%s》 not cited by any change", province, d[0], d[1])
+            cited_note = f"（必引 {len(cited)}/{len(must_ids)} 已引用）"
+        draft = _stamp_draft_built(_with_snapshot(draft, data_snapshot(province, pg_url), stamp), now)
         if not write_note(f"{AREA}/_drafts/{province}-{stamp}.md", draft):
             return f"{province}：⚠️ 草稿写入失败（OneDrive 不可用）"
         return (f"{province}：增量草稿 {n} 处更新（新资料 {len(docs)} 篇）→ knowledge/{AREA}/_drafts/{province}-{stamp}.md"
-                f"（🆕 标出新增/修改，回复「采纳 {province}」生效）")
+                f"（🆕 标出新增/修改，回复「采纳 {province}」生效）{cited_note}")
     text = carry_field_intel(current, build_dossier(province, pg_url, api_key))
     if not current:
         if not write_note(f"{AREA}/{province}.md", text):
@@ -504,6 +580,63 @@ def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False)
     if not write_note(f"{AREA}/_drafts/{province}-{stamp}.md", text):
         return f"{province}：⚠️ 草稿写入失败（OneDrive 不可用）"
     return f"{province}：新草稿（全量重建）knowledge/{AREA}/_drafts/{province}-{stamp}.md（回复「采纳 {province}」生效）"
+
+
+# ── News fast path ─────────────────────────────────────────────────────────────
+MAX_TRIGGER_PROVINCES = 8   # per screener run; the rest wait for the Sunday job
+_TRAD = {"江蘇": "江苏", "貴州": "贵州", "廣東": "广东", "廣西": "广西", "雲南": "云南", "陝西": "陕西", "遼寧": "辽宁",
+         "寧夏": "宁夏", "甘肅": "甘肃", "山東": "山东", "黑龍江": "黑龙江"}   # spellings seen in region_province
+
+
+def _norm_province(p: str | None) -> str | None:
+    return dossier_name(_TRAD.get((p or "").strip(), (p or "").strip()))
+
+
+def trigger_from_news(items: list[dict], pg_url: str, api_key: str, feishu=None, owner_open_id: str = "",
+                      min_relevance: int = 8) -> dict:
+    """Daily news screener → province dossier DRAFT the same day. `items` = this run's results
+    ({doc_id, title, relevance, region_province, is_new}). A NEW article with relevance >= min_relevance and
+    a dossier province triggers one incremental draft for that province (same-run triggers are batched;
+    the doc ids are must-cite context). A province whose newest draft was already built today is skipped.
+    Only provinces/_drafts/ is written — adoption stays 「采纳 <省>」. One Feishu text per rebuilt province."""
+    groups: dict[str, list[tuple[int, str]]] = {}
+    for it in items:
+        if not it.get("is_new") or (it.get("relevance") or 0) < min_relevance or not it.get("doc_id"):
+            continue
+        prov = _norm_province(it.get("region_province"))
+        if prov:
+            groups.setdefault(prov, []).append((int(it["doc_id"]), it.get("title") or ""))
+    stats = {"triggers": sum(len(v) for v in groups.values()), "provinces": len(groups), "refresh_calls": 0,
+             "rebuilds": 0, "skipped_today": 0, "deferred": 0, "errors": 0}
+    today = datetime.now(_CST).date()
+    for n, (prov, docs) in enumerate(groups.items()):
+        if n >= MAX_TRIGGER_PROVINCES:
+            stats["deferred"] += 1
+            continue
+        latest = _latest_draft_built(prov)
+        if latest and latest[1].astimezone(_CST).date() == today:
+            stats["skipped_today"] += 1
+            logger.info("dossier_trigger: %s already drafted today (%s) — merged into the next run", prov, latest[0])
+            continue
+        try:
+            stats["refresh_calls"] += 1
+            msg = refresh(prov, pg_url, api_key, only_if_new=True, must_cite_doc_ids=[d for d, _ in docs])
+        except Exception as e:  # one province failing must not stop the others
+            stats["errors"] += 1
+            logger.warning("dossier_trigger: %s failed: %s", prov, e)
+            continue
+        logger.info("dossier_trigger: %s", msg)
+        if "增量草稿" in msg and "⚠️" not in msg:
+            stats["rebuilds"] += 1
+            titles = [t for _, t in docs if t]
+            shown = "；".join(titles[:3]) + (f" 等{len(titles)}篇" if len(titles) > 3 else "")
+            if feishu and owner_open_id:
+                try:
+                    feishu.send_text(owner_open_id, f"📁 {prov}档案草稿已更新（含：{shown}）— 回复 采纳 {prov}")
+                except Exception as e:
+                    logger.warning("dossier_trigger: feishu notify failed: %s", e)
+    logger.info("dossier_trigger: date=%s %s (Sonnet calls=%d)", today, stats, stats["refresh_calls"])
+    return stats
 
 
 def adopt(text: str) -> str | None:
@@ -529,7 +662,7 @@ def adopt(text: str) -> str | None:
     old = read_dossier(prov)
     if old:
         write_note(f"{AREA}/_archive/{prov}-{stamp}.md", old)
-    new = strip_new_markers(carry_field_intel(old, read_dossier(prov, f"{AREA}/_drafts/{drafts[-1]}")))
+    new = strip_draft_meta(strip_new_markers(carry_field_intel(old, read_dossier(prov, f"{AREA}/_drafts/{drafts[-1]}"))))
     if not new or not write_note(f"{AREA}/{prov}.md", new):
         return f"⚠️ 读取或写入草稿 {drafts[-1]} 失败，档案未改动。"
     _CACHE.pop(prov, None)
