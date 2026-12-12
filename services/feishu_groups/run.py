@@ -179,8 +179,12 @@ def queue_drafts(new: list[dict]) -> list[dict]:
     f = STATE_DIR / "drafts.json"
     allq = json.loads(f.read_text()) if f.exists() else []
     n = max((d["no"] for d in allq), default=0)
+    from services.feishu_groups.send import SENDABLE
     added = []
     for d in new:
+        if d.get("group") not in SENDABLE:  # scan-only groups: no drafts
+            log(f"draft dropped (group not sendable): {d.get('group')}")
+            continue
         n += 1
         added.append(dict(d, no=n, status="pending", created=datetime.now().isoformat(timespec="minutes")))
     allq += added
