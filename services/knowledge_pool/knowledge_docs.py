@@ -806,6 +806,41 @@ def _is_challenge_page(html: str) -> bool:
     return any(m in head for m in _BOT_CHALLENGE_MARKERS)
 
 
+def url_doc_tags(title: str, text: str, api_key: Optional[str]) -> dict:
+    """province + ai_summary for a KB doc ingested from a link (register_url; backfill script).
+
+    province: the title names exactly one province → that one; several → None (multi-province docs stay
+    untagged, the convention for news region_province); none → the province the news-screener's Haiku scoring
+    says the body is about (None for national/unclear). ai_summary: that same Haiku call (no new model or
+    prompt). Without an api_key, or if the call fails, only the title rule applies and ai_summary is None.
+    """
+    from services.hermes.research_prep import PROVINCES
+
+    def named(s: str) -> list[str]:
+        hits = [p for p in PROVINCES if p in (s or "")]
+        if "内蒙古" in hits and ("蒙西" in hits or "蒙东" in hits):
+            hits.remove("内蒙古")                                              # 内蒙古（蒙西） → 蒙西
+        return [p for p in hits if not any(p != q and p in q for q in hits)]   # 河北 inside 河北南网 counts once
+
+    in_title = named(title)
+    scored: dict = {}
+    if api_key:
+        try:
+            from services.hermes.news_screener import _score_article
+            scored = _score_article(title, text[:4000], api_key) or {}
+        except Exception as exc:
+            logger.warning("url_doc_tags: Haiku scoring failed for %r: %s", (title or "")[:60], exc)
+    if len(in_title) == 1:
+        province = in_title[0]
+    elif in_title:
+        province = None
+    else:
+        body = named(str(scored.get("region_province") or ""))
+        province = body[0] if len(body) == 1 else None
+    summary = scored.get("summary")
+    return {"province": province, "ai_summary": summary.strip() if isinstance(summary, str) and summary.strip() else None}
+
+
 def register_url(
     url: str,
     api_key: Optional[str] = None,
@@ -906,6 +941,20 @@ def register_url(
                     inserts,
                 )
         conn.commit()
+
+    # province / summary tags (best-effort: a failure must not lose the ingested doc)
+    try:
+        tags = url_doc_tags(title, text, api_key)
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """UPDATE staging.spot_knowledge_docs
+                       SET province = %s, region_province = %s, ai_summary = %s WHERE id = %s""",
+                    (tags["province"], tags["province"], tags["ai_summary"], doc_id),
+                )
+            conn.commit()
+    except Exception as exc:
+        logger.warning("register_url: tagging doc %s failed: %s", doc_id, exc)
 
     return doc_id, True, category
 
