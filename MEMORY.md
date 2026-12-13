@@ -1361,3 +1361,19 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 **Worked on:** handing the 天机 / AI-trading items from the 12-11 chat capture to lane 06.
 **Completed:** `work/06_ai_trading/天机与AI交易_一线反馈汇总_20261212.md` (frontline AI evidence, 天机 weekly-report rebuttal, FDE org proposal, regional in-house AI tools, real-time trial, data gaps) + listed in lane 06 CLAUDE.md; cross-session message sent to work_06_aitrading, and a paste-ready version given to the owner. Paste-ready message for the asset-risk ownership 任务 also given to the owner.
 **Next session:** lane 06 revises 天机价值创造_汇报提纲 (comparison basis first); asset-risk runs the ownership 任务 (owner yes needed there).
+
+## Session Summary, 2026-12-12 — news → province-dossier fast path, region_province tagging
+**Worked on:** Brief from the lane-04 session: get high-relevance Hermes news into the vault the same day (instead of waiting for Sunday) and stop province mis-tagging.
+**Completed:**
+- **Fast path LIVE** (7d39b62e; hermes v20261212-newsdossier/td:247): `province_dossier.trigger_from_news` called from `news_screener.screen_news_sources` after the digest. New article + relevance ≥ 8 + dossier province → one incremental draft (provinces/_drafts/ only, never live), must-cite doc ids (`[#id]` + 【必引】 in excerpts, `source_doc_id` in the tool schema, result shows 「必引 k/m 已引用」), batched per run, one rebuild per province per day via the newest draft's `draft_built` stamp (no DB table), max 8 provinces/run, Feishu 「📁 <省>档案草稿已更新（含：…）— 回复 采纳 <省>」, log `dossier_trigger: date=… (Sonnet calls=N)`. Sunday job skips a province whose newest draft has no later docs; 采纳 strips draft_built.
+- **Tagging:** REGION RULES in both scoring prompts (ABOUT not mentioned; inter-provincial → null; simplified names; 内蒙古 → 蒙西/蒙东). Verified on ECS read-only: 11914 → null 6/6, 11824 → 新疆 3/3, no real regressions on 28 recent articles.
+- **DB:** staging.spot_knowledge_docs id 11914 region_province 新疆 → NULL (1 row, owner yes). **Push + deploy** with owner yes; production rehearsal on doc 11824 (writes captured, no Feishu) produced a correct draft.
+**In progress:**
+- First live check: 2026-12-13 14:00 CST screener run (`dossier_trigger:` line) and the 19:00 Sunday job. Not retroactive: docs ingested before the deploy (11824) only reach the vault via Sunday.
+**Decisions made:**
+- The vault draft file is the per-day ledger (frontmatter `draft_built`) rather than a new DB table (no schema change).
+- Parse-failure fragility in `_score_article` (unescaped quotes in the Chinese summary → relevance None → no tag/trigger, ≈4–15% of scores) was reported, NOT fixed (outside the brief).
+**Next session:**
+- Read the 12-13 14:00 run log for `dossier_trigger:` and confirm Sunday's 19:00 draft run; owner may ask for an immediate 新疆 draft (writes one draft + one Feishu message).
+- Decide on the scorer JSON-parse fix (one prompt line or tolerant parse). 11914's region_bucket is still 西北.
+- zsh trap: use `${C}:path` (or bash scripts with `[ -s ]` guards) in builds; ECR keep-5 will reap v20261209-dossiertool (unreferenced).
