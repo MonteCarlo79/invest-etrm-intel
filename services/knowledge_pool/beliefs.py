@@ -52,7 +52,7 @@ _PROMPT = (
     "页面只能从允许列表中选；已有认知页中已有的内容不要重复；与已有内容冲突时 tag 用“矛盾”，"
     "补充/改写已有结论用“修订”，全新结论用“新增”。confidence 用 高|中|低。\n"
     "最多 {max_items} 条，按重要性排序；每条 statement 不超过 80 字；report 每类最多 5 条。\n"
-    "只输出 JSON，不要代码块：\n"
+    "用 submit_beliefs 工具提交，结构如下：\n"
     '{{"items":[{{"statement":"","confidence":"高|中|低","page":"省份-山东","tag":"新增|修订|矛盾",'
     '"insight_ids":[1]}}],"report":{{"unsure":[],"proposed_rules":[],"useless_sources":[]}}}}\n'
     "report.unsure：你拿不准、需要主人判断的问题；proposed_rules：建议新增的整理规则；"
@@ -94,6 +94,40 @@ def _existing_pages(client, provinces: list[str]) -> dict[str, str]:
         except Exception:
             continue  # missing/unreadable page: skip, not fatal
     return out
+
+
+_STRS = {"type": "array", "items": {"type": "string"}}
+_TOOL = {
+    "name": "submit_beliefs",
+    "description": "提交本周认知条目和整理报告",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "items": {"type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "statement": {"type": "string"},
+                    "confidence": {"type": "string", "enum": ["高", "中", "低"]},
+                    "page": {"type": "string"},
+                    "tag": {"type": "string", "enum": list(_TAGS)},
+                    "insight_ids": {"type": "array", "items": {"type": "integer"}},
+                },
+                "required": ["statement", "confidence", "page", "tag", "insight_ids"],
+            }},
+            "report": {"type": "object", "properties": {
+                "unsure": _STRS, "proposed_rules": _STRS, "useless_sources": _STRS}},
+        },
+        "required": ["items", "report"],
+    },
+}
+
+
+def _tool_payload(resp) -> dict:
+    """Forced tool call → structured args (quotes in Chinese text can't break it); text reply → JSON parse."""
+    for block in resp.content:
+        if getattr(block, "type", None) == "tool_use" and isinstance(getattr(block, "input", None), dict):
+            return block.input
+    return _parse_json("".join(getattr(b, "text", "") for b in resp.content))
 
 
 def _parse_json(text: str) -> dict:
@@ -208,11 +242,13 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
                 insights="\n".join(f"[{i['id']}] ({i['type']}/{i['province'] or '全国'}/{i['confidence']}) "
                                    f"{i['text']}" for i in insights.values()))
             resp = client.messages.create(model=MODEL, max_tokens=MAX_TOKENS,
+                                          tools=[_TOOL],
+                                          tool_choice={"type": "tool", "name": "submit_beliefs"},
                                           messages=[{"role": "user", "content": prompt}])
             if getattr(resp, "stop_reason", None) == "max_tokens":
                 res["error"] = "LLM 输出被截断（max_tokens）"
                 return res
-            data = _parse_json(resp.content[0].text)
+            data = _tool_payload(resp)
             raw_items = data.get("items") if isinstance(data.get("items"), list) else []
             llm_rep = data.get("report") if isinstance(data.get("report"), dict) else {}
 

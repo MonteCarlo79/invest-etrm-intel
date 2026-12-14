@@ -250,3 +250,35 @@ def test_dedup_db_failure_falls_back_to_scoring():
         ns._apply_ai_scoring(arts, "test-key", pg_url="postgres://x")
 
     assert arts[0]["ai_result"]["relevance"] == 6
+
+
+# ── forced tool output (2026-12-14): quotes inside Chinese summaries can't break parsing ──
+
+def _tool_msg(name: str, payload: dict):
+    m = MagicMock()
+    m.content = [MagicMock(type="tool_use", input=payload)]
+    m.content[0].name = name
+    return m
+
+
+def test_batch_uses_forced_tool_and_reads_structured_scores():
+    arts = [_article(f"储能行业新闻{i}") for i in range(2)]
+    scores = [_result(6), _result(7)]
+    scores[0]["summary"] = '国家能源局发布"十五五"新型储能规划'      # raw quotes: fatal for free-text JSON
+    client = MagicMock()
+    client.messages.create.side_effect = [_tool_msg("submit_scores", {"scores": scores})]
+    with patch("shared.anthropic_client.make_client", return_value=client):
+        ns._apply_ai_scoring(arts, "test-key")
+    kw = client.messages.create.call_args.kwargs
+    assert kw["tool_choice"] == {"type": "tool", "name": "submit_scores"}
+    assert [a["ai_result"]["relevance"] for a in arts] == [6, 7]
+    assert arts[0]["ai_result"]["summary"] == '国家能源局发布"十五五"新型储能规划'
+
+
+def test_single_article_uses_forced_tool():
+    client = MagicMock()
+    client.messages.create.return_value = _tool_msg("submit_score", _result(8))
+    with patch("shared.anthropic_client.make_client", return_value=client):
+        out = ns._score_article("储能政策", "正文", "test-key")
+    assert client.messages.create.call_args.kwargs["tool_choice"] == {"type": "tool", "name": "submit_score"}
+    assert out["relevance"] == 8 and out["summary"] == "摘要8"

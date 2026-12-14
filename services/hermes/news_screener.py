@@ -49,7 +49,7 @@ def _scoring_calibration() -> str:
             "\n\nADDITIONAL CALIBRATION — the desk head's investment judgment; apply it "
             "when setting `relevance` (raise scores for items touching his priority "
             "themes; discount hype that violates his red lines):\n" + judgment
-            + "\n\nRemember: respond ONLY with valid JSON as specified above."
+            + "\n\nRemember: submit the result through the tool, with the fields specified above."
         )
 
     return _load()
@@ -114,7 +114,7 @@ REGION RULES for "region_province" (it feeds province dossiers, so a wrong tag p
   - Several provinces covered equally, or the province is unclear → null.
   - Write the name in simplified Chinese (江苏, not 江蘇). For 内蒙古 write 蒙西 or 蒙东 (null if you cannot tell which market).
 
-Respond ONLY with valid JSON (no markdown, no code block):
+Submit the result through the submit_score tool, with these fields:
 {{
   "relevance": <0-10 integer>,
   "region_bucket": "<华北|华东|华南|西北|西南|东北|全国>",
@@ -913,6 +913,33 @@ def _synthesize_digest(articles: list[dict], api_key: str) -> str:
         return ""
 
 
+_SCORE_ITEM = {
+    "type": "object",
+    "properties": {
+        "relevance": {"type": "integer", "minimum": 0, "maximum": 10},
+        "region_bucket": {"type": "string", "enum": ["华北", "华东", "华南", "西北", "西南", "东北", "全国"]},
+        "region_province": {"type": ["string", "null"]},
+        "category": {"type": "string",
+                     "enum": ["policy", "market_rules", "market_analytics", "technology", "industry_news", "other"]},
+        "summary": {"type": "string"},
+    },
+    "required": ["relevance", "region_bucket", "region_province", "category", "summary"],
+}
+_SCORE_TOOL = {"name": "submit_score", "description": "Submit the relevance score and metadata for the article",
+               "input_schema": _SCORE_ITEM}
+_BATCH_SCORE_TOOL = {"name": "submit_scores", "description": "Submit one score object per article, in order",
+                     "input_schema": {"type": "object", "required": ["scores"],
+                                      "properties": {"scores": {"type": "array", "items": _SCORE_ITEM}}}}
+
+
+def _tool_input(msg) -> Optional[dict]:
+    """Structured args of a forced tool call (immune to unescaped quotes in Chinese text); None if absent."""
+    for block in getattr(msg, "content", None) or []:
+        if getattr(block, "type", None) == "tool_use" and isinstance(getattr(block, "input", None), dict):
+            return block.input
+    return None
+
+
 def _score_article(title: str, body: str, api_key: str) -> dict:
     """
     Call Claude Haiku to score relevance and extract metadata.
@@ -926,8 +953,13 @@ def _score_article(title: str, body: str, api_key: str) -> dict:
         msg = client.messages.create(
             model="claude-haiku-4-5",  # text-only simple task → Haiku 4.5 (Bedrock verified 2026-11-11)
             max_tokens=512,
+            tools=[_SCORE_TOOL],
+            tool_choice={"type": "tool", "name": "submit_score"},
             messages=[{"role": "user", "content": prompt}],
         )
+        data = _tool_input(msg)
+        if data is not None:
+            return data
         text = msg.content[0].text.strip()
         # Strip markdown code fences if present
         text = re.sub(r"^```[a-z]*\n?", "", text)
@@ -986,7 +1018,7 @@ REGION RULES for "region_province" (it feeds province dossiers, so a wrong tag p
   - Several provinces covered equally, or the province is unclear → null.
   - Write the name in simplified Chinese (江苏, not 江蘇). For 内蒙古 write 蒙西 or 蒙东 (null if you cannot tell which market).
 
-Respond ONLY with a valid JSON array of exactly {n} objects, in the same order as the articles above (no markdown, no code block):
+Submit the result through the submit_scores tool: "scores" is a list of exactly {n} objects, in the same order as the articles above:
 [
   {{
     "relevance": <0-10 integer>,
@@ -1043,18 +1075,25 @@ def _score_articles_batch(articles: list[dict], api_key: str) -> list[dict]:
         prompt = _BATCH_AI_PROMPT.format(n=len(chunk), blocks=blocks) + _scoring_calibration()
 
         parsed: Optional[list] = None
+        text = ""
         for attempt in (1, 2):
             try:
                 msg = client.messages.create(
                     model="claude-haiku-4-5",  # text-only simple task → Haiku 4.5 (Bedrock verified 2026-11-11)
                     max_tokens=max(512, 600 * len(chunk)),
+                    tools=[_BATCH_SCORE_TOOL],
+                    tool_choice={"type": "tool", "name": "submit_scores"},
                     messages=[{"role": "user", "content": prompt}],
                 )
-                text = msg.content[0].text.strip()
-                # Strip markdown code fences if present
-                text = re.sub(r"^```[a-z]*\n?", "", text)
-                text = re.sub(r"\n?```$", "", text)
-                data = json.loads(text)
+                tool_in = _tool_input(msg)
+                if tool_in is not None:
+                    data = tool_in.get("scores")
+                else:
+                    text = msg.content[0].text.strip()
+                    # Strip markdown code fences if present
+                    text = re.sub(r"^```[a-z]*\n?", "", text)
+                    text = re.sub(r"\n?```$", "", text)
+                    data = json.loads(text)
                 if (
                     isinstance(data, list)
                     and len(data) == len(chunk)

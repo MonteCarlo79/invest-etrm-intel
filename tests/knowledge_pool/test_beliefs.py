@@ -646,3 +646,31 @@ def test_move_item_existing_destination_uses_its_id(monkeypatch):
     url, body = patched[0]
     assert "?@microsoft.graph.conflictBehavior=rename" in url and "%40" not in url
     assert body == {"parentReference": {"id": "ARCH"}}
+
+
+class ToolLLM(FakeLLM):
+    """Returns a submit_beliefs tool_use block (structured args), the way the API answers a forced tool call."""
+    def _create(self, **kw):
+        self.calls.append(kw)
+        return SimpleNamespace(stop_reason="tool_use",
+                               content=[SimpleNamespace(type="tool_use", name="submit_beliefs", input=self.payload)])
+
+
+def test_forced_tool_call_survives_chinese_quotes(env):
+    """2026-12-13 W50 draft died on JSONDecodeError: an unescaped “"十五五"” inside a statement.
+    With a forced tool call the payload arrives as structured arguments — quotes cannot break it."""
+    env.conn.insights = [_ins(1)]
+    p = _payload(1); p["items"][0]["statement"] = '山东"十五五"新增储能规划提速'
+    llm = ToolLLM(p)
+    out = bl.build_weekly_draft("pg", "", now=NOW, client=llm)
+    assert out["items"] == 1 and out["error"] is None
+    assert '山东"十五五"新增储能规划提速' in env.uploads[0]["text"]
+    kw = llm.calls[0]
+    assert kw["tool_choice"] == {"type": "tool", "name": "submit_beliefs"}
+    assert kw["tools"][0]["name"] == "submit_beliefs"
+
+
+def test_text_reply_still_parsed_as_fallback(env):
+    env.conn.insights = [_ins(1)]
+    out = bl.build_weekly_draft("pg", "", now=NOW, client=FakeLLM(_payload(1)))
+    assert out["items"] == 1 and out["error"] is None
