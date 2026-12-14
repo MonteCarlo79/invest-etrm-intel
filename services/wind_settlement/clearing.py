@@ -43,7 +43,7 @@ def parse_clearing_file(path: str | Path) -> pd.DataFrame:
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        wb = openpyxl.load_workbook(path, read_only=True)
+        wb = openpyxl.load_workbook(path)  # read_only misreports dimensions on these exports
         ws = wb[wb.sheetnames[0]]
         rows = [r for i, r in enumerate(ws.iter_rows(values_only=True)) if i > 0]
 

@@ -193,6 +193,65 @@ def render_wind_diagnostics(engine) -> None:
 
 # ── Tab 8 wind mode: 收益瀑布 ────────────────────────────────────────────────
 
+@st.cache_data(ttl=300, show_spinner=False)
+def _load_clearing_range(_engine, start: str, end: str) -> pd.DataFrame:
+    q = text("""
+        SELECT datetime, metered_mwh, contract_mwh, rt_nodal_price, energy_fee
+        FROM marketdata.wind_daily_clearing
+        WHERE datetime >= :start AND datetime < :end ORDER BY datetime
+    """)
+    return pd.read_sql(q, _engine, params={"start": start, "end": end})
+
+
+def render_wind_position(engine) -> None:
+    """Daily contract position vs the 90–110 % band, from the exchange 日清算."""
+    from services.wind_settlement.position import BAND_HIGH, BAND_LOW, daily_position, month_summary
+
+    st.markdown("### 零碳46风电 — 日合约持仓（中长期合约 ÷ 计量）")
+    try:
+        with engine.connect() as conn:
+            lo, hi = conn.execute(text(
+                "SELECT MIN(datetime), MAX(datetime) FROM marketdata.wind_daily_clearing")).fetchone()
+    except Exception as exc:
+        st.error(f"wind_daily_clearing not ready: {exc}")
+        return
+    if lo is None:
+        st.info("wind_daily_clearing is empty — load the 日清算 workbook first.")
+        return
+    months = sorted({d.strftime("%Y-%m") for d in pd.date_range(lo, hi, freq="D")})
+    sel = st.selectbox("月份", months, index=len(months) - 1, key="wp_month")
+    start = pd.Timestamp(f"{sel}-01")
+    cl = _load_clearing_range(engine, str(start), str(start + pd.offsets.MonthBegin(1)))
+    d = daily_position(cl)
+    if d.empty:
+        st.info("No clearing rows for this month.")
+        return
+    s = month_summary(d)
+    k = st.columns(5)
+    k[0].metric("计量电量 MWh", f"{s['metered_mwh']:,.0f}")
+    k[1].metric("合约电量 MWh", f"{s['contract_mwh']:,.0f}")
+    k[2].metric("月持仓 %", f"{s['position_pct']:.1f}" if s["position_pct"] is not None else "—")
+    k[3].metric("合约差价 (CfD) ¥", f"{s['cfd_value_cny']:,.0f}")
+    k[4].metric("超签 / 欠签 天", f"{s['over_days']} / {s['under_days']}")
+
+    fig = go.Figure()
+    colors = d["status"].map({"超签": _RED, "欠签": _BLUE, "区间内": _GREEN, "无计量": _GREY})
+    fig.add_trace(go.Bar(x=d["date"], y=d["position_pct"], marker_color=colors, name="持仓 %"))
+    fig.add_hrect(y0=BAND_LOW * 100, y1=BAND_HIGH * 100, fillcolor=_GREEN, opacity=0.12, line_width=0)
+    fig.update_layout(height=320, margin=dict(l=10, r=10, t=30, b=10),
+                      yaxis=dict(title="合约 ÷ 计量 (%)", showgrid=True, gridcolor="#f0f0f0"),
+                      plot_bgcolor="white", paper_bgcolor="white")
+    st.plotly_chart(fig, use_container_width=True)
+
+    show = d.copy()
+    show["date"] = show["date"].dt.strftime("%Y-%m-%d")
+    show = show.rename(columns={
+        "date": "日期", "metered_mwh": "计量 MWh", "contract_mwh": "合约 MWh", "position_pct": "持仓 %",
+        "status": "状态", "capture_price": "捕获价", "rt_avg": "RT均价",
+        "capture_vs_rt": "捕获-RT", "cfd_value_cny": "CfD ¥"})
+    st.dataframe(show.round(1), hide_index=True, use_container_width=True)
+
+
 def render_wind_waterfall(engine) -> None:
     from services.wind_settlement.waterfall import settle_price, waterfall_components
 

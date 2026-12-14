@@ -36,7 +36,11 @@ def _load_env() -> None:
                 os.environ.setdefault(k.strip(), v.strip())
 
 
-def load(engine, path: Path = CLEARING_FILE) -> int:
+def load(engine, path: Path = CLEARING_FILE) -> dict:
+    """Upsert a 日清算 workbook; revised overlapping days overwrite stored values.
+
+    Returns {"rows", "inserted", "revised", "unchanged"} (counts of 15-min rows).
+    """
     df = parse_clearing_file(path)
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -51,21 +55,39 @@ def load(engine, path: Path = CLEARING_FILE) -> int:
             cur.execute("CREATE TEMP TABLE _wind_clearing_stage (LIKE marketdata.wind_daily_clearing) ON COMMIT DROP")
             cur.copy_expert(
                 f"COPY _wind_clearing_stage ({', '.join(_COLS)}) FROM STDIN WITH (FORMAT csv)", buf)
+            vals = [c for c in _COLS if c != "datetime"]
+            changed = " OR ".join(f"t.{c} IS DISTINCT FROM s.{c}" for c in vals if c != "source_file")
+            cur.execute(f"""
+                SELECT count(*) FILTER (WHERE t.datetime IS NULL),
+                       count(*) FILTER (WHERE t.datetime IS NOT NULL AND ({changed}))
+                FROM _wind_clearing_stage s
+                LEFT JOIN marketdata.wind_daily_clearing t USING (datetime)
+            """)
+            inserted, revised = cur.fetchone()
             cur.execute(f"""
                 INSERT INTO marketdata.wind_daily_clearing ({', '.join(_COLS)})
                 SELECT {', '.join(_COLS)} FROM _wind_clearing_stage
-                ON CONFLICT (datetime) DO NOTHING
+                ON CONFLICT (datetime) DO UPDATE SET
+                    {', '.join(f"{c} = EXCLUDED.{c}" for c in vals)}
+                WHERE {' OR '.join(f"wind_daily_clearing.{c} IS DISTINCT FROM EXCLUDED.{c}" for c in vals if c != "source_file")}
             """)
         raw.commit()
     finally:
         raw.close()
-    return len(df)
+    return {"rows": len(df), "inserted": int(inserted), "revised": int(revised),
+            "unchanged": len(df) - int(inserted) - int(revised)}
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--create", action="store_true")
+    ap.add_argument("--file", type=Path, default=CLEARING_FILE, help="日清算 workbook path")
+    ap.add_argument("--dry-run", action="store_true", help="parse and report only, no DB access")
     args = ap.parse_args()
+    if args.dry_run:
+        df = parse_clearing_file(args.file)
+        print(f"{len(df)} rows, {df['datetime'].min()} -> {df['datetime'].max()}")
+        return
     _load_env()
     engine = create_engine(os.environ["PGURL"], connect_args={"connect_timeout": 10})
     if args.create:
@@ -74,8 +96,7 @@ def main() -> None:
                 if stmt.strip():
                     conn.execute(text(stmt))
         print("DDL applied")
-    n = load(engine)
-    print(f"loaded {n} clearing rows")
+    print("clearing load:", load(engine, args.file))
 
 
 if __name__ == "__main__":

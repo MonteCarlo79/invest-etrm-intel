@@ -44,14 +44,14 @@ def _load_env() -> None:
                 os.environ.setdefault(k.strip(), v.strip())
 
 
-def _trades_files(month: str) -> tuple[Path | None, Path | None]:
-    intra = sorted((TRADES_DIR / "3.省内成交单分月总表").glob(f"省内-全月成交单-*{month}.xlsx"))
-    cross = sorted((TRADES_DIR / "2.跨省成交单分月总表").glob(f"跨省-全月成交单-*{month}.xlsx"))
+def _trades_files(month: str, trades_dir: Path = TRADES_DIR) -> tuple[Path | None, Path | None]:
+    intra = sorted((trades_dir / "3.省内成交单分月总表").glob(f"省内-全月成交单-*{month}.xlsx"))
+    cross = sorted((trades_dir / "2.跨省成交单分月总表").glob(f"跨省-全月成交单-*{month}.xlsx"))
     return (intra[0] if intra else None, cross[0] if cross else None)
 
 
-def replicate_month(engine, month: str) -> dict:
-    intra_p, cross_p = _trades_files(month)
+def replicate_month(engine, month: str, trades_dir: Path = TRADES_DIR) -> dict:
+    intra_p, cross_p = _trades_files(month, trades_dir)
     intra = parse_trades_file(intra_p) if intra_p else pd.DataFrame()
     cross = parse_trades_file(cross_p) if cross_p else pd.DataFrame()
     pos = monthly_position(intra, cross)
@@ -201,13 +201,14 @@ def persist(engine, rows: list[dict]) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--months", default="2026-01,2026-02,2026-03,2026-04,2026-05,2026-06,2026-07")
+    ap.add_argument("--dir", type=Path, default=TRADES_DIR, help="成交单总表 folder")
     ap.add_argument("--persist", action="store_true", help="upsert results into wind_settlement_monthly")
     args = ap.parse_args()
 
     _load_env()
     engine = create_engine(os.environ["PGURL"], connect_args={"connect_timeout": 10})
 
-    rows = [replicate_month(engine, m) for m in args.months.split(",")]
+    rows = [replicate_month(engine, m, args.dir) for m in args.months.split(",")]
     df = pd.DataFrame(rows).set_index("month")
     pd.set_option("display.width", 250)
     pd.set_option("display.max_columns", 50)

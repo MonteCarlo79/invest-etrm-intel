@@ -136,8 +136,9 @@ def render_diagnostics(engine):
 
     mode = st.radio("资产类型", ["储能", "零碳46风电(悦盛昌渠)"], horizontal=True, key="dx_mode")
     if mode != "储能":
-        from apps.asset_risk.tab_wind_replication import render_wind_diagnostics
+        from apps.asset_risk.tab_wind_replication import render_wind_diagnostics, render_wind_position
         render_wind_diagnostics(engine)
+        render_wind_position(engine)
         return
 
     assets = _load_assets(engine)

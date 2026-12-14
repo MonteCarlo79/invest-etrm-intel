@@ -63,3 +63,60 @@ class TestMonthlyAggregate:
 
 
 import pandas as pd  # noqa: E402  (module-level for fixture type hints)
+
+
+class TestUpsertLoad:
+    """load_clearing.load(): DO UPDATE on revised overlapping days (scratch DB on the local replica; skipped if absent)."""
+
+    @pytest.fixture()
+    def engine(self):
+        psycopg2 = pytest.importorskip("psycopg2")
+        from sqlalchemy import create_engine, text
+
+        try:
+            admin = psycopg2.connect(host="localhost", port=5433, user="postgres", dbname="postgres", connect_timeout=3)
+        except Exception:
+            pytest.skip("local replica not running")
+        admin.autocommit = True
+        cur = admin.cursor()
+        cur.execute("DROP DATABASE IF EXISTS test_wind_clearing")
+        cur.execute("CREATE DATABASE test_wind_clearing")
+        eng = create_engine("postgresql+psycopg2://postgres@localhost:5433/test_wind_clearing")
+        ddl = (Path(__file__).resolve().parents[2] / "db/ddl/marketdata/wind_daily_clearing.sql").read_text()
+        with eng.begin() as c:
+            c.execute(text("CREATE SCHEMA marketdata"))
+            for stmt in ddl.split(";"):
+                if stmt.strip():
+                    c.execute(text(stmt))
+        yield eng
+        eng.dispose()
+        cur.execute("DROP DATABASE test_wind_clearing")
+        admin.close()
+
+    def _write(self, path, rows):
+        import openpyxl
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["日期", "时间"] + ["c"] * 13)
+        for d, t, mwh, fee in rows:
+            ws.append([d, t, mwh, 0, fee, 0, 300, 5, 250, 0, 0, 0, 0, 4, 4])
+        wb.save(path)
+
+    def test_insert_then_revise_overlap(self, engine, tmp_path):
+        from sqlalchemy import text
+
+        from services.wind_settlement.load_clearing import load
+
+        a, b = tmp_path / "a.xlsx", tmp_path / "b.xlsx"
+        self._write(a, [("2026-09-24", "00:15", 5.0, 100.0), ("2026-09-24", "00:30", 6.0, 120.0)])
+        r1 = load(engine, a)
+        assert r1 == {"rows": 2, "inserted": 2, "revised": 0, "unchanged": 0}
+        # revised: 00:30 value changed; 00:15 identical; 00:45 new
+        self._write(b, [("2026-09-24", "00:15", 5.0, 100.0), ("2026-09-24", "00:30", 7.0, 150.0),
+                        ("2026-09-24", "00:45", 8.0, 160.0)])
+        r2 = load(engine, b)
+        assert r2 == {"rows": 3, "inserted": 1, "revised": 1, "unchanged": 1}
+        with engine.connect() as c:
+            vals = dict(c.execute(text("SELECT to_char(datetime,'HH24:MI'), metered_mwh FROM marketdata.wind_daily_clearing")).fetchall())
+        assert vals == {"00:15": 5.0, "00:30": 7.0, "00:45": 8.0}
