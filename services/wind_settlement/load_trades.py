@@ -16,6 +16,7 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, text
 
+from services.wind_settlement.pgcopy import copy_from_csv
 from services.wind_settlement.trades import parse_trades_file
 
 ASSET = "新_悦盛昌渠#1期"
@@ -51,7 +52,8 @@ def _copy_rows(engine, rows: list[dict]) -> None:
     try:
         with raw.cursor() as cur:
             cur.execute("CREATE TEMP TABLE _wind_trades_stage (LIKE marketdata.wind_trades INCLUDING DEFAULTS) ON COMMIT DROP")
-            cur.copy_expert(
+            copy_from_csv(
+                cur,
                 "COPY _wind_trades_stage (asset_name, delivery_month, channel, row_no, trade_type, mode, period, "
                 "energy_kind, consumer_unit, generator_unit, volume_mwh, energy_price, energy_fee, "
                 "env_value, all_in_price, source_file) FROM STDIN WITH (FORMAT csv)",

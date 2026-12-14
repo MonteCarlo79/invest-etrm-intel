@@ -68,8 +68,10 @@ import pandas as pd  # noqa: E402  (module-level for fixture type hints)
 class TestUpsertLoad:
     """load_clearing.load(): DO UPDATE on revised overlapping days (scratch DB on the local replica; skipped if absent)."""
 
-    @pytest.fixture()
-    def engine(self):
+    @pytest.fixture(params=["psycopg2", "psycopg"])
+    def engine(self, request):
+        driver = request.param
+        pytest.importorskip(driver)
         psycopg2 = pytest.importorskip("psycopg2")
         from sqlalchemy import create_engine, text
 
@@ -81,7 +83,7 @@ class TestUpsertLoad:
         cur = admin.cursor()
         cur.execute("DROP DATABASE IF EXISTS test_wind_clearing")
         cur.execute("CREATE DATABASE test_wind_clearing")
-        eng = create_engine("postgresql+psycopg2://postgres@localhost:5433/test_wind_clearing")
+        eng = create_engine(f"postgresql+{driver}://postgres@localhost:5433/test_wind_clearing")
         ddl = (Path(__file__).resolve().parents[2] / "db/ddl/marketdata/wind_daily_clearing.sql").read_text()
         with eng.begin() as c:
             c.execute(text("CREATE SCHEMA marketdata"))
@@ -120,3 +122,23 @@ class TestUpsertLoad:
         with engine.connect() as c:
             vals = dict(c.execute(text("SELECT to_char(datetime,'HH24:MI'), metered_mwh FROM marketdata.wind_daily_clearing")).fetchall())
         assert vals == {"00:15": 5.0, "00:30": 7.0, "00:45": 8.0}
+
+    def test_trades_copy_rows_both_drivers(self, engine):
+        """load_trades._copy_rows (COPY staging) runs on psycopg2 and psycopg3."""
+        from sqlalchemy import text
+
+        from services.wind_settlement.load_trades import _copy_rows
+
+        root = Path(__file__).resolve().parents[2]
+        with engine.begin() as c:
+            for stmt in (root / "db/ddl/marketdata/wind_trades.sql").read_text().split(";"):
+                if stmt.strip():
+                    c.execute(text(stmt))
+        row = {"asset": "A", "month": "2026-10-01", "channel": "跨省", "row_no": 1, "trade_type": "t",
+               "mode": None, "period": None, "energy_kind": "正常", "consumer_unit": None,
+               "generator_unit": None, "volume_mwh": 10.5, "energy_price": 200.0, "energy_fee": None,
+               "env_value": None, "all_in_price": None, "source_file": "f.xlsx"}
+        _copy_rows(engine, [row])
+        _copy_rows(engine, [row])  # idempotent: ON CONFLICT DO NOTHING
+        with engine.connect() as c:
+            assert c.execute(text("SELECT count(*), sum(volume_mwh) FROM marketdata.wind_trades")).fetchone() == (1, 10.5)

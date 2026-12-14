@@ -15,6 +15,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, text
 
 from services.wind_settlement.clearing import parse_clearing_file
+from services.wind_settlement.pgcopy import copy_from_csv
 
 CLEARING_FILE = Path(
     "data/raw/零碳46交易数据&月度复盘/零碳46交易数据（2026年1~7月）/日清算202601~202608.xlsx"
@@ -53,7 +54,8 @@ def load(engine, path: Path = CLEARING_FILE) -> dict:
     try:
         with raw.cursor() as cur:
             cur.execute("CREATE TEMP TABLE _wind_clearing_stage (LIKE marketdata.wind_daily_clearing) ON COMMIT DROP")
-            cur.copy_expert(
+            copy_from_csv(
+                cur,
                 f"COPY _wind_clearing_stage ({', '.join(_COLS)}) FROM STDIN WITH (FORMAT csv)", buf)
             vals = [c for c in _COLS if c != "datetime"]
             changed = " OR ".join(f"t.{c} IS DISTINCT FROM s.{c}" for c in vals if c != "source_file")
