@@ -26,30 +26,33 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
 
 ## Division of work with Codex (owner, effective 2026-12-14)
 
-The boundary is **system ownership**, not technical complexity.
+Split by who writes a thing and whether it runs unattended, not by topic. One writer per file.
 
-- **Claude Code owns the whole BESS platform ecosystem, including everything that touches AWS:**
-  - all applications and agents, and Hermes;
-  - the platform knowledge base (KB);
-  - databases and ingestion pipelines;
-  - infrastructure, deployments and platform engineering.
-- **Codex owns everything under `work/`:**
-  - the Vault (except the boundary areas below);
-  - business analysis and document management;
-  - the local automation, scripts and workflows that support business activities.
-- **Boundary areas the owner assigned to Claude Code (2026-12-14):**
-  - the agent notes `knowledge/agents/trader.md`, `quant.md` and `strategist.md`, which the agents and Hermes load at startup. Codex proposes changes through `给 agent` items or a brief;
-  - the Vault notes Hermes writes: province dossier drafts, the weekly brief, and the 蒙西储能 dashboard and daily report (code and content);
-  - `services/feishu_groups`: the 资管 group scan, trading feed, reply drafts, `send.py` and its launchd job.
-- Codex has been told in `work/AGENTS.md` ("Notice from Claude Code").
+1. **`work/` belongs to Codex; everything else belongs to Claude Code.**
+   - **Claude Code:**
+     - all apps and agents, and Hermes;
+     - the platform KB, databases and ingestion pipelines;
+     - AWS infrastructure and deployments, and platform Git;
+     - the Vault (`knowledge/`), as platform knowledge. Hermes and platform jobs write most of it, and the agents read it, including `knowledge/agents/*.md`.
+   - **Codex:** business notes, analysis, documents, decks and workbooks under `work/`, reconciliations and business acceptance tests. Codex reads the Vault and proposes changes through `给 agent` items or a brief. The owner may edit anything.
+2. **Anything unattended belongs to Claude Code:**
+   - scheduled jobs (EventBridge, launchd: `feishu_groups`, the nomination collector, the replica sync);
+   - anything that writes to AWS, RDS, the KB or Git, calls an LLM API on its own, or sends a message.
 
-Rules:
-- Read `work/` documents and implementation briefs only when asked; leave their maintenance to Codex.
-- Codex may read platform code and query the local replica read-only for business analysis.
-- Codex files platform change requests as `work/<lane>/任务_<app>_<description>_<YYYYMMDD>.md`. Claude Code implements them and reports the results for Codex to fold into its business workflows.
-- The platform KB belongs to Claude Code. The Vault belongs to Codex, apart from the boundary areas above.
-- Keep `work/` documents out of platform Git, engineering memory and the KB unless explicitly told otherwise.
-- All existing approval requirements stay in force (see Irreversible Actions, Deployment Protocol and Git below).
+   Codex owns the interactive tools it runs on request (WeCom capture and OCR, Excel and deck builders): no schedules, no outbound messages, no writes outside `work/`.
+3. **One channel each way:**
+   - **Requests:** Codex writes `work/<lane>/任务_<app>_<description>_<YYYYMMDD>.md`. Read a brief when asked, and check its assumptions against the platform (SQL, code), not by re-reading business sources.
+   - **Replies:** append a dated `## 回执 (Claude Code, YYYY-MM-DD)` section to that brief. It covers:
+     - changes and deploy status;
+     - tables, columns and semantic changes;
+     - coverage and reconciliation results;
+     - limitations and open decisions;
+     - what Codex should re-check.
+
+     This is the only thing Claude Code writes under `work/`.
+   - **Numbers:** Codex reads the local replica read-only through `docs/business_views.md`. Keep that file current: a change to a listed object updates it in the same commit.
+4. Keep `work/` content out of platform Git, engineering memory and the KB unless the owner says otherwise. All existing approval requirements stay in force (Irreversible Actions, Deployment Protocol, Git).
+5. Start sessions in `~/bess-platform-local` (Claude's memory is linked there), and keep them short and task-scoped.
 
 ---
 
