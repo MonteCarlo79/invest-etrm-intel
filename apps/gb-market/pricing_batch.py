@@ -29,6 +29,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from services.gb_knowledge.elexon_ops import SYSTEM_PRICE_SRC
 
 logger = logging.getLogger(__name__)
 
@@ -516,7 +517,7 @@ def _get_top_wholesale_assets(conn, ref_start: str, ref_end: str, top_n: int = 5
 # ---------------------------------------------------------------------------
 
 def _get_system_prices_48(conn, target_date: date) -> list[float]:
-    """Fetch 48 half-hourly system prices for target_date from gb_system_price.
+    """Fetch 48 half-hourly system prices for target_date (Elexon SSP, Modo fills gaps — SYSTEM_PRICE_SRC).
 
     Returns list of 48 floats (zeros for missing SPs).
     System price is a better proxy for intraday settlement than EPEX DA.
@@ -524,7 +525,7 @@ def _get_system_prices_48(conn, target_date: date) -> list[float]:
     try:
         df = pd.read_sql(
             "SELECT settlement_period, system_price "
-            "FROM intl_market.gb_system_price "
+            f"FROM {SYSTEM_PRICE_SRC} sp "
             "WHERE date = %s ORDER BY settlement_period",
             conn,
             params=(target_date.isoformat(),),
@@ -592,7 +593,7 @@ def run_pricing_batch(batch_date: date | None, conn) -> dict[str, Any]:
     try:
         sp_hist = pd.read_sql(
             "SELECT date, settlement_period, system_price "
-            "FROM intl_market.gb_system_price "
+            f"FROM {SYSTEM_PRICE_SRC} sp "
             "WHERE date BETWEEN %s AND %s "
             "ORDER BY date, settlement_period",
             conn,

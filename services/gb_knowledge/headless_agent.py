@@ -14,6 +14,7 @@ import os
 from datetime import date, datetime, timedelta
 
 import pandas as pd
+from services.gb_knowledge.elexon_ops import SYSTEM_PRICE_SRC
 import psycopg2
 
 logger = logging.getLogger(__name__)
@@ -246,7 +247,7 @@ def run_gb_query(question: str, api_key: str, pg_url: str) -> str:
                 df = _query(
                     conn,
                     "SELECT sp.date, sp.settlement_period, sp.system_price, n.niv "
-                    "FROM intl_market.gb_system_price sp "
+                    f"FROM {SYSTEM_PRICE_SRC} sp "
                     "LEFT JOIN intl_market.gb_niv n "
                     "  ON sp.date = n.date AND sp.settlement_period = n.settlement_period "
                     "WHERE sp.date BETWEEN %s AND %s ORDER BY sp.date, sp.settlement_period",
@@ -298,7 +299,7 @@ def run_gb_query(question: str, api_key: str, pg_url: str) -> str:
                 sp = _query(
                     conn,
                     "SELECT date, AVG(system_price) AS avg_system_price "
-                    "FROM intl_market.gb_system_price "
+                    f"FROM {SYSTEM_PRICE_SRC} sp "
                     "WHERE date BETWEEN %s AND %s GROUP BY date ORDER BY date",
                     (inputs["start_date"], inputs["end_date"]),
                 )

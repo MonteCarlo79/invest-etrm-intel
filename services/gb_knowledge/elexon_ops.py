@@ -58,6 +58,18 @@ def _get_conn():
     return psycopg2.connect(url, connect_timeout=10)
 
 
+# Read-side system price: Elexon settled SSP first (complete 48 SP/day); the Modo live feed
+# (gb_system_price) only fills periods Elexon lacks. Modo alone had gaps and stale live values —
+# e.g. 2026-12-03 SP34 £1,650 vs Elexon £289 (2026-12-14). Use as `FROM {SYSTEM_PRICE_SRC} sp`.
+SYSTEM_PRICE_SRC = (
+    "(SELECT COALESCE(e.settlement_date, m.date::date) AS date, "
+    "COALESCE(e.settlement_period, m.settlement_period) AS settlement_period, "
+    "COALESCE(e.system_sell_price, m.system_price) AS system_price "
+    "FROM intl_market.gb_elexon_sp e "
+    "FULL OUTER JOIN intl_market.gb_system_price m "
+    "ON m.date::date = e.settlement_date AND m.settlement_period = e.settlement_period)"
+)
+
 _CREATE_SP_TABLE = """
 CREATE TABLE IF NOT EXISTS intl_market.gb_elexon_sp (
     settlement_date          DATE     NOT NULL,

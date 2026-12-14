@@ -32,6 +32,8 @@ _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from services.gb_knowledge.elexon_ops import SYSTEM_PRICE_SRC  # Elexon SSP first, Modo fills gaps
+
 # ---------------------------------------------------------------------------
 # Page config
 # ---------------------------------------------------------------------------
@@ -1121,7 +1123,7 @@ def _dispatch_strategist(name: str, inputs: dict) -> str:
         elif name == "get_system_price":
             df = _query(
                 "SELECT sp.date, sp.settlement_period, sp.system_price, n.niv "
-                "FROM intl_market.gb_system_price sp "
+                f"FROM {SYSTEM_PRICE_SRC} sp "
                 "LEFT JOIN intl_market.gb_niv n "
                 "  ON sp.date = n.date AND sp.settlement_period = n.settlement_period "
                 "WHERE sp.date BETWEEN %s AND %s ORDER BY sp.date, sp.settlement_period",
@@ -1186,7 +1188,7 @@ def _dispatch_strategist(name: str, inputs: dict) -> str:
         elif name == "get_market_summary":
             sp = _query(
                 "SELECT date, AVG(system_price) AS avg_system_price "
-                "FROM intl_market.gb_system_price "
+                f"FROM {SYSTEM_PRICE_SRC} sp "
                 "WHERE date BETWEEN %s AND %s GROUP BY date ORDER BY date",
                 (inputs["start_date"], inputs["end_date"]),
             )
@@ -1775,7 +1777,7 @@ def _run_agent_turn(messages: list, system: str, tools: list, dispatch_fn,
 def _get_system_price_range(start: str, end: str) -> pd.DataFrame:
     return _query(
         "SELECT sp.date, sp.settlement_period, sp.system_price, n.niv "
-        "FROM intl_market.gb_system_price sp "
+        f"FROM {SYSTEM_PRICE_SRC} sp "
         "LEFT JOIN intl_market.gb_niv n "
         "  ON sp.date = n.date AND sp.settlement_period = n.settlement_period "
         "WHERE sp.date BETWEEN %s AND %s ORDER BY sp.date, sp.settlement_period",
@@ -1799,7 +1801,7 @@ def _get_system_price_daily(start: str, end: str) -> pd.DataFrame:
     return _query(
         "SELECT sp.date, AVG(sp.system_price) AS avg_system_price, "
         "AVG(n.niv) AS avg_niv "
-        "FROM intl_market.gb_system_price sp "
+        f"FROM {SYSTEM_PRICE_SRC} sp "
         "LEFT JOIN intl_market.gb_niv n "
         "  ON sp.date = n.date AND sp.settlement_period = n.settlement_period "
         "WHERE sp.date BETWEEN %s AND %s GROUP BY sp.date ORDER BY sp.date",
@@ -1826,7 +1828,7 @@ def _get_system_price_hourly(start: str, end: str) -> pd.DataFrame:
         "SELECT date, "
         "  (FLOOR((settlement_period - 1) / 2))::int AS hour_of_day, "
         "  AVG(system_price) AS system_price "
-        "FROM intl_market.gb_system_price "
+        f"FROM {SYSTEM_PRICE_SRC} sp "
         "WHERE date BETWEEN %s AND %s "
         "GROUP BY date, hour_of_day "
         "ORDER BY date, hour_of_day",
