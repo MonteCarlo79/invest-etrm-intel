@@ -1,7 +1,7 @@
 -- 零碳46 (悦盛昌渠) raw per-session 省内 成交单 (from August 2026, when the
 -- exchange stopped shipping a monthly 总表). One row per session x delivery month.
 -- Kept apart from wind_trades so Market Maker's wind_trades_frame does not
--- ingest these until that is decided. MWh = MW x 0.25 h; price is MWh-weighted.
+-- ingest these until that is decided. MWh = MW x 0.25 h, price is MWh-weighted.
 
 CREATE TABLE IF NOT EXISTS marketdata.wind_trades_session (
     id              SERIAL PRIMARY KEY,
