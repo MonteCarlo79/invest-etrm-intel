@@ -34,15 +34,20 @@ The boundary is **system ownership**, not technical complexity.
   - databases and ingestion pipelines;
   - infrastructure, deployments and platform engineering.
 - **Codex owns everything under `work/`:**
-  - the Vault;
+  - the Vault (except the boundary areas below);
   - business analysis and document management;
   - the local automation, scripts and workflows that support business activities.
+- **Boundary areas the owner assigned to Claude Code (2026-12-14):**
+  - the agent notes `knowledge/agents/trader.md`, `quant.md` and `strategist.md`, which the agents and Hermes load at startup. Codex proposes changes through `给 agent` items or a brief;
+  - the Vault notes Hermes writes: province dossier drafts, the weekly brief, and the 蒙西储能 dashboard and daily report (code and content);
+  - `services/feishu_groups`: the 资管 group scan, trading feed, reply drafts, `send.py` and its launchd job.
+- Codex has been told in `work/AGENTS.md` ("Notice from Claude Code").
 
 Rules:
 - Read `work/` documents and implementation briefs only when asked; leave their maintenance to Codex.
 - Codex may read platform code and query the local replica read-only for business analysis.
 - Codex files platform change requests as `work/<lane>/任务_<app>_<description>_<YYYYMMDD>.md`. Claude Code implements them and reports the results for Codex to fold into its business workflows.
-- The platform KB belongs to Claude Code. The Vault belongs to Codex.
+- The platform KB belongs to Claude Code. The Vault belongs to Codex, apart from the boundary areas above.
 - Keep `work/` documents out of platform Git, engineering memory and the KB unless explicitly told otherwise.
 - All existing approval requirements stay in force (see Irreversible Actions, Deployment Protocol and Git below).
 
