@@ -1384,3 +1384,33 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - **Wind settlement.** Keep raw provincial sessions in `marketdata.wind_trades_session` so the existing `wind_trades` feed cannot count them twice. In `services/wind_settlement/trades_raw.py`, interpret quarter-hour timestamps as interval ends and filter by delivery month because annual products recur across folders. The parser, clearing upsert and daily position view landed in 9aa17389, followed by DDL and COPY fixes in a6594058 and fd68af77. Require a source bill before recording a monthly settlement.
 - **Agency books.** Keep agency generation and load distinct from owned exposure and retail totals. Check ownership filters and view membership when adding a book. Keep agency fees separate from settlement line items. Bid submissions alone do not establish clearing or settlement.
 - **Feishu integration.** Separate collection, the trading feed and outbound replies. Keep sends restricted to approved groups and require explicit approval of the numbered draft in the current session. Resolve mentions through the suggestion list and stop if resolution fails (5825e25c). Verify scheduled outputs independently of manual runs.
+
+## Session Summary, 2026-12-14 (work 01_trading — 零碳46, 孙兴 山东 update, 魏桥 代理交易)
+**Worked on:** Lane 01 source reads: 李梦实 零碳46 1:1, 孙兴's 山东 update, and the WeCom group 魏桥火电数据共享群 (景融 代理交易 for the 魏桥 祥泽 coal units and the 阳信汇宏 load).
+**Completed:**
+- 零碳46:
+  - lane note plus short 04/06 notes;
+  - KB ingest of the 零碳46 复盘 / AI 晾晒 decks (docs 11983–11992);
+  - asset-risk brief for extending 日清算/成交单 from August, picked up as 9aa17389 and follow-ups.
+- 山东 retail: 孙兴's update inventoried; retail-risk brief for the Jul + Nov book 23 bills (loaded, c9ea59cc).
+- 魏桥 group:
+  - full-year transcript;
+  - 11 出清 xls files, 11-30 → 12-13 (12-07/08/10 were never posted);
+  - 50 full-resolution bid screenshots and the parsed 10-segment bids for run days 11-30 → 12-14;
+  - fee terms from the tender pages and the 购电服务合同.
+  - Files are in `work/01_trading/inbox/weiqiao_wecom_2026/`; note `魏桥火电数据共享群_企业微信_20261213.md`.
+- Books for the 魏桥 代理交易 (owner-approved 12-13, created by the asset-risk session 12-14): book 31 祥泽电厂 Book (asset 22, thermal, agency) and book 32 阳信汇宏 代理购电 (load). No settlements yet.
+- `work/CLAUDE.md` corrected: WeCom `Caches/Images/<YYYY-MM>/<hash>_HD/` holds full-resolution chat images once they render. Find them by mtime after an autoscroll.
+- This session's 给 agent sections now use the README tags. New test cases: T036 (零碳46 15-min data exists) and T037 (阳信 ≠ book 23).
+**In progress:** none in this lane.
+**Decisions made:**
+- 魏桥 代理交易 = agency books. Our P&L is the service fee or share, never the settlement total, and the fee is not booked as settlement items (owner 2026-12-13).
+- 阳信汇宏 is a 代理购电 client, not part of 山东 retail book 23.
+**Next session:**
+- Inputs to collect:
+  - 祥泽 1–11月 结算单 and the 汇宏 settlement (from 李嘉翔);
+  - the 祥泽 中标上网电价 (from 孙兴), needed to compute the fee share.
+- Platform caveats from asset-risk:
+  - book 32's name has no hyphen, so `retail_monthly_pnl_v` will show a blank province once its bills load (retail-risk fix);
+  - Market Maker does not exclude agency books (1/3/4/8/10/31/32) from risk totals; still undecided.
+- Bid screenshots are recoverable only within WeCom retention (~2 weeks). For ongoing capture, rescroll and copy from the cache about every 10 days.
