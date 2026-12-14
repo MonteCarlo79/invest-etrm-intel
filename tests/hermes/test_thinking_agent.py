@@ -301,3 +301,45 @@ class TestEtlFreshnessGroundTruth:
         )
         out = agent._tool_check_etl_freshness()
         assert "STALE(" in out
+
+
+class TestDesignSilentRunFallback:
+    """2026-12-07: a design run ended with message_sent='' and the owner got nothing. A design review that
+    ends without sending must send a fallback notice with the reason; a health run stays silent when healthy."""
+
+    def _resp(self, stop, blocks=()):
+        r = MagicMock(); r.stop_reason = stop; r.content = list(blocks); return r
+
+    def _run(self, mode, responses):
+        agent = _make_agent()
+        agent._client = MagicMock()
+        agent._client.messages.create.side_effect = responses
+        agent._build_design_prompt = lambda: "seed"
+        agent._build_health_prompt = lambda: "seed"
+        agent._log_run = MagicMock()
+        agent._is_duplicate = MagicMock(return_value=False)
+        agent.run(mode)
+        return agent
+
+    def test_design_end_turn_without_send_sends_fallback(self):
+        a = self._run("design", [self._resp("end_turn")])
+        sent = a._feishu.send_text.call_args.kwargs["text"]
+        assert "设计审查未产出消息" in sent and "end_turn" in sent
+        assert "设计审查未产出消息" in a._log_run.call_args.args[3]
+
+    def test_design_llm_error_sends_fallback(self):
+        a = self._run("design", [RuntimeError("bedrock 529")])
+        assert "bedrock 529" in a._feishu.send_text.call_args.kwargs["text"]
+
+    def test_design_hits_iteration_cap_sends_fallback(self):
+        from services.hermes import thinking_agent as ta
+        blk = MagicMock(); blk.type = "tool_use"; blk.name = "query_db"; blk.input = {"sql": "select 1"}; blk.id = "t"
+        a = _make_agent(); a._client = MagicMock()
+        a._client.messages.create.return_value = self._resp("tool_use", [blk])
+        a._build_design_prompt = lambda: "seed"; a._log_run = MagicMock(); a._dispatch_tool = MagicMock(return_value="ok")
+        a.run("design")
+        assert f"{ta._MAX_ITER}" in a._feishu.send_text.call_args.kwargs["text"]
+
+    def test_health_silent_when_nothing_sent(self):
+        a = self._run("health", [self._resp("end_turn")])
+        a._feishu.send_text.assert_not_called()

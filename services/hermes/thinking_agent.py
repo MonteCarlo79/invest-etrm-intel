@@ -547,6 +547,7 @@ class ThinkingAgent:
         tables_checked: list[str] = []
         message_sent = ""
         iteration = 0
+        stop = "max_iter"
 
         logger.info("ThinkingAgent.run(%s) model=%s", mode, model)
 
@@ -560,9 +561,11 @@ class ThinkingAgent:
                 )
             except Exception as exc:
                 logger.error("ThinkingAgent LLM call failed: %s", exc)
+                stop = f"LLM 调用失败：{exc}"
                 break
 
             if response.stop_reason != "tool_use":
+                stop = str(response.stop_reason)
                 break
 
             tool_results = []
@@ -594,6 +597,17 @@ class ThinkingAgent:
 
             if feishu_sent:
                 break
+
+        if mode == "design" and not message_sent.strip():
+            # 2026-12-07: a design run ended without sending and the owner got nothing for a week.
+            reason = f"已达迭代上限 {_MAX_ITER}" if stop == "max_iter" else stop
+            message_sent = (f"⚠️ 设计审查未产出消息（{iteration} 轮，结束原因：{reason}；读文件 {len(files_read)} 个、"
+                            f"查询 {len(tables_checked)} 条）。本周设计审查无结论，下周重试。")
+            if self._feishu and self._owner_id:
+                try:
+                    self._feishu.send_text(open_id=self._owner_id, text=message_sent)
+                except Exception as exc:
+                    logger.error("ThinkingAgent: fallback Feishu send failed: %s", exc)
 
         self._log_run(mode, files_read, tables_checked, message_sent, model)
         logger.info("ThinkingAgent.run(%s) complete: %d iterations", mode, iteration)
