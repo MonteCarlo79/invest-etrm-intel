@@ -24,6 +24,30 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
 
 ---
 
+## Division of work with Codex (owner, effective 2026-12-14)
+
+The boundary is **system ownership**, not technical complexity.
+
+- **Claude Code owns the whole BESS platform ecosystem, including everything that touches AWS:**
+  - all applications and agents, and Hermes;
+  - the platform knowledge base (KB);
+  - databases and ingestion pipelines;
+  - infrastructure, deployments and platform engineering.
+- **Codex owns everything under `work/`:**
+  - the Vault;
+  - business analysis and document management;
+  - the local automation, scripts and workflows that support business activities.
+
+Rules:
+- Read `work/` documents and implementation briefs only when asked; leave their maintenance to Codex.
+- Codex may read platform code and query the local replica read-only for business analysis.
+- Codex files platform change requests as `work/<lane>/任务_<app>_<description>_<YYYYMMDD>.md`. Claude Code implements them and reports the results for Codex to fold into its business workflows.
+- The platform KB belongs to Claude Code. The Vault belongs to Codex.
+- Keep `work/` documents out of platform Git, engineering memory and the KB unless explicitly told otherwise.
+- All existing approval requirements stay in force (see Irreversible Actions, Deployment Protocol and Git below).
+
+---
+
 ## The System Being Built
 
 **Name:** Investment-Trading-Asset Intelligence and Decisions System
