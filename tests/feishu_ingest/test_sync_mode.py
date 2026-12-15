@@ -75,3 +75,71 @@ def test_nothing_new_notifies_only_in_full_mode(monkeypatch, tmp_path, mode, not
     monkeypatch.setattr(sys, "argv", ["weekly_sync.py", "--mode", mode])
     assert ws.main() == 0
     assert msgs == (["No new or changed documents this week"] if notified else [])
+
+
+def _fake_playwright(fails):
+    """sync_playwright stand-in: each goto raises a timeout while `fails` is non-empty."""
+    from playwright.sync_api import TimeoutError as PwTimeout
+
+    class Page:
+        url = ""
+        def goto(self, url, timeout):
+            if fails:
+                fails.pop()
+                raise PwTimeout("Timeout 120000ms exceeded.")
+            self.url = url
+        def wait_for_timeout(self, ms): pass
+        def locator(self, sel): return type("L", (), {"count": lambda self: 0})()
+        def close(self): pass
+
+    class Browser:
+        def new_context(self, storage_state): return type("C", (), {"new_page": lambda self: Page()})()
+        def close(self): pass
+
+    class PW:
+        chromium = type("Ch", (), {"launch": lambda self, headless: Browser()})()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    return lambda: PW()
+
+
+@pytest.fixture
+def feishu_home(monkeypatch, tmp_path):
+    import json
+    (tmp_path / "config.json").write_text(json.dumps({"home": "https://x.feishu.cn/drive/home/"}))
+    monkeypatch.setattr(ws, "H", tmp_path)
+    monkeypatch.setattr(ws, "LOG", tmp_path / "w.log")
+    monkeypatch.setattr(ws.time, "sleep", lambda s: None)
+    return tmp_path
+
+
+def test_login_check_retries_until_page_loads(monkeypatch, feishu_home):
+    fails = [1, 1]  # two timeouts, then the page loads
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", _fake_playwright(fails))
+    assert ws.sessions_ok([]) == (True, "")
+    assert fails == []
+
+
+def test_login_check_gives_up_after_three_tries(monkeypatch, feishu_home):
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", _fake_playwright([1, 1, 1]))
+    with pytest.raises(ws.FeishuUnreachable):
+        ws.sessions_ok([])
+
+
+def test_unreachable_feishu_stops_cleanly(monkeypatch, tmp_path):
+    import services.wecom_nominations.run_daily as rd
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setattr(ws, "H", tmp_path)
+    monkeypatch.setattr(ws, "LOG", tmp_path / "w.log")
+    monkeypatch.setattr(rd, "wait_for_network", lambda *a, **k: True)
+    msgs = []
+    monkeypatch.setattr(ws, "notify", msgs.append)
+    def unreachable(*a):
+        raise ws.FeishuUnreachable("x.feishu.cn: Timeout")
+    monkeypatch.setattr(ws, "sessions_ok", unreachable)
+    monkeypatch.setattr(sys, "argv", ["weekly_sync.py", "--mode", "daily"])
+    assert ws.main() == 2
+    assert msgs == []
+    assert "did not load after 3 tries" in (tmp_path / "w.log").read_text()
+

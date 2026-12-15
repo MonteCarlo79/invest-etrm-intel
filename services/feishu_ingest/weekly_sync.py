@@ -102,8 +102,16 @@ def exported() -> dict[str, float]:
     return out
 
 
+GOTO_TRIES = 3      # login check: tries per probe page before giving up
+GOTO_PAUSE_S = 120  # pause between tries
+
+
+class FeishuUnreachable(Exception):
+    """Feishu pages did not load (network), as opposed to an expired session."""
+
+
 def sessions_ok(tree_files: list[Path]) -> tuple[bool, str]:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import Error as PwError, sync_playwright
     cfg = json.load(open(H / "config.json"))
     probes = [cfg["home"]]
     for tf in tree_files:  # one cross-tenant file from the last listing, if any
@@ -117,8 +125,18 @@ def sessions_ok(tree_files: list[Path]) -> tuple[bool, str]:
         ctx = br.new_context(storage_state=str(H / "state.json"))
         try:
             for url in probes:
-                pg = ctx.new_page()
-                pg.goto(url, timeout=120000)
+                host = url.split("/")[2]
+                for attempt in range(1, GOTO_TRIES + 1):
+                    pg = ctx.new_page()
+                    try:
+                        pg.goto(url, timeout=120000)
+                        break
+                    except PwError as e:  # timeout / net::ERR_*: the network, not the session
+                        pg.close()
+                        if attempt == GOTO_TRIES:
+                            raise FeishuUnreachable(f"{host}: {str(e).splitlines()[0]}") from None
+                        log(f"login check: {host} did not load (try {attempt}/{GOTO_TRIES}); retry in {GOTO_PAUSE_S}s")
+                        time.sleep(GOTO_PAUSE_S)
                 pg.wait_for_timeout(8000)
                 if "accounts." in pg.url or "/login" in pg.url or pg.locator("text=/Log In With QR Code/").count():
                     return False, url.split("/")[2]
@@ -268,7 +286,11 @@ def main() -> int:
     wk = H / f"logs/weekly/{now:%Y-%m-%d}"
     wk.mkdir(parents=True, exist_ok=True)
     last = sorted((H / "logs/weekly").glob("*/tree_guanfang.json")) or [H / "logs/tree_guanfang.json"]
-    ok, host = sessions_ok([last[-1]])
+    try:
+        ok, host = sessions_ok([last[-1]])
+    except FeishuUnreachable as e:  # 2026-12-15: drive/home timed out at the 01:30 run on a flaky network
+        log(f"STOP: Feishu did not load after {GOTO_TRIES} tries ({e}); exit")
+        return 2
     if not ok:
         log(f"STOP: Feishu session expired on {host}")
         notify(f"Session expired on {host} - re-run login (QR scan), then run weekly_sync.py")
