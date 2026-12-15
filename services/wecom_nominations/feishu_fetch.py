@@ -27,8 +27,10 @@ import os
 import re
 import subprocess
 import time
-from datetime import datetime
+from collections import Counter
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +89,112 @@ def row_key(row_text: str) -> str:
     """Identity of one posted file: the row's whole text (name + size + sender
     + time), whitespace-collapsed. Two uploads of the same name differ in time."""
     return re.sub(r"\s+", " ", row_text).strip()
+
+
+# ── Stable identity (2026-12-15) ──────────────────────────────────────────────
+# The Files tab shows a relative time label that rolls over (11:06 -> Yesterday -> Dec 10). row_key
+# embedded it, so each post was downloaded again whenever its label changed (192 of 204 files had several
+# keys; ~3 copies of every 3 MB 武川 schedule). The key is now name|size|sender|post-date, and the seen
+# store counts downloads per key, so several same-day posts of one file are each fetched once.
+
+class FileRow(NamedTuple):
+    name: str
+    size: str
+    sender: str
+    label: str
+
+
+_ROW_LEAD = r"^(?P<name>.+?\.[A-Za-z0-9]{2,5})\s+(?P<size>[\d.]+\s*[KMG]?B)\s+"
+_ROW_KNOWN = re.compile(_ROW_LEAD + r"(?P<sender>.+?)\s+(?P<label>Yesterday|Today|昨天|今天|\d{1,2}:\d{2}"
+                        r"|[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?|\d{1,2}月\d{1,2}日)$")
+_ROW_ANY = re.compile(_ROW_LEAD + r"(?P<sender>.+)\s+(?P<label>\S+)$")
+_MONTHS = {m: i for i, m in enumerate(
+    ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), start=1)}
+
+
+def parse_row(text: str) -> FileRow | None:
+    """A Files-tab row's text (name, size, sender, time label) — None if it is not a file row."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    m = _ROW_KNOWN.match(t) or _ROW_ANY.match(t)
+    return FileRow(m["name"], m["size"], m["sender"], m["label"]) if m else None
+
+
+def label_date(label: str, today: date) -> date | None:
+    """Post date of a Files-tab time label, as of `today` (the page load date). None if unreadable."""
+    if re.fullmatch(r"\d{1,2}:\d{2}", label) or label in ("Today", "今天"):
+        return today
+    if label in ("Yesterday", "昨天"):
+        return today - timedelta(days=1)
+    m = re.fullmatch(r"([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))?", label)
+    month_day = (_MONTHS.get(m[1]), int(m[2]), m[3]) if m else None
+    if not m:
+        m = re.fullmatch(r"(\d{1,2})月(\d{1,2})日", label)
+        month_day = (int(m[1]), int(m[2]), None) if m else None
+    if not month_day or not month_day[0]:
+        return None
+    month, day, year = month_day
+    try:
+        d = date(int(year) if year else today.year, month, day)
+    except ValueError:
+        return None
+    return d.replace(year=d.year - 1) if (not year and d > today) else d
+
+
+def seen_key(row: FileRow | None, today: date) -> str | None:
+    """name|size|sender|post-date (sender without spaces); None when the label is unreadable."""
+    d = label_date(row.label, today) if row else None
+    if d is None:
+        return None
+    return f"{row.name}|{row.size}|{re.sub(r'\s+', '', row.sender)}|{d.isoformat()}"
+
+
+class Seen:
+    """Downloads per stable key, stored as {"version": 2, "counts": {...}}."""
+
+    def __init__(self, counts: dict | None = None, path: Path | None = None):
+        self.counts: dict[str, int] = dict(counts or {})
+        self.path = path
+
+    @classmethod
+    def load(cls, path: Path) -> "Seen":
+        try:
+            data = json.loads(Path(path).read_text())
+            counts = data.get("counts", {}) if isinstance(data, dict) else {}
+        except Exception:
+            counts = {}
+        return cls(counts, Path(path))
+
+    def count(self, key: str) -> int:
+        return self.counts.get(key, 0)
+
+    def add(self, key: str) -> None:
+        self.counts[key] = self.count(key) + 1
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(json.dumps({"version": 2, "counts": self.counts}, ensure_ascii=False, indent=0))
+        tmp.replace(self.path)
+
+
+def pick_download(keys: list[str | None], seen: Seen, k_max: dict, clicked: dict) -> int | None:
+    """Index of the visible row to download next, or None.
+
+    `keys` are the visible rows' stable keys, top (newest) first; None = unreadable or already failed.
+    `k_max` keeps the most rows seen at once per key during this run, so a partial view never lowers the
+    count. A key needs downloads while k_max exceeds its stored count; its new rows are the top ones, taken
+    one per call in order (`clicked` = how many of that key were downloaded in this run)."""
+    for k, c in Counter(k for k in keys if k).items():
+        if c > k_max.get(k, 0):
+            k_max[k] = c
+    for k in dict.fromkeys(k for k in keys if k):
+        if k_max[k] <= seen.count(k):
+            continue
+        rows = [i for i, kk in enumerate(keys) if kk == k]
+        j = clicked.get(k, 0)
+        if j < len(rows):
+            return rows[j]
+    return None
 
 
 def _open_files_tab(pg) -> float:
