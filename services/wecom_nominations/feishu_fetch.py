@@ -18,6 +18,11 @@ empty on 2026-11-30), so rows are found by their filename text inside the
 search panel and the download control by label/icon, with a preview-window
 fallback. Every run saves a screenshot + panel HTML under FEISHU_ROOT/logs/
 for checking the first live runs.
+
+Since 2026-12-15 one browser session also reads 滨州储能对接群 (山东 滨州 BESS:
+clearing results, bid templates; files under BINZHOU_ROOT/files/YYYY-MM/ plus a
+manifest.jsonl with each post's date). Both groups are opened by clicking them in
+the chat list; the owner pins them in Feishu. Nothing is ever typed into Feishu.
 """
 from __future__ import annotations
 
@@ -25,9 +30,11 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
@@ -41,7 +48,10 @@ SESSION = Path(os.environ.get("FEISHU_INGEST_HOME", Path.home() / "feishu-ingest
 FEISHU_ROOT = Path(os.environ.get(
     "FEISHU_NOMINATION_DROP",
     Path.home() / "Library/Application Support/bess-platform/feishu-files"))
-SEEN_FILE = FEISHU_ROOT / ".seen.json"
+# Outside FEISHU_ROOT: collector.source_files() rglobs that folder for 蒙西 workbooks.
+BINZHOU_ROOT = Path(os.environ.get(
+    "SHANDONG_BINZHOU_DROP",
+    Path.home() / "Library/Application Support/bess-platform/shandong-binzhou"))
 FILE_RE = re.compile(r"\.(xlsx|xls)\s*$", re.I)
 _DOWNLOAD_HINT = re.compile(r"download|下载", re.I)
 # Feishu's own offline banner (the China link drops for minutes at a time). A
@@ -53,6 +63,26 @@ class SessionExpired(RuntimeError):
     pass
 
 
+class GroupNotFound(RuntimeError):
+    """The group is not in the chat list (it is never searched for: that would mean typing)."""
+
+
+@dataclass(frozen=True)
+class GroupConfig:
+    name: str
+    drop_root: Path
+    manifest: bool = False       # files under drop_root/files/, one manifest.jsonl line per download
+    read_chat: bool = False      # also read the group's messages (bids, efficiency, 调频)
+    mirror: Path | None = None   # repo-relative raw-data copy, made only where its parent exists
+
+
+GROUPS = [
+    GroupConfig(GROUP, FEISHU_ROOT),
+    GroupConfig("滨州储能对接群", BINZHOU_ROOT, manifest=True, read_chat=True,
+                mirror=Path("data/raw/nomination/山东滨州储能/飞书")),
+]
+
+
 def _notify(msg: str) -> None:
     try:
         subprocess.run(["osascript", "-e",
@@ -60,18 +90,6 @@ def _notify(msg: str) -> None:
                        timeout=10, check=False)
     except Exception:
         pass
-
-
-def _load_seen() -> set[str]:
-    try:
-        return set(json.loads(SEEN_FILE.read_text()))
-    except Exception:
-        return set()
-
-
-def _save_seen(seen: set[str]) -> None:
-    SEEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SEEN_FILE.write_text(json.dumps(sorted(seen), ensure_ascii=False, indent=0))
 
 
 def unique_dest(folder: Path, name: str) -> Path:
@@ -197,26 +215,28 @@ def pick_download(keys: list[str | None], seen: Seen, k_max: dict, clicked: dict
     return None
 
 
-def _open_files_tab(pg) -> float:
-    pg.goto(MESSENGER, timeout=90000)
-    time.sleep(5)
+def open_group(pg, name: str, reload: bool) -> None:
+    """Click the group in the chat list (reload = load the messenger first). Read-only: a group that
+    is not listed raises GroupNotFound — the old Meta+K fallback typed into Feishu's search box."""
+    if reload:
+        pg.goto(MESSENGER, timeout=90000)
+        time.sleep(5)
     if "accounts." in pg.url or "/login" in pg.url:
         raise SessionExpired(pg.url)
-    grp = pg.get_by_text(GROUP, exact=True).first
+    grp = pg.get_by_text(name, exact=True).first
     try:
-        grp.wait_for(timeout=60000)
-    except Exception:
-        # not in the recent list: search for it
-        pg.keyboard.press("Meta+K")
-        time.sleep(1)
-        pg.keyboard.type(GROUP)
-        time.sleep(4)
-        grp = pg.get_by_text(GROUP, exact=True).first
-        grp.wait_for(timeout=30000)
+        grp.wait_for(timeout=60000 if reload else 20000)
+    except Exception as ex:
+        raise GroupNotFound(name) from ex
     grp.click()
     time.sleep(5)
-    pg.locator("button:has(svg[data-icon='HistorySearchOutlined'])").first.click()
-    time.sleep(3)
+
+
+def _files_panel(pg) -> float:
+    """Open "Search in chat" → Files for the open chat; returns the panel's left edge."""
+    if not pg.get_by_text("Search in chat", exact=True).count():
+        pg.locator("button:has(svg[data-icon='HistorySearchOutlined'])").first.click()
+        time.sleep(3)
     pg.get_by_text("Files", exact=True).first.click()
     time.sleep(5)
     # panel left edge: everything right of the "Search in chat" title
@@ -267,106 +287,183 @@ def _download(pg, el, row, left_x: float):
     return dl.value
 
 
-def fetch(max_files: int = 40) -> dict:
-    """Download every Feishu group file not seen before. Returns stats."""
-    from playwright.sync_api import sync_playwright
-    stats = {"listed": 0, "new": 0, "downloaded": 0, "failed": 0}
-    if not SESSION.exists():
-        raise SessionExpired(f"no session file {SESSION}")
-    seen = _load_seen()
-    logs = FEISHU_ROOT / "logs"
+def _record_download(cfg: GroupConfig, row: FileRow, row_date: date, seq: int, dest: Path) -> None:
+    """Append one manifest.jsonl line: the post (name, size, sender, post date), which of its same-key
+    posts this is (seq, 0 = first) and where it landed (relative to drop_root)."""
+    line = {"name": row.name, "size": row.size, "sender": row.sender, "row_date": row_date.isoformat(),
+            "seq": seq, "downloaded_at": datetime.now().isoformat(timespec="seconds"),
+            "path": dest.relative_to(cfg.drop_root).as_posix()}
+    with open(cfg.drop_root / "manifest.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+
+def _mirror(cfg: GroupConfig, dest: Path) -> Path | None:
+    """Best-effort copy into the repo's raw-data folder, kept only where that folder's parent exists
+    (the OneDrive checkout launchd runs from; not worktrees or tests)."""
+    if cfg.mirror is None or not cfg.mirror.parent.is_dir():
+        return None
+    try:
+        folder = cfg.mirror / dest.parent.name
+        folder.mkdir(parents=True, exist_ok=True)
+        out = unique_dest(folder, dest.name)
+        shutil.copy2(dest, out)
+        return out
+    except Exception as ex:
+        logger.warning("feishu %s: mirror copy of %s failed: %s", cfg.name, dest.name, ex)
+        return None
+
+
+def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int) -> dict:
+    """Download every file of one group's Files tab not downloaded before. Returns stats."""
+    stats = {"listed": 0, "new": 0, "downloaded": 0, "failed": 0, "unparsed": 0}
+    logs = cfg.drop_root / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    for attempt in range(3):
+        t0 = time.time()
+        open_group(pg, cfg.name, reload or attempt > 0)
+        left_x = _files_panel(pg)
+        time.sleep(3)
+        if not _OFFLINE.search(pg.inner_text("body")):
+            break
+        logger.warning("feishu %s: offline banner after %.0fs (attempt %d) - retrying",
+                       cfg.name, time.time() - t0, attempt + 1)
+        pg.screenshot(path=str(logs / f"offline_{stamp}_{attempt}.png"))
+        time.sleep(30)
+    else:
+        raise RuntimeError("Feishu web client offline on 3 attempts - file list not trusted")
+    logger.info("feishu %s: Files tab open in %.0fs", cfg.name, time.time() - t0)
+    today = date.today()
+    seen = Seen.load(cfg.drop_root / ".seen_v2.json")
+    # The list is lazy/virtualised and re-renders after every download, so positional
+    # locators go stale: re-query after each download and handle ONE row per pass (chosen
+    # by pick_download on the stable keys), scrolling only when the visible rows are all
+    # done; stop after two scrolls that reveal nothing new.
+    k_max: dict[str, int] = {}
+    clicked: dict[str, int] = {}
+    failed_keys: set[str] = set()
+    unparsed: set[str] = set()
+    quiet = 0
+    for _ in range(80):
+        if not pg.get_by_text("Search in chat", exact=True).count():
+            left_x = _files_panel(pg)
+        before = (sum(k_max.values()), len(unparsed))
+        els, rows, keys = [], [], []
+        for el in _panel_file_names(pg, left_x):
+            row = _row_of(el)
+            try:
+                text = row.inner_text()
+            except Exception:
+                continue
+            fr = parse_row(text)
+            key = seen_key(fr, today)
+            if key is None:
+                unparsed.add(re.sub(r"\s+", " ", text).strip())
+            els.append(el)
+            rows.append((row, fr))
+            keys.append(None if key in failed_keys else key)
+        i = pick_download(keys, seen, k_max, clicked)
+        if i is not None and stats["downloaded"] < max_files:
+            key, (row, fr) = keys[i], rows[i]
+            stats["new"] += 1
+            try:
+                d = _download(pg, els[i], row, left_x)
+                if d is None:
+                    raise RuntimeError("no Download item in the row menu")
+                folder = cfg.drop_root / ("files" if cfg.manifest else "") / datetime.now().strftime("%Y-%m")
+                folder.mkdir(parents=True, exist_ok=True)
+                dest = unique_dest(folder, d.suggested_filename)
+                d.save_as(str(dest))
+                seq = seen.count(key)
+                seen.add(key)
+                seen.save()
+                clicked[key] = clicked.get(key, 0) + 1
+                stats["downloaded"] += 1
+                if cfg.manifest:
+                    _record_download(cfg, fr, date.fromisoformat(key.rsplit("|", 1)[1]), seq, dest)
+                _mirror(cfg, dest)
+                logger.info("feishu %s: downloaded %s", cfg.name, dest.name)
+            except Exception as ex:
+                stats["failed"] += 1
+                failed_keys.add(key)
+                logger.warning("feishu %s: download failed for [%s]: %s", cfg.name, key[:80], ex)
+                try:
+                    pg.screenshot(path=str(logs / f"fail_{stamp}_{stats['failed']}.png"))
+                except Exception:
+                    pass
+            pg.keyboard.press("Escape")
+            time.sleep(1.0)
+            continue
+        quiet = quiet + 1 if (sum(k_max.values()), len(unparsed)) == before else 0
+        if quiet >= 2:
+            break
+        pg.mouse.move(left_x + 150, 600)
+        pg.mouse.wheel(0, 400)
+        time.sleep(1.5)
+    stats["listed"] = sum(k_max.values())
+    stats["unparsed"] = len(unparsed)
+    if unparsed:
+        logger.warning("feishu %s: %d rows without a readable post date, not downloaded, e.g. %s",
+                       cfg.name, len(unparsed), sorted(unparsed)[:3])
+    pg.screenshot(path=str(logs / f"files_{stamp}.png"))
+    if stats["listed"] == 0 or stats["failed"]:
+        (logs / f"panel_{stamp}.html").write_text(pg.content())
+    return stats
+
+
+def _fetch_groups(pg, groups: list[GroupConfig], max_files: int) -> dict[str, dict]:
+    """Each group in turn on one page. A failed group is reported, never fatal to the next one;
+    only an expired session stops the run."""
+    out: dict[str, dict] = {}
+    reload = True
+    for cfg in groups:
+        try:
+            out[cfg.name] = _fetch_group(pg, cfg, reload, max_files)
+            reload = False
+        except SessionExpired:
+            raise
+        except GroupNotFound:
+            _notify(f"Feishu group not found: {cfg.name} — pin it in Feishu")
+            out[cfg.name] = {"error": "group not in the chat list - pin it in Feishu"}
+            reload = False
+        except Exception as ex:
+            logger.warning("feishu %s: failed: %s", cfg.name, ex)
+            out[cfg.name] = {"error": str(ex)[:300]}
+            reload = True
+    return out
+
+
+def fetch(max_files: int = 40, only: str | None = None) -> dict[str, dict]:
+    """Download new files from every group in GROUPS (or just `only`) in one browser session.
+    Returns stats per group; a group that failed has an `error` key instead."""
+    from playwright.sync_api import sync_playwright
+    groups = [g for g in GROUPS if only in (None, g.name)]
+    if not groups:
+        raise ValueError(f"unknown group: {only}")
+    if not SESSION.exists():
+        raise SessionExpired(f"no session file {SESSION}")
     with sync_playwright() as p:
         br = p.chromium.launch(headless=True)
         ctx = br.new_context(storage_state=str(SESSION), accept_downloads=True,
                              viewport={"width": 1500, "height": 950})
         pg = ctx.new_page()
         try:
-            for attempt in range(3):
-                t0 = time.time()
-                left_x = _open_files_tab(pg)
-                time.sleep(3)
-                if not _OFFLINE.search(pg.inner_text("body")):
-                    break
-                logger.warning("feishu: offline banner after %.0fs (attempt %d) - retrying",
-                               time.time() - t0, attempt + 1)
-                pg.screenshot(path=str(logs / f"offline_{stamp}_{attempt}.png"))
-                time.sleep(30)
-            else:
-                raise RuntimeError("Feishu web client offline on 3 attempts - file list not trusted")
-            logger.info("feishu: Files tab open in %.0fs", time.time() - t0)
-            # The list is lazy/virtualised and re-renders after every download, so
-            # positional locators go stale: re-query after each download and handle ONE
-            # unseen row per pass (matched by its row key), scrolling only when the
-            # visible rows are all done; stop after two scrolls that reveal nothing new.
-            listed: set[str] = set()
-            failed_keys: set[str] = set()
-            quiet = 0
-            for _ in range(80):
-                if not pg.get_by_text("Search in chat", exact=True).count():
-                    pg.locator("button:has(svg[data-icon='HistorySearchOutlined'])").first.click()
-                    time.sleep(2)
-                    pg.get_by_text("Files", exact=True).first.click()
-                    time.sleep(3)
-                target = None
-                before = len(listed)
-                for el in _panel_file_names(pg, left_x):
-                    row = _row_of(el)
-                    try:
-                        key = row_key(row.inner_text())
-                    except Exception:
-                        continue
-                    listed.add(key)
-                    if (target is None and key not in seen and key not in failed_keys
-                            and stats["downloaded"] < max_files):
-                        target = (el, row, key)
-                if target is not None:
-                    el, row, key = target
-                    stats["new"] += 1
-                    try:
-                        d = _download(pg, el, row, left_x)
-                        if d is None:
-                            raise RuntimeError("no Download item in the row menu")
-                        folder = FEISHU_ROOT / datetime.now().strftime("%Y-%m")
-                        folder.mkdir(parents=True, exist_ok=True)
-                        dest = unique_dest(folder, d.suggested_filename)
-                        d.save_as(str(dest))
-                        seen.add(key)
-                        _save_seen(seen)
-                        stats["downloaded"] += 1
-                        logger.info("feishu: downloaded %s", dest.name)
-                    except Exception as ex:
-                        stats["failed"] += 1
-                        failed_keys.add(key)
-                        logger.warning("feishu: download failed for [%s]: %s", key[:80], ex)
-                        try:
-                            pg.screenshot(path=str(logs / f"fail_{stamp}_{stats['failed']}.png"))
-                        except Exception:
-                            pass
-                    pg.keyboard.press("Escape")
-                    time.sleep(1.0)
-                    continue
-                quiet = quiet + 1 if len(listed) == before else 0
-                if quiet >= 2:
-                    break
-                pg.mouse.move(left_x + 150, 600)
-                pg.mouse.wheel(0, 400)
-                time.sleep(1.5)
-            stats["listed"] = len(listed)
-            pg.screenshot(path=str(logs / f"files_{stamp}.png"))
-            if stats["listed"] == 0 or stats["failed"]:
-                (logs / f"panel_{stamp}.html").write_text(pg.content())
+            out = _fetch_groups(pg, groups, max_files)
             ctx.storage_state(path=str(SESSION))  # keep refreshed cookies
         finally:
             br.close()
-    return stats
+    return out
 
 
 if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="Download new files from the Feishu groups (read-only).")
+    ap.add_argument("--max-files", type=int, default=40, help="per group")
+    ap.add_argument("--group", choices=[g.name for g in GROUPS], help="only this group")
+    args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
-        print(fetch())
+        print(json.dumps(fetch(args.max_files, args.group), ensure_ascii=False, indent=1))
     except SessionExpired as ex:
         _notify("Feishu session expired - run services/feishu_ingest/login.py")
         raise SystemExit(f"session expired: {ex}")

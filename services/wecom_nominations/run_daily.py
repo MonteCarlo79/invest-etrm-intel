@@ -308,12 +308,16 @@ def wait_for_network(max_wait_s: int = 1200, poll_s: int = 30) -> bool:
 
 
 def fetch_feishu() -> None:
-    """Pull new files from the Feishu group (from 2026-12-01) into the drop
-    folder collect() scans. Never fatal: WeCom still carries November's files,
-    and an expired session must not stop the rest of the pipeline."""
+    """Pull new files from the Feishu groups (蒙西 from 2026-12-01, 滨州 from 2026-12-15)
+    into their drop folders. Never fatal: WeCom still carries November's files, and an
+    expired session must not stop the rest of the pipeline. One log line per group."""
     from services.wecom_nominations import feishu_fetch
     try:
-        logger.info("feishu: %s", feishu_fetch.fetch())
+        for name, stats in feishu_fetch.fetch().items():
+            if "error" in stats:
+                logger.error("feishu %s: %s", name, stats["error"])
+            else:
+                logger.info("feishu %s: %s", name, stats)
     except feishu_fetch.SessionExpired as ex:
         feishu_fetch._notify("Feishu session expired - run services/feishu_ingest/login.py")
         logger.error("feishu: session expired (%s) - run services/feishu_ingest/login.py", ex)
