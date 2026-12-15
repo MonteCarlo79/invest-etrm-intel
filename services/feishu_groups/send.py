@@ -12,10 +12,12 @@ message carrying the quote, screenshots it, and marks the draft sent in drafts.j
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import re
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -24,6 +26,42 @@ from services.feishu_groups.scan import SESSION, STATE_DIR, open_group  # noqa: 
 
 SENDABLE = {"资产管理部门群", "资产管理决策", "资管交易运维产品沟通群"}  # owner 2026-12-12: 3rd group added
 DRAFTS = STATE_DIR / "drafts.json"
+LOCK = STATE_DIR / "run.lock"  # run.py holds it for a whole scan; drafts.json is only written under it
+
+
+@contextmanager
+def queue_lock(wait_s: float):
+    """Hold the scan's lock, waiting up to wait_s for a running scan to finish."""
+    f = open(LOCK, "a")
+    try:
+        deadline, told = time.monotonic() + wait_s, False
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("the Feishu scan is still running")
+                if not told:
+                    print("waiting for the Feishu scan to finish ...", flush=True)
+                    told = True
+                time.sleep(1)
+        yield
+    finally:
+        f.close()
+
+
+def record(no: int, **fields) -> None:
+    """Mark draft `no` from a fresh read of the queue, so drafts the scan added meanwhile are kept."""
+    with queue_lock(1800):
+        drafts = json.loads(DRAFTS.read_text())
+        d = next((x for x in drafts if x["no"] == no), None)
+        if d is None:
+            raise LookupError(f"draft {no} is no longer in {DRAFTS}")
+        d.update(fields)
+        tmp = DRAFTS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(drafts, ensure_ascii=False, indent=1))
+        tmp.replace(DRAFTS)
 
 
 def open_reply(pg, msg_id: str) -> bool:
@@ -108,7 +146,11 @@ def main() -> int:
     text_override = a[a.index("--text") + 1] if "--text" in a else None
     dry = "--dry-run" in a
     plain = "--plain" in a
-    drafts = json.loads(DRAFTS.read_text())
+    try:
+        with queue_lock(900):
+            drafts = json.loads(DRAFTS.read_text())
+    except TimeoutError:
+        sys.exit("NOT SENT: the Feishu scan is still running; try again in a few minutes")
     d = next((x for x in drafts if x["no"] == no), None)
     if d is None:
         sys.exit(f"no draft {no}")
@@ -156,9 +198,12 @@ def main() -> int:
             body = MENTION.sub("", text).strip()
             ok = (body[:15] in got.replace("\n", "") and (not quoted or "Reply to" in got or "回复" in got)
                   and all(mine.locator(".mention", has_text=f"({h})").count() for h in handles))
-            d.update(status="sent" if ok else "unverified", sent_at=datetime.now().isoformat(timespec="minutes"),
-                     sent_text=text, screenshot=str(shot))
-            DRAFTS.write_text(json.dumps(drafts, ensure_ascii=False, indent=1))
+            try:
+                record(no, status="sent" if ok else "unverified", sent_at=datetime.now().isoformat(timespec="minutes"),
+                       sent_text=text, screenshot=str(shot))
+            except (TimeoutError, LookupError) as e:
+                print(f"SENT BUT NOT RECORDED ({e}): mark draft {no} as sent in {DRAFTS} before anyone sends it again: {shot}")
+                return 1
             print(("SENT" if ok else "UNVERIFIED (check screenshot)") + f" draft {no} -> {d['group']}: {shot}")
             ctx.storage_state(path=str(SESSION))
             return 0 if ok else 1
