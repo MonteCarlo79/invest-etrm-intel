@@ -57,6 +57,7 @@ _DOWNLOAD_HINT = re.compile(r"download|下载", re.I)
 # Feishu's own offline banner (the China link drops for minutes at a time). A
 # Files list read while it shows can be empty or partial — never trust it.
 _OFFLINE = re.compile(r"No internet connection|Loading failed|网络连接不可用|加载失败")
+QUIET_SCROLLS = 5   # scrolls (2.5 s apart) with no new Files-tab row before the list counts as complete
 
 
 class SessionExpired(RuntimeError):
@@ -335,10 +336,11 @@ def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int) -> dict:
     logger.info("feishu %s: Files tab open in %.0fs", cfg.name, time.time() - t0)
     today = date.today()
     seen = Seen.load(cfg.drop_root / ".seen_v2.json")
-    # The list is lazy/virtualised and re-renders after every download, so positional
-    # locators go stale: re-query after each download and handle ONE row per pass (chosen
-    # by pick_download on the stable keys), scrolling only when the visible rows are all
-    # done; stop after two scrolls that reveal nothing new.
+    # The list is lazy and re-renders after every download, so positional locators go
+    # stale: re-query after each download and handle ONE row per pass (chosen by
+    # pick_download on the stable keys), scrolling only when the loaded rows are all done.
+    # Older rows load in pages a few seconds after a scroll (live 2026-12-15: up to ~3 polls
+    # apart), so stop only after QUIET_SCROLLS scrolls in a row that reveal nothing new.
     k_max: dict[str, int] = {}
     clicked: dict[str, int] = {}
     failed_keys: set[str] = set()
@@ -395,11 +397,11 @@ def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int) -> dict:
             time.sleep(1.0)
             continue
         quiet = quiet + 1 if (sum(k_max.values()), len(unparsed)) == before else 0
-        if quiet >= 2:
+        if quiet >= QUIET_SCROLLS:
             break
         pg.mouse.move(left_x + 150, 600)
         pg.mouse.wheel(0, 400)
-        time.sleep(1.5)
+        time.sleep(2.5)
     stats["listed"] = sum(k_max.values())
     stats["unparsed"] = len(unparsed)
     if unparsed:

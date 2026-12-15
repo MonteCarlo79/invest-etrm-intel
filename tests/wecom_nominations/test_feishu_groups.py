@@ -154,3 +154,66 @@ def test_fetch_feishu_logs_each_group(monkeypatch, caplog):
     assert set(recs) == {"feishu 资产管理-储能场站日报群", "feishu 滨州储能对接群"}   # one line per group
     assert recs["feishu 资产管理-储能场站日报群"].levelno == logging.INFO
     assert recs["feishu 滨州储能对接群"].levelno == logging.ERROR and "not listed" in recs["feishu 滨州储能对接群"].getMessage()
+
+
+class _LazyPanel:
+    """A Files tab whose rows load in pages after scrolls: 14 rows, 28 after one scroll, all 32 only
+    after four (live 2026-12-15: the last page came ~3 polls after the previous one)."""
+    url = "https://envision-energy.feishu.cn/next/messenger/"
+
+    def __init__(self):
+        self.wheels = 0
+        self.rows = [f"日内机组计划出清数据 ({i}).xlsx 24.1 KB 用户174271 Dec {5 + i % 9}" for i in range(32)]
+        panel = self
+
+        class _Mouse:
+            def move(self, *a):
+                pass
+
+            def wheel(self, *a):
+                panel.wheels += 1
+
+        self.mouse, self.keyboard = _Mouse(), _Keyboard()
+
+    def loaded(self):
+        return self.rows[:14 if self.wheels < 1 else 28 if self.wheels < 4 else 32]
+
+    def get_by_text(self, *a, **k):
+        return type("L", (), {"count": lambda self: 1})()
+
+    def inner_text(self, sel):
+        return ""
+
+    def screenshot(self, path):
+        Path(path).write_bytes(b"")
+
+    def content(self):
+        return ""
+
+
+class _El:
+    def __init__(self, text):
+        self.text = text
+
+    def inner_text(self):
+        return self.text
+
+
+def test_lazy_files_tab_reaches_the_last_page(tmp_path, monkeypatch):
+    pg = _LazyPanel()
+    monkeypatch.setattr(ff, "open_group", lambda pg, name, reload: None)
+    monkeypatch.setattr(ff, "_files_panel", lambda pg: 100.0)
+    monkeypatch.setattr(ff, "_panel_file_names", lambda pg, x: [_El(t) for t in pg.loaded()])
+    monkeypatch.setattr(ff, "_row_of", lambda el: el)
+
+    class _DL:
+        def __init__(self, name):
+            self.suggested_filename = name
+
+        def save_as(self, path):
+            Path(path).write_bytes(b"x")
+
+    monkeypatch.setattr(ff, "_download", lambda pg, el, row, x: _DL(el.text.split(" 24.1 KB")[0]))
+    cfg = ff.GroupConfig("滨州储能对接群", tmp_path, manifest=True, read_chat=False)
+    stats = ff._fetch_group(pg, cfg, True, 100)
+    assert (stats["listed"], stats["downloaded"], stats["unparsed"]) == (32, 32, 0)
