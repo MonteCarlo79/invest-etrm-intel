@@ -52,10 +52,10 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
 
    **储能申报 capture (owner, 2026-12-15).**
    - Capturing the 蒙西 and 滨州 申报 belongs to Codex: files, chat text, screenshots and their OCR. Claude Code does not build or extend capture for them.
-   - Codex has no AWS access. After each capture it writes the group's cumulative folder `~/Library/Application Support/bess-platform/codex-capture/<mengxi|binzhou>/` and finishes with `READY.json`.
-   - Claude Code's launchd job `ai.pjh-etrm.capture-upload` (`services/capture_upload/run.py`, every 5 min) uploads each new run, then mirrors the folder to `s3://bess-uploader-data-chen-singp-2026/codex-capture/<group>/` and writes `UPLOAD_RESULT.json` back:
-     - 滨州: `services.shandong_storage.payload --ship` into `marketdata.shandong_storage_*`;
-     - 蒙西: workbooks staged into the nomination drop, then the nomination pipeline without its Feishu fetch (`mengxi_ship.py`).
+   - Codex has no AWS access. After each capture it writes a run folder `~/Library/Application Support/bess-platform/codex-capture/<mengxi|binzhou>/inbox/<run_id>/` and finishes it with an empty `READY`.
+   - Claude Code's launchd job `ai.pjh-etrm.capture-upload` (`services/capture_upload/run.py`, 07:00 / 15:00 / 23:00) archives each finished run to `s3://bess-uploader-data-chen-singp-2026/codex-capture/<group>/runs/<run_id>/`, loads it, deletes the local downloads and writes `LAST_RESULT.json` back:
+     - 滨州: runs merged into `codex-capture/binzhou/merged/`, then `services.shandong_storage.payload --ship` into `marketdata.shandong_storage_*`. Merged workbooks are kept 7 days, because each load rebuilds those days; loads never reach back past deleted ones.
+     - 蒙西: workbooks staged into the nomination drop, then the nomination pipeline without its Feishu fetch (`mengxi_ship.py`). Run folders and drop copies are deleted after the load.
    - Contract and findings: `work/01_trading/任务_Codex_储能申报采集修复与上传_20261215.md`.
    - The launchd nomination collector keeps running unchanged until the owner retires its Feishu fetch, once Codex's 蒙西 capture is stable.
 3. **One channel each way:**
