@@ -31,11 +31,11 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
 1. **Who owns what.**
    - **Codex, the information and reply body:**
      - source capture, OCR, transcripts and extraction for every `work/` lane;
-     - lanes 01, 02, 03, 05, 06, 07 and 10 end to end: notes, analysis, documents, decks, workbooks, reconciliations and business acceptance tests;
+     - lanes 01, 02, 03, 05, 07 and 10 end to end: notes, analysis, documents, decks, workbooks, reconciliations and business acceptance tests;
      - replies to the conversations it reads. It drafts them and sends each one only after the owner says 「发 N」 in a Codex session (e.g. `services/feishu_groups/send.py`). Nothing is auto-sent;
-     - in 04, 08 and 09, only raw capture output dropped into the lane's `inbox/`, on request.
+     - in 04, 06, 08 and 09, only raw capture output dropped into the lane's `inbox/`, on request.
    - **Claude Code, for deep thinking and integration:**
-     - lanes `04_investment_policy`, `08_events` and `09_management`, which carry external and upward communications: notes, analysis, IC opinions, policy feedback, speeches and external decks, management reporting and outbound drafts (the owner sends those himself);
+     - lanes `04_investment_policy`, `06_ai_trading`, `08_events` and `09_management`, which carry external and upward communications (06: the 天机 / AI trading value story, since 2026-12-15): notes, analysis, IC opinions, policy feedback, AI-trading value cases, speeches and external decks, management reporting and outbound drafts (the owner sends those himself);
      - all apps and agents, and Hermes;
      - the platform KB, databases and ingestion pipelines;
      - AWS infrastructure and deployments, and platform Git;
@@ -48,7 +48,7 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
    - anything that calls an LLM API on its own;
    - anything that sends messages without a person approving each one (bots such as Hermes).
 
-   Codex's tools run only on request. They have no schedules, write only inside Codex's lanes and the 04/08/09 `inbox/` folders, and send nothing except owner-approved replies. Since 2026-12-14 the `feishu_groups` scan has generated its summaries and drafts with the Mac's Codex CLI (ChatGPT login), because the Mac can't reliably reach the Anthropic API. Keep it that way unless the owner decides otherwise.
+   Codex's tools run only on request. They have no schedules, write only inside Codex's lanes and the 04/06/08/09 `inbox/` folders, and send nothing except owner-approved replies. Since 2026-12-14 the `feishu_groups` scan has generated its summaries and drafts with the Mac's Codex CLI (ChatGPT login), because the Mac can't reliably reach the Anthropic API. Keep it that way unless the owner decides otherwise.
 3. **One channel each way:**
    - **Requests:** Codex writes `work/<lane>/任务_<app>_<description>_<YYYYMMDD>.md`. Read a brief when asked, and check its assumptions against the platform (SQL, code), not by re-reading business sources.
    - **Replies:** append a dated `## 回执 (Claude Code, YYYY-MM-DD)` section to that brief. It covers:
@@ -58,10 +58,10 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
      - limitations and open decisions;
      - what Codex should re-check.
 
-     Outside 04, 08 and 09, this is the only thing Claude Code writes under `work/`.
+     Outside 04, 06, 08 and 09, this is the only thing Claude Code writes under `work/`.
    - **Numbers:** Codex reads the local replica read-only through `docs/business_views.md`. Keep that file current: a change to a listed object updates it in the same commit.
-4. Keep `work/` content out of platform Git, engineering memory and the KB unless the owner says otherwise. Lanes 04, 08 and 09 keep their confidentiality rules (`work/CLAUDE.md` and the lane files). All existing approval requirements stay in force, and nothing outbound leaves without the owner's explicit approval.
-5. Start platform sessions in `~/bess-platform-local` (memory is linked there) and 04/08/09 sessions in their lane folders. Keep sessions short and task-scoped.
+4. Keep `work/` content out of platform Git, engineering memory and the KB unless the owner says otherwise. Lanes 04, 06, 08 and 09 keep their confidentiality rules (`work/CLAUDE.md` and the lane files). All existing approval requirements stay in force, and nothing outbound leaves without the owner's explicit approval.
+5. Start platform sessions in `~/bess-platform-local` (memory is linked there) and 04/06/08/09 sessions in their lane folders. Keep sessions short and task-scoped.
 
 ---
 
