@@ -225,14 +225,18 @@ def open_group(pg, name: str, reload: bool) -> None:
     """Click the group in the chat list (reload = load the messenger first). Read-only: a group that
     is not listed raises GroupNotFound — the old Meta+K fallback typed into Feishu's search box."""
     if reload:
-        pg.goto(MESSENGER, timeout=90000)
+        # Not the load event: it waits on slow resources and passed the 90 s timeout on 2026-12-15
+        # (that day's 11:00 fetch failed). The group appearing in the chat list means the app is ready.
+        pg.goto(MESSENGER, timeout=90000, wait_until="domcontentloaded")
         time.sleep(5)
     if "accounts." in pg.url or "/login" in pg.url:
         raise SessionExpired(pg.url)
     grp = pg.get_by_text(name, exact=True).first
     try:
-        grp.wait_for(timeout=60000 if reload else 20000)
+        grp.wait_for(timeout=120000 if reload else 20000)
     except Exception as ex:
+        if "accounts." in pg.url or "/login" in pg.url:
+            raise SessionExpired(pg.url) from ex
         raise GroupNotFound(name) from ex
     grp.click()
     time.sleep(5)
