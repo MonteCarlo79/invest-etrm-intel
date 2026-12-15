@@ -10,13 +10,15 @@ ai.pjh-etrm.capture-upload at 07:00, 15:00 and 23:00) uploads every finished run
                message that posted it), then services.shandong_storage.payload --ship
                mengxi: copy the workbooks into the nomination collector's drop (FEISHU_ROOT/codex/),
                then the nomination pipeline without its own Feishu fetch (mengxi_ship.py)
-  3. clean up  delete the run folders and the drop copies; everything is in S3 by then. 滨州 workbooks
-               posted in the last RETAIN_DAYS stay in merged/, because each load rebuilds those days
-               from them. Older ones are deleted, and loads never reach back past them.
+  3. confirm   wait for the ECS writers the load launched; their exit codes and last log lines (row
+               counts) go into the result, so nobody has to check RDS by hand
+  4. clean up  only when every writer succeeded: delete the run folders and the drop copies. 滨州
+               workbooks posted in the last RETAIN_DAYS stay in merged/, because each load rebuilds those
+               days from them. Older ones are deleted, and loads never reach back past them.
 
-Each upload writes <group>/results/<stamp>.json and <group>/LAST_RESULT.json, which Codex reads. A run
-that fails stays in the inbox and is retried at the next slot; MAX_ATTEMPTS failures in a row raise a
-Mac notification.
+Each upload writes <group>/results/<stamp>.json and <group>/LAST_RESULT.json (status, db_writes,
+deleted), which Codex reads instead of asking for a receipt. A run that fails stays in the inbox and is
+retried at the next slot; MAX_ATTEMPTS failures in a row raise a Mac notification.
 
 Run folder contract (Codex writes; brief work/01_trading/任务_Codex_储能申报采集修复与上传_20261215.md):
   manifest.jsonl  one line per workbook downloaded in this run: {name, size, sender, row_date,
@@ -32,9 +34,11 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -51,6 +55,11 @@ BUCKET = "bess-uploader-data-chen-singp-2026"  # same bucket as wecom_nomination
 # The nomination job runs from the OneDrive checkout; its mirror path (collector.ONEDRIVE_ROOT) is relative.
 NOMINATION_CWD = Path.home() / "Library/CloudStorage/OneDrive-Personal/ETRM/bess-platform"
 NOMINATION_LABEL = "ai.pjh-etrm.wecom-nominations-daily"
+# Both loads write RDS through one-off ECS writers on the mengxi-dashboard task definition
+# (wecom_nominations.run_daily._launch_writer); the job waits for them before it deletes anything.
+WRITER_RE = re.compile(r"ECS writer launched: \S+/([0-9a-f]{32})")
+WRITER_LOGS = ("/ecs/bess-platform", "mengxi-dashboard/mengxi-dashboard/{}")
+WRITER_WAIT_S = 2400
 
 
 def _now() -> str:
@@ -85,6 +94,45 @@ def _aws() -> str:
 def notify(msg: str) -> None:
     subprocess.run(["osascript", "-e", f'display notification "{msg}" with title "Codex 采集上传"'],
                    capture_output=True)
+
+
+def _aws_json(*args: str) -> dict:
+    err = ""
+    for _ in range(3):
+        r = subprocess.run([_aws(), *args, "--region", "ap-southeast-1", "--output", "json"],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode == 0:
+            return json.loads(r.stdout or "{}")
+        err = r.stderr[-300:]
+        time.sleep(10)
+    raise RuntimeError(f"aws {' '.join(args[:2])} failed: {err}")
+
+
+def confirm_writers(output: str) -> dict:
+    """Wait for the ECS writers the load launched and return each one's exit code and last log lines,
+    so the result shows what reached RDS without anyone looking it up. Raises if one failed."""
+    ids = WRITER_RE.findall(output)
+    if not ids:
+        raise RuntimeError("the load launched no ECS writer")
+    deadline = time.monotonic() + WRITER_WAIT_S
+    while True:
+        tasks = _aws_json("ecs", "describe-tasks", "--cluster", "bess-platform-cluster", "--tasks", *ids)["tasks"]
+        if len(tasks) == len(ids) and all(t["lastStatus"] == "STOPPED" for t in tasks):
+            break
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"ECS writers still running after {WRITER_WAIT_S} s: {ids}")
+        time.sleep(30)
+    group, stream = WRITER_LOGS
+    writes = {}
+    for t in tasks:
+        tid = t["taskArn"].rsplit("/", 1)[1]
+        events = _aws_json("logs", "get-log-events", "--log-group-name", group,
+                           "--log-stream-name", stream.format(tid), "--limit", "5").get("events", [])
+        writes[tid] = {"exit": t["containers"][0].get("exitCode"), "log": [e["message"] for e in events][-3:]}
+    failed = {k: v for k, v in writes.items() if v["exit"] != 0}
+    if failed:
+        raise RuntimeError(f"ECS writer(s) failed: {json.dumps(failed, ensure_ascii=False)}")
+    return writes
 
 
 def _nomination_job_running() -> bool:
@@ -231,10 +279,12 @@ def process(group: str) -> str | None:
             archive(group, run)
         if group == "binzhou":
             res["merged_workbooks"] = merge_binzhou(runs, gdir / "merged")
-            res["output"] = load_binzhou(gdir / "merged", state.get("reload_floor"))[-1500:]
+            out = load_binzhou(gdir / "merged", state.get("reload_floor"))
         else:
             res["staged_workbooks"] = stage_mengxi(runs)
-            res["output"] = load_mengxi()[-1500:]
+            out = load_mengxi()
+        res["output"] = out[-1500:]
+        res["db_writes"] = confirm_writers(out)  # nothing is deleted unless every writer succeeded
     except Exception as exc:  # noqa: BLE001
         state["failures"] = state.get("failures", 0) + 1
         res.update(status="failed", error=str(exc)[-1500:], failures_in_a_row=state["failures"])

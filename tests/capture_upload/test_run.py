@@ -21,6 +21,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "load_mengxi", lambda: calls["mengxi"].append(
         sorted(p.name for p in (tmp_path / "drop" / "codex").iterdir())) or "DONE")
     monkeypatch.setattr(run, "notify", lambda msg: calls["notify"].append(msg))
+    monkeypatch.setattr(run, "confirm_writers", lambda out: {"t1": {"exit": 0, "log": ["DONE 1"]}})
     return tmp_path / "capture", calls
 
 
@@ -76,6 +77,39 @@ def test_a_failed_load_keeps_the_runs_and_notifies_once(env, monkeypatch):
     monkeypatch.setattr(run, "load_binzhou", lambda merged, floor: "DONE")
     run.main()
     assert not r.exists() and last(root, "binzhou")["status"] == "shipped"
+
+
+def test_a_failed_db_write_keeps_the_runs(env, monkeypatch):
+    root, calls = env
+
+    def writer_failed(out):
+        raise RuntimeError("ECS writer(s) failed")
+
+    monkeypatch.setattr(run, "confirm_writers", writer_failed)
+    r = make_run(root, "binzhou", "20261215-1000")
+    run.main()
+    assert r.exists() and last(root, "binzhou")["status"] == "failed"
+
+
+def test_confirm_writers_records_exit_codes_and_logs(monkeypatch):
+    ids = ["a" * 32, "b" * 32]
+    out = "".join(f"INFO ECS writer launched: arn:aws:ecs:x:1:task/bess-platform-cluster/{i}\n" for i in ids)
+    exit_codes = {"a" * 32: 0, "b" * 32: 0}
+
+    def fake_aws(*args):
+        if args[1] == "describe-tasks":
+            return {"tasks": [{"taskArn": f"t/{i}", "lastStatus": "STOPPED", "containers": [{"exitCode": exit_codes[i]}]}
+                              for i in ids]}
+        return {"events": [{"message": "zones 10 rows"}, {"message": "DONE 10"}]}
+
+    monkeypatch.setattr(run, "_aws_json", fake_aws)
+    writes = run.confirm_writers(out)
+    assert set(writes) == set(ids) and writes[ids[0]] == {"exit": 0, "log": ["zones 10 rows", "DONE 10"]}
+    exit_codes["b" * 32] = 1
+    with pytest.raises(RuntimeError, match="failed"):
+        run.confirm_writers(out)
+    with pytest.raises(RuntimeError, match="no ECS writer"):
+        run.confirm_writers("nothing launched")
 
 
 def test_an_archive_failure_skips_the_load_and_keeps_the_runs(env, monkeypatch):
