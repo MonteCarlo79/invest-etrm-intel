@@ -123,3 +123,5 @@ knowledge/topics/
 knowledge/spot_market/01_daily_reports/
 knowledge/sources/
 knowledge/daily/
+# The owner's day-job notes (OneDrive work/): never in git (owner 2026-12-15)
+/work/
