@@ -1479,3 +1479,50 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
   3. Exclude `work/` from git?
 - After the next OneDrive sync, confirm the root `AGENTS.md` equals the committed `agents.md` and that `work/` is untouched. Until that sync, Codex should run `send.py` from `~/bess-platform-local`.
 - Check that Codex removed the temporary notice from `work/AGENTS.md`.
+
+## Session Summary, 2026-12-15 (session 55299fe2 "trader": 滨州储能对接群 capture → loader only; 申报 capture moves to Codex)
+**Worked on:** Built the 滨州储能对接群 capture from Codex's brief: Feishu files plus chat bids, written to four 山东 tables. The owner then assigned 申报 capture to Codex, so only the RDS loader landed on main.
+**Completed:**
+- Spec revision 9d918ed1 and plan 7c4edb1d. Executed natively on branch `feat/binzhou-capture` (worktree `~/bess-wt-bz`): 113 tests, a final review by a fresh Opus subagent, and one fix pass. The branch is pushed at cb4e5824 and NOT merged, because it changes the `feishu_fetch.py` that the live 蒙西 job runs.
+- Loader merged to main 6ddcf7da. `services/shandong_storage/`:
+  - `results.py`: DA 96, intraday plan, 调频 DA/ID and status-template parsers;
+  - `bids.py`: the energy-vs-调频 bid rules;
+  - `payload.py`: file↔chat matching, the table rows, the DDL, and an ECS writer that replaces the window from the capture's first trading day.
+
+  Also `db/ddl/marketdata/shandong_storage.sql` and a `docs/business_views.md` row. Command: `python -m services.shandong_storage.payload --root <folder> [--since] [--ship]`.
+- 07c35066: main's `test_ship_resilience` no longer runs the LIVE Feishu fetch. It did twice this session: at 09:41 it put 9 real 蒙西 files into the drop; at 17:09 it only read.
+- 57c9695c: `CLAUDE.md` records the 申报 split. The 回执 and an update are appended to `work/01_trading/任务_trader_滨州每日申报采集_20261212.md`, with the handover and the capture-folder contract.
+- Read-only live dry run:
+  - 33/33 files and 164 messages from 12-03;
+  - bid rows for trading days 12-06 → 12-14;
+  - DA Σ电量 = file column on 6/6 days.
+- Where the brief's examples are wrong: 12-05 efficiency is 94% (the 93% is the 12-06 correction); 12-09 调频 is 2元 (10.9 was corrected at 14:36, with a submitter screenshot at 14:41). From 12-14 the bidders post screenshots + 已申报, with no text prices.
+**In progress:**
+- No `marketdata.shandong_storage_*` tables exist yet. The first load waits for Codex's first 滨州 capture folder: `manifest.jsonl` + `files/` + `chat.json`, exactly as the capture branch writes them.
+- The 蒙西 launchd collector runs the old code unchanged (owner). Known problems:
+  - duplicate re-downloads: its seen key embeds the rolling time label (12-14 11:08: 40 downloads);
+  - Feishu load timeouts and network drops: on 12-15 the 11:00 and 16:00 fetches failed, and the 16:36 zones ship to S3 failed.
+
+  The 19:00 run re-ships the full set.
+**Decisions made:**
+- **Ownership (owner).** Codex captures the 滨州 and 蒙西 储能申报. Claude Code keeps the RDS side ("go ahead"). The 蒙西 job keeps running unchanged until Codex's capture replaces it.
+- **Merging the capture branch.** Never merge `feat/binzhou-capture`'s fetcher changes to main without the owner. Other sessions sync the OneDrive launchd checkout from main, so a merge would change the 蒙西 job, and its first 滨州 run would create the RDS tables unapproved.
+- **Loader writes.**
+  - The replace window starts at the capture's first trading day, so a recent-only capture never clears older days.
+  - A table with no rows in the payload is left alone.
+  - The writer is 6.2 KB, under RunTask's 8,192-character overrides limit.
+- **Bid rules (provisional).**
+  - Energy and 调频 are alternative modes; the last mode message before the 17:00 cutoff (provisional; evidence ≥14:52) wins.
+  - Efficiency comes from that posting day only.
+  - `submitted_at` is the first 用户174271 image, post or 已提交 after the final bid.
+  - Allowlist: 高婷婷, 李菲.
+- **Trading day.** DA and 调频-DA results posted ≥12:00 belong to the next day; bids and status templates are D+1.
+**Next session:**
+- **When Codex delivers a capture:**
+  1. `python -m services.shandong_storage.payload --root <folder>` (preview).
+  2. `--ship`, which creates the 4 tables and loads them.
+  3. Verify on RDS via run-task: counts per day, the brief checks, DA Σ电量, and 调频 awards ≥ the bid price.
+  4. Report in the brief's 回执.
+- Check that the 12-15 19:00 run re-shipped zones (`/tmp/wecom_nominations_daily.err`).
+- If Codex reuses the capture branch, the findings are in `~/bess-wt-bz/.superpowers/sdd/2026-12-15-binzhou-capture/progress.md`. The Files tab loads lazily in pages (the 蒙西 tab ends at about 15 rows with "No more results"). The chat opens at the unread divider, so scroll to the newest first, and scroll in JS rather than with the mouse wheel. A Feishu-edited file reads "10.6 KBLast updated …". Same-key re-posts must be paired oldest first, and recalls are matched by id.
+- Open owner items: the real cutoff, the allowlist, OCR for screenshot bids, the 滨州 actuals source, and the 10 pre-existing test collection errors (package-name collisions in asset_risk, hermes, interconnector, market_maker, province_fundamentals and deal_structurer tests).
