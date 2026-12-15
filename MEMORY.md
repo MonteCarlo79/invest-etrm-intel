@@ -1457,3 +1457,25 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Trader session: confirm the mengxi book prices charging at the node hourly average and discharging at the node 15-min price, and that zones are fleet-wide (one set per day).
 - Local replica: the last snapshot is 2026-12-14 05:42 CST; the 12-15 nightly sync didn't land.
 - `assets/operating/复盘/储能/蒙西/`: the 8月 and 9月 decks are still untracked (they are in the KB as docs 11919–11925).
+
+## Session Summary, 2026-12-15 (work root session: Codex handover brief, send.py lock, lane 06)
+**Worked on:** Codex's handover/sync brief (read-only platform checks + 回执), the feishu_groups `drafts.json` double-write, and moving lane 06 to Claude Code.
+**Completed:**
+- Answered `work/06_ai_trading/任务_ClaudeCode_协作交接与同步核验_20261215.md` with a 回执 and two dated notes:
+  - The root `AGENTS.md` is tracked as lowercase `agents.md` (the Mac filesystem is case-insensitive, so `git ls-files AGENTS.md` misses it). The OneDrive tree was 12 commits behind (`a8066373`). A dry run of the next plumbing-ff sync gave 14 paths: 13 clean, and 1 conflict, `agents.md`. That conflict is the planned restore (the 52 KB OneDrive copy becomes the 1 KB committed version); its extra content is in git history, and a backup is at `~/onedrive-root-backups/AGENTS.md.onedrive-root.20261215`.
+  - `work/` has no tracked files, so the sync can't touch it, but it isn't git-ignored either.
+  - The feishu_groups scan cannot send: `send.py` is manual only, and the Codex CLI runs read-only with its tools off.
+  - `work/_agent_feedback/README.md` now matches the 12-15 split (Claude Code alone harvests; lane 10 doesn't feed).
+- `11e65805`: `send.py` shares `~/feishu-scan/run.lock` with `run.py`. It reads the queue under the lock, then re-reads it under the lock and atomically writes only the sent draft. Before this, an unlocked send could drop drafts queued while it was sending, and the next run reused their numbers. `tests/test_feishu_send_lock.py` (3 tests) and `test_feishu_codex.py` (5) pass. Live immediately, because launchd runs from the clone.
+- `d00cde90`: lane 06 (AI trading enabler) moves to Claude Code. Updated the repo `CLAUDE.md` lane lists (also copied into the OneDrive tree) and `work/CLAUDE.md`; created `work/06_ai_trading/CLAUDE.md` and `inbox/`. Codex was told through a temporary notice at the top of `work/AGENTS.md` and a 回执 note.
+**In progress:**
+- Codex still has to fold the notice into `work/AGENTS.md` and `06_ai_trading/AGENTS.md` (capture-only, like 08), then delete it.
+- Brief item 3 was handed to the 04 and 09 sessions; the owner has paste-ready prompts.
+**Decisions made:** owner: lane 06 belongs to Claude Code (2026-12-15); owner approved the `send.py` lock fix.
+**Next session:**
+- Owner decisions pending:
+  1. Keep the 21:00 KB handoff of the lane-05 scan note (`~/feishu-scan/kb_enabled`, on since 12-12) under rule 4?
+  2. 给 agent harvester: add a per-lane quota or round-robin, or raise the cap; and read subfolders? The `给 agent` sections in `01_trading/资管群_feed/` and `05_asset_management/feishu_scan/` are never read today.
+  3. Exclude `work/` from git?
+- After the next OneDrive sync, confirm the root `AGENTS.md` equals the committed `agents.md` and that `work/` is untouched. Until that sync, Codex should run `send.py` from `~/bess-platform-local`.
+- Check that Codex removed the temporary notice from `work/AGENTS.md`.
