@@ -151,3 +151,44 @@ day-ahead, ~20:00–22:00) are stored at the next day's 11:00 run; a 22:30 run c
 ## Left to the builder
 
 Row/DOM selectors for the chat, exact regexes beyond the observed patterns, DDL column types, and the local log format.
+
+## Revision 2026-12-15 — brief, owner "continue", full chat read
+
+Source: brief `work/01_trading/任务_trader_滨州每日申报采集_20261212.md` (asks 1–5 match this design) and a read-only read of all
+128 group messages (12-03 → 12-12). The owner's "continue" approved this design. The DDL, the backfill and the update of the
+launchd checkout still each need an explicit yes at that step.
+
+- **Table names follow the brief:** `marketdata.shandong_storage_da_clear_96`, `shandong_storage_id_plan_96`,
+  `shandong_storage_freq_clear_h`, `shandong_storage_bid_daily` (replacing `bess_sd_*`). Every row is keyed by `trading_day`
+  (the day the bid or result applies to). `bid_daily` also carries `bid_date` (the posting day), because the brief's check
+  examples are given by posting day.
+- **Bid semantics, from the real messages:**
+  - **Energy and 调频 are alternative modes for a day;** the last mode message before the cutoff wins. On 12-08 a 10:37 energy
+    bid was replaced at 14:43 ("明天申报策略调整，明日申报调频"), and no DA energy result was posted for 12-09. Fields of the
+    losing mode are NULL in the row and stay visible in `messages`.
+  - **Efficiency** counts from any allowlisted message matching 转换(效)率 … N%, including "储能转换率先填93%" (12-09). It is
+    independent of the mode. It is not carried forward from earlier days.
+  - **Submission evidence:** `submitted_at` is the first message from the submitter account (用户174271) after the final bid
+    message: 已提交 text, a post, or a screenshot. Example: the 12-09 14:36 correction to 2元 is followed by a submitter
+    screenshot at 14:41, so the effective 12-10 调频 bid is 2元, not the 10.9元 the brief expects.
+  - **Cutoff** stays a provisional 17:00 setting. Evidence gives a lower bound of 14:52: the 12-08 14:43 switch was effective
+    and was submitted at 14:52.
+- **Declared status:** `status_24h` comes from that day's 日前充放电填充模板 (allowlisted sender, before the cutoff). If there
+  is none, it comes from the latest 滨州北海储能充放电状态缺省参数. `status_source` is 'template' or 'default'.
+- **Chat reader:**
+  - The chat opens at the first unread message, so the reader scrolls to the bottom first. `services/feishu_groups/scan.py`
+    has the same blind spot (noted, not changed here).
+  - A recall keeps the message id, which becomes a "… recalled a message." notice. A stored message is marked recalled
+    only when its own id comes back as that notice; a missing message is never treated as recalled.
+  - Each run re-reads 72 h of chat (and at least back to the last stored id), so edits and recalls in that window are seen.
+- **Seen-key fix (both groups):**
+  - The key is name|size|sender|post-date, with a count of downloads per key.
+  - The old key embedded the Files-tab time label, which rolls over (11:00 → Yesterday → Dec 11), so each post was
+    downloaded about 3 times (192 of 204 files had several keys; the 3 MB 武川 schedules were the worst).
+  - The old `.seen.json` is left in place. The first run on the new key re-downloads the ≤45 listed rows once.
+- **The brief's "3 h run" was the Mac asleep.** The 12-14 13:00 run lasted 13:00:08 → 13:08:57. The Mac went into clamshell
+  sleep at 13:26 and the 16:00 run started at 16:14. No timing work is needed beyond the duplicates.
+- **One browser session for both groups:** switching groups takes 5 s, against an 87 s page load.
+- **Folders:** 滨州 files go to `~/Library/Application Support/bess-platform/shandong-binzhou/files/YYYY-MM/`, which is outside
+  the 蒙西 drop, so the 蒙西 classifier never scans them. A write-only copy goes to `data/raw/nomination/山东滨州储能/飞书/`.
+- **Schedule:** the job already runs 4×/day (11:00, 13:00, 16:00, 19:00), so the plist does not change.
