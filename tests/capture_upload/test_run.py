@@ -1,110 +1,142 @@
-"""capture_upload: each new READY run is loaded once, retried on failure, archived to S3 best-effort;
-蒙西 workbooks are staged into the nomination drop without duplicates."""
+"""capture_upload: finished run folders are archived to S3, loaded, then deleted; failures keep them;
+滨州 workbooks stay RETAIN_DAYS and later loads never reach back past deleted ones; 蒙西 drop copies go."""
 import json
+from datetime import date, timedelta
 
 import pytest
 
 from services.capture_upload import run
 
+TODAY = date.today()
+
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    root = tmp_path / "capture"
-    for g in run.GROUPS:
-        (root / g).mkdir(parents=True)
-    calls = {"load": [], "archive": [], "notify": []}
-    monkeypatch.setattr(run, "CAPTURE_ROOT", root)
+    calls = {"archive": [], "binzhou": [], "mengxi": [], "notify": []}
+    monkeypatch.setattr(run, "CAPTURE_ROOT", tmp_path / "capture")
     monkeypatch.setattr(run.collector, "FEISHU_ROOT", tmp_path / "drop")
     monkeypatch.setattr(run, "_nomination_job_running", lambda: False)
-    monkeypatch.setattr(run, "load_binzhou", lambda folder, since: calls["load"].append(("binzhou", since)) or "DONE")
-    monkeypatch.setattr(run, "load_mengxi", lambda folder: calls["load"].append(("mengxi", None)) or "DONE")
-    monkeypatch.setattr(run, "archive", lambda group, folder: calls["archive"].append(group))
+    monkeypatch.setattr(run, "archive", lambda group, r: calls["archive"].append(r.name))
+    monkeypatch.setattr(run, "load_binzhou", lambda merged, floor: calls["binzhou"].append(floor) or "DONE")
+    monkeypatch.setattr(run, "load_mengxi", lambda: calls["mengxi"].append(
+        sorted(p.name for p in (tmp_path / "drop" / "codex").iterdir())) or "DONE")
     monkeypatch.setattr(run, "notify", lambda msg: calls["notify"].append(msg))
-    return root, calls
+    return tmp_path / "capture", calls
 
 
-def ready(root, group, run_id, since=None):
-    (root / group / "READY.json").write_text(json.dumps(
-        {"run_id": run_id, "finished_at": "2026-12-15T23:00:00+08:00", "since": since}))
+def make_run(root, group, run_id, workbooks=(), ready=True):
+    d = root / group / "inbox" / run_id
+    (d / "files").mkdir(parents=True)
+    lines = []
+    for name, data, row_date, downloaded_at in workbooks:
+        (d / "files" / name).write_bytes(data)
+        lines.append(json.dumps({"name": name, "size": f"{len(data)} B", "sender": "交易员", "row_date": row_date,
+                                 "downloaded_at": downloaded_at, "path": f"files/{name}"}, ensure_ascii=False))
+    (d / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (d / "chat.json").write_text(json.dumps({"1": {"id": "1", "kind": "text", "text": "已申报"}}), encoding="utf-8")
+    if ready:
+        (d / "READY").write_text("")
+    return d
 
 
-def result(root, group):
-    return json.loads((root / group / "UPLOAD_RESULT.json").read_text())
+def last(root, group):
+    return json.loads((root / group / "LAST_RESULT.json").read_text(encoding="utf-8"))
 
 
-def test_a_new_run_is_loaded_once_and_archived(env):
+def test_finished_runs_are_archived_loaded_then_deleted(env):
     root, calls = env
-    ready(root, "binzhou", "r1", since="2026-12-14")
+    day = TODAY.isoformat()
+    r1 = make_run(root, "binzhou", "20261215-1000", [("出清.xlsx", b"aaaa", day, f"{day}T10:00:00")])
+    r2 = make_run(root, "binzhou", "20261215-1400", [("计划.xlsx", b"bbbb", day, f"{day}T14:00:00")])
     run.main()
-    run.main()
-    assert calls["load"] == [("binzhou", "2026-12-14")]
-    assert calls["archive"] == ["binzhou"]
-    assert result(root, "binzhou")["status"] == "shipped"
+    assert calls["archive"] == ["20261215-1000", "20261215-1400"] and calls["binzhou"] == [None]
+    assert not r1.exists() and not r2.exists()
+    assert last(root, "binzhou")["status"] == "shipped"
+    assert len(list((root / "binzhou" / "merged" / "files").rglob("*.xlsx"))) == 2
 
 
-def test_a_later_run_is_loaded_again(env):
+def test_an_unfinished_run_is_left_alone(env):
     root, calls = env
-    ready(root, "mengxi", "r1")
+    r = make_run(root, "binzhou", "20261215-1000", ready=False)
     run.main()
-    ready(root, "mengxi", "r2")
-    run.main()
-    assert calls["load"] == [("mengxi", None), ("mengxi", None)]
-    assert result(root, "mengxi")["run_id"] == "r2"
+    assert calls["archive"] == [] and r.exists()
 
 
-def test_a_failed_load_is_retried_then_reported_once(env, monkeypatch):
+def test_a_failed_load_keeps_the_runs_and_notifies_once(env, monkeypatch):
     root, calls = env
 
-    def boom(folder, since):
+    def boom(merged, floor):
         raise RuntimeError("s3 cp failed")
 
     monkeypatch.setattr(run, "load_binzhou", boom)
-    ready(root, "binzhou", "r1")
-    for _ in range(run.MAX_ATTEMPTS + 2):
+    r = make_run(root, "binzhou", "20261215-1000")
+    for _ in range(run.MAX_ATTEMPTS + 1):
         run.main()
-    res = result(root, "binzhou")
-    assert (res["status"], res["attempts"]) == ("gave_up", run.MAX_ATTEMPTS)
-    assert len(calls["notify"]) == 1
+    assert r.exists() and last(root, "binzhou")["status"] == "failed" and len(calls["notify"]) == 1
+    monkeypatch.setattr(run, "load_binzhou", lambda merged, floor: "DONE")
+    run.main()
+    assert not r.exists() and last(root, "binzhou")["status"] == "shipped"
 
 
-def test_an_archive_failure_does_not_block_and_is_retried(env, monkeypatch):
+def test_an_archive_failure_skips_the_load_and_keeps_the_runs(env, monkeypatch):
     root, calls = env
-    outcomes = iter([RuntimeError("link dropped"), None])
 
-    def flaky(group, folder):
-        err = next(outcomes)
-        if err:
-            raise err
-        calls["archive"].append(group)
+    def no_s3(group, r):
+        raise RuntimeError("link dropped")
 
-    monkeypatch.setattr(run, "archive", flaky)
-    ready(root, "binzhou", "r1")
+    monkeypatch.setattr(run, "archive", no_s3)
+    r = make_run(root, "binzhou", "20261215-1000")
     run.main()
-    assert (result(root, "binzhou")["status"], result(root, "binzhou")["archive"]) == ("shipped", "failed")
+    assert calls["binzhou"] == [] and r.exists()
+
+
+def test_merge_pairs_repeat_downloads_in_download_order_and_is_idempotent(tmp_path):
+    day = TODAY.isoformat()
+    root = tmp_path / "capture"
+    a = make_run(root, "binzhou", "run-b", [("结果.xlsx", b"x", day, f"{day}T15:00:00")])
+    b = make_run(root, "binzhou", "run-a", [("结果.xlsx", b"x", day, f"{day}T09:00:00")])
+    merged = tmp_path / "merged"
+    assert run.merge_binzhou([a, b], merged) == 2
+    assert run.merge_binzhou([a, b], merged) == 0
+    seq = {e["downloaded_at"][11:16]: e["seq"] for e in run._manifest(merged / "manifest.jsonl")}
+    assert seq == {"09:00": 0, "15:00": 1}
+
+
+def test_old_binzhou_workbooks_go_and_later_loads_start_after_them(env):
+    root, calls = env
+    old, recent = (TODAY - timedelta(days=10)).isoformat(), (TODAY - timedelta(days=1)).isoformat()
+    make_run(root, "binzhou", "r1", [("旧.xlsx", b"o", old, f"{old}T10:00:00"),
+                                     ("新.xlsx", b"n", recent, f"{recent}T10:00:00")])
     run.main()
-    assert result(root, "binzhou")["archive"] == "ok"
-    assert calls["load"] == [("binzhou", None)]
+    kept = sorted(p.name for p in (root / "binzhou" / "merged" / "files").rglob("*.xlsx"))
+    floor = (TODAY - timedelta(days=run.RETAIN_DAYS - 1)).isoformat()
+    assert kept == ["新.xlsx"] and last(root, "binzhou")["deleted"]["old_workbooks"] == 1
+    make_run(root, "binzhou", "r2")
+    run.main()
+    assert calls["binzhou"] == [None, floor]
+
+
+def test_mengxi_workbooks_are_staged_loaded_then_the_drop_is_cleared(env):
+    root, calls = env
+    r = make_run(root, "mengxi", "r1", [("调度计划表12月.xlsx", b"1234", TODAY.isoformat(), "x")])
+    (r / "files" / "note.txt").write_text("not a workbook")
+    run.main()
+    assert calls["mengxi"] == [["调度计划表12月.xlsx"]]
+    assert not r.exists() and list((root.parent / "drop" / "codex").iterdir()) == []
 
 
 def test_mengxi_waits_while_the_nomination_job_runs(env, monkeypatch):
     root, calls = env
     monkeypatch.setattr(run, "_nomination_job_running", lambda: True)
-    ready(root, "mengxi", "r1")
+    r = make_run(root, "mengxi", "r1", [("a.xlsx", b"1", TODAY.isoformat(), "x")])
     run.main()
-    assert calls["load"] == []
-    assert not (root / "mengxi" / "UPLOAD_RESULT.json").exists()
+    assert calls["archive"] == [] and r.exists()
 
 
-def test_stage_mengxi_copies_new_and_changed_workbooks_only(tmp_path, monkeypatch):
+def test_stage_mengxi_keeps_a_changed_same_name_workbook_beside_the_old_one(tmp_path, monkeypatch):
     monkeypatch.setattr(run.collector, "FEISHU_ROOT", tmp_path / "drop")
-    files = tmp_path / "cap" / "files"
-    files.mkdir(parents=True)
-    (files / "a.xlsx").write_bytes(b"1234")
-    (files / "b.xls").write_bytes(b"xy")
-    (files / "note.txt").write_text("not a workbook")
-    assert run.stage_mengxi(tmp_path / "cap") == 2
-    assert run.stage_mengxi(tmp_path / "cap") == 0      # same name and size: already in the drop
-    (files / "a.xlsx").write_bytes(b"123456")          # re-posted with new content
-    assert run.stage_mengxi(tmp_path / "cap") == 1
-    names = sorted(p.name for p in (tmp_path / "drop" / "codex").iterdir())
-    assert len(names) == 3 and names[0].startswith("a(codex-") and "a.xlsx" in names
+    root = tmp_path / "capture"
+    r1 = make_run(root, "mengxi", "r1", [("a.xlsx", b"1234", "d", "x")])
+    r2 = make_run(root, "mengxi", "r2", [("a.xlsx", b"123456", "d", "y")])
+    assert run.stage_mengxi([r1]) == 1 and run.stage_mengxi([r1]) == 0 and run.stage_mengxi([r2]) == 1
+    assert sorted(p.name for p in (tmp_path / "drop" / "codex").iterdir()) == ["a(codex-r2).xlsx", "a.xlsx"]
