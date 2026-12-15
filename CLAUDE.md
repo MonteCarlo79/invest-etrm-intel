@@ -26,15 +26,16 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
 
 ## Division of work with Codex (owner, effective 2026-12-14; revised 2026-12-15)
 
-Split by who writes a thing and whether it runs unattended, not by topic. One writer per file.
+**Rule of thumb (owner, 2026-12-15):** Codex takes in work information and answers the conversations it reads. Claude Code is for work that needs deep thinking, or that pulls together data and information across all platforms and the MacBook. Every file has one writer.
 
 1. **Who owns what.**
-   - **Codex is the work-information and OCR body:**
+   - **Codex, the information and reply body:**
      - source capture, OCR, transcripts and extraction for every `work/` lane;
      - lanes 01, 02, 03, 05, 06, 07, 08 and 10 end to end: notes, analysis, documents, decks, workbooks, reconciliations and business acceptance tests;
+     - replies to the conversations it reads. It drafts them and sends each one only after the owner says 「发 N」 in a Codex session (e.g. `services/feishu_groups/send.py`). Nothing is auto-sent;
      - in 04 and 09, only raw capture output dropped into the lane's `inbox/`, on request.
-   - **Claude Code owns:**
-     - lanes `04_investment_policy` and `09_management`, because they carry external and upward communications: notes, analysis, IC opinions, policy feedback, management reporting and every outbound draft;
+   - **Claude Code, for deep thinking and integration:**
+     - lanes `04_investment_policy` and `09_management`, which carry external and upward communications: notes, analysis, IC opinions, policy feedback, management reporting and outbound drafts (the owner sends those himself);
      - all apps and agents, and Hermes;
      - the platform KB, databases and ingestion pipelines;
      - AWS infrastructure and deployments, and platform Git;
@@ -42,10 +43,12 @@ Split by who writes a thing and whether it runs unattended, not by topic. One wr
      - `work/_agent_feedback/`. Both agents write `给 agent` items in their own lane notes; Claude Code harvests them into the test set and the agent notes.
    - `CLAUDE.md` files are Claude Code's; `AGENTS.md` files are Codex's. The owner may edit anything.
 2. **Anything unattended belongs to Claude Code:**
-   - scheduled jobs (EventBridge, launchd: `feishu_groups`, the nomination collector, the replica sync);
-   - anything that writes to AWS, RDS, the KB or Git, calls an LLM API on its own, or sends a message.
+   - scheduled jobs (EventBridge, launchd: the `feishu_groups` scan, the nomination collector, the replica sync);
+   - anything that writes to AWS, RDS, the KB or Git;
+   - anything that calls an LLM API on its own;
+   - anything that sends messages without a person approving each one (bots such as Hermes).
 
-   Codex's capture and office tools run only on request: no schedules, no outbound messages, no writes outside its lanes and the 04/09 `inbox/` folders.
+   Codex's tools run only on request. They have no schedules, write only inside Codex's lanes and the 04/09 `inbox/` folders, and send nothing except owner-approved replies. Since 2026-12-14 the `feishu_groups` scan has generated its summaries and drafts with the Mac's Codex CLI (ChatGPT login), because the Mac can't reliably reach the Anthropic API. Keep it that way unless the owner decides otherwise.
 3. **One channel each way:**
    - **Requests:** Codex writes `work/<lane>/任务_<app>_<description>_<YYYYMMDD>.md`. Read a brief when asked, and check its assumptions against the platform (SQL, code), not by re-reading business sources.
    - **Replies:** append a dated `## 回执 (Claude Code, YYYY-MM-DD)` section to that brief. It covers:
