@@ -12,6 +12,9 @@ the draft reviewed, the existing merge puts it on a 认知 page and mirrors it t
 
 Only the four training lanes are read; HR (03) and management (09) are never listed.
 Items already harvested are remembered by content hash in the vault state file.
+
+The lanes take turns for the weekly slots, so a busy lane can't crowd the others out. Within a
+lane, corrections and rules come first; items from the lane-05 scan's generated notes come last.
 """
 from __future__ import annotations
 
@@ -28,10 +31,14 @@ WORK_ROOT = "etrm/bess-platform/work"
 LANES = ("01_trading", "04_investment_policy", "05_asset_management", "07_group_power_price")
 STATE_AREA = "hermes/_state"
 STATE_FILE = "give_agent_seen.json"
-RECENT_DAYS = 35          # only notes modified this recently are read
-MAX_ITEMS = 30
+RECENT_DAYS = 90          # only notes modified this recently are read; their items wait until harvested
+MAX_ITEMS = 30            # per weekly draft: the owner reviews every item by hand
 PAGE = {"investment": "工作反馈-投资", "trading": "工作反馈-交易"}
 CONF = {"correction": "高", "rule": "高", "decision": "高", "outcome": "高", "belief": "中"}
+RANK = {"correction": 0, "rule": 1, "decision": 2, "outcome": 3, "belief": 4}
+SUBFOLDERS = {"01_trading": ("资管群_feed",), "05_asset_management": ("feishu_scan",)}  # scan output -> "auto"
+SKIP_NAMES = ("CLAUDE.md", "AGENTS.md")
+_UNVERIFIED = re.compile(r"待核")  # OCR/numbers not yet checked: never fed to the agents
 
 _HEAD = re.compile(r"(?m)^##\s*给\s*agent\s*$")
 _ITEM = re.compile(r"^\s*-\s*\[(correction|rule|decision|outcome|belief)\]\s*"
@@ -95,34 +102,52 @@ def save_seen(seen: set[str]) -> bool:
     return vw._upload_item(STATE_AREA, STATE_FILE, body) is not None
 
 
-def harvest(client, vault_root: str, now: Optional[datetime] = None) -> tuple[list[dict], list[str]]:
-    """New items from the training lanes → (items with page/source/hash, errors). Never raises."""
+def _norm(stmt: str) -> str:
+    """Near-duplicate key: the statement without a trailing (source) and without punctuation/spaces."""
+    s = re.sub(r"[（(][^（）()]*[）)][。.]?\s*$", "", stmt)
+    return re.sub(r"[\W_]+", "", s).lower()
+
+
+def harvest(client, vault_root: str, now: Optional[datetime] = None,
+            max_items: int = MAX_ITEMS) -> tuple[list[dict], list[str]]:
+    """New items from the training lanes → (items with page/source/hash/lane/auto, errors). Never raises.
+    Lanes take turns; within a lane by RANK, scan items last. 待核 items and near-duplicates are dropped."""
     from services.hermes.research_prep import PROVINCES
     now = now or datetime.now(timezone.utc)
     since = now - timedelta(days=RECENT_DAYS)
     seen = load_seen(client, vault_root)
-    items, errors = [], []
+    queues, errors, keys = {}, [], set()
     for lane in LANES:
-        try:
-            listing = client.list_items(f"{WORK_ROOT}/{lane}")
-        except Exception as exc:
-            if getattr(getattr(exc, "response", None), "status_code", None) != 404:
-                errors.append(f"{lane}: {type(exc).__name__}")
-            continue
-        for e in sorted(listing, key=lambda x: x.get("name", "")):
-            name = e.get("name", "")
-            if "folder" in e or not name.endswith(".md") or name == "CLAUDE.md" or not _recent(e, since):
-                continue
-            src = f"work/{lane}/{name}"
+        cands = []
+        for sub, auto in [("", False)] + [(s, True) for s in SUBFOLDERS.get(lane, ())]:
+            folder = f"{lane}/{sub}" if sub else lane
             try:
-                text = client.read_file_by_path(f"{WORK_ROOT}/{lane}/{name}").decode("utf-8", "replace")
+                listing = client.list_items(f"{WORK_ROOT}/{folder}")
             except Exception as exc:
-                errors.append(f"{src}: {type(exc).__name__}")
+                if getattr(getattr(exc, "response", None), "status_code", None) != 404:
+                    errors.append(f"{folder}: {type(exc).__name__}")
                 continue
-            for it in parse_items(text):
-                h = item_hash(it)
-                if h in seen or any(x["hash"] == h for x in items):
+            for e in sorted(listing, key=lambda x: x.get("name", "")):
+                name = e.get("name", "")
+                if "folder" in e or not name.endswith(".md") or name in SKIP_NAMES or not _recent(e, since):
                     continue
-                items.append(dict(it, hash=h, source=src, page=route(it, PROVINCES),
-                                  confidence=CONF[it["kind"]]))
-    return items[:MAX_ITEMS], errors
+                src = f"work/{folder}/{name}"
+                try:
+                    text = client.read_file_by_path(f"{WORK_ROOT}/{folder}/{name}").decode("utf-8", "replace")
+                except Exception as exc:
+                    errors.append(f"{src}: {type(exc).__name__}")
+                    continue
+                for it in parse_items(text):
+                    h, key = item_hash(it), (it["agent"], _norm(it["statement"]))
+                    if h in seen or key in keys or _UNVERIFIED.search(it["statement"]):
+                        continue
+                    keys.add(key)
+                    cands.append(dict(it, hash=h, source=src, lane=lane, auto=auto,
+                                      page=route(it, PROVINCES), confidence=CONF[it["kind"]]))
+        queues[lane] = sorted(cands, key=lambda x: (x["auto"], RANK[x["kind"]]))  # stable: note order kept
+    items = []
+    while len(items) < max_items and any(queues.values()):
+        for lane in LANES:
+            if queues[lane] and len(items) < max_items:
+                items.append(queues[lane].pop(0))
+    return items, errors

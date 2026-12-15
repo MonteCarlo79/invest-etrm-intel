@@ -148,9 +148,11 @@ def _link(path: str) -> str:
     return f"[[{path[:-3] if path.endswith('.md') else path}]]"
 
 
-def render_draft(week: str, items: list[dict], report: dict, evidence: dict) -> str:
-    """`evidence` is keyed by the item's 1-based sequence number -> list of link/KB# strings."""
-    compact = week.replace("-", "")
+def render_draft(week: str, items: list[dict], report: dict, evidence: dict,
+                 code: Optional[str] = None) -> str:
+    """`evidence` is keyed by the item's 1-based sequence number -> list of link/KB# strings.
+    `code` overrides the id stem (e.g. 2026W51A for a catch-up draft, so ids never collide)."""
+    compact = code or week.replace("-", "")
     created = datetime.now(tz=_CST).isoformat(timespec="seconds")
     lines = ["---", "note_type: belief_draft", f"week: {week}", f"created: {created}",
              "review_status: draft", "---", "", f"# {week} 认知草稿", "",
@@ -287,10 +289,9 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
 
         # Owner's work-lane 给 agent items: verbatim (no LLM), after the insight items.
         for w in work_items:
-            stmt = f"（{_WORK_KIND[w['kind']]}）{w['statement']}".replace("→", "⇒").replace(" · ", "，")
-            items.append(dict(statement=stmt, confidence=w["confidence"], page=w["page"],
-                              tag="修订" if w["kind"] == "correction" else "新增", insight_ids=[]))
-            evidence[len(items)] = [f"`{w['source']}`", f"给agent:{w['agent']}"]
+            item, ev = _work_entry(w)
+            items.append(item)
+            evidence[len(items)] = ev
 
         unfiled = _unfiled(conn, lib, since)
         pending = sum(1 for ln in (rules.body or "").split("\n") if ln.lstrip().startswith("- [待确认"))
@@ -323,6 +324,58 @@ def build_weekly_draft(pg_url: str, api_key: str, now: Optional[datetime] = None
     return res
 
 
+def _work_entry(w: dict) -> tuple[dict, list[str]]:
+    """A harvested 给 agent item as a draft entry (verbatim, no LLM) + its evidence links."""
+    kind = _WORK_KIND[w["kind"]] + ("，自动" if w.get("auto") else "")
+    stmt = f"（{kind}）{w['statement']}".replace("→", "⇒").replace(" · ", "，")
+    item = dict(statement=stmt, confidence=w["confidence"], page=w["page"],
+                tag="修订" if w["kind"] == "correction" else "新增", insight_ids=[])
+    return item, [f"`{w['source']}`", f"给agent:{w['agent']}"]
+
+
+# One-off catch-up drafts: (id letter, file label) per lane, 04 first.
+_CATCHUP = {"04_investment_policy": ("A", "04投资政策"), "01_trading": ("B", "01交易"),
+            "05_asset_management": ("C", "05资管与07集团用电"), "07_group_power_price": ("C", "05资管与07集团用电")}
+
+
+def build_catchup_drafts(now: Optional[datetime] = None, max_items: int = 500) -> dict:
+    """Every waiting 给 agent item, one draft per lane group (`<week>-补课-<label>.md`, 04 first), so the
+    weekly draft starts from an empty queue. No LLM. Items are marked harvested once their draft is up."""
+    from services.knowledge_pool import give_agent
+    res = {"drafts": [], "items": 0, "error": None}
+    now = now or datetime.now(timezone.utc)
+    vclient = vw._client()
+    if vclient is None:
+        res["error"] = "vault client unavailable"
+        return res
+    work, errors = give_agent.harvest(vclient, vw.VAULT_ROOT, now, max_items=max_items)
+    week = iso_week(now)
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for w in work:
+        groups.setdefault(_CATCHUP[w["lane"]], []).append(w)
+    done: set[str] = set()
+    for (letter, label), ws in sorted(groups.items()):
+        items, evidence = [], {}
+        for w in ws:
+            item, ev = _work_entry(w)
+            items.append(item)
+            evidence[len(items)] = ev
+        name = f"{week}-补课-{label}"
+        report = dict(unfiled=[], unfiled_count=0, pending_rules=0,
+                      useless_sources=[f"工作笔记读取失败: {e}" for e in errors])
+        text = render_draft(name, items, report, evidence, code=week.replace("-", "") + letter)
+        up = vw._upload_item(DRAFT_AREA, f"{name}.md", text)
+        if not up:
+            res["error"] = f"vault upload failed ({name}): {vw.last_error or 'unknown error'}"[:300]
+            break
+        res["drafts"].append(up["path"])
+        res["items"] += len(items)
+        done |= {w["hash"] for w in ws}
+    if done and not give_agent.save_seen(give_agent.load_seen(vclient, vw.VAULT_ROOT) | done):
+        res["error"] = ((res["error"] or "") + " seen-state save failed; items may repeat").strip()
+    return res
+
+
 # ── Merge reviewed drafts into 认知 pages; mirror approved beliefs to agent_memory ──
 
 MEMORY_APPS = {"default": ["spot_market", "bess_map"],
@@ -332,9 +385,9 @@ MEMORY_CATEGORY = "approved_belief"
 SOURCE_PREFIX = "认知:"
 _GRAPH = "https://graph.microsoft.com/v1.0"
 
-_ITEM_RE = re.compile(r"^-\s*\[([xX ])\]\s*\(\s*(B-\d{4}W\d{2}-\d{2})\s*\)\s*(.*)$")
+_ITEM_RE = re.compile(r"^-\s*\[([xX ])\]\s*\(\s*(B-\d{4}W\d{2}[A-Z]?-\d{2,3})\s*\)\s*(.*)$")
 _TICKED_RE = re.compile(r"^-\s*\[[xX]\]")
-_ID_RE = re.compile(r"B-\d{4}W\d{2}-\d{2}")
+_ID_RE = re.compile(r"B-\d{4}W\d{2}[A-Z]?-\d{2,3}")
 _CONF_RE = re.compile(r"置信度\s*[:：]\s*([^\s·→]+)")
 
 _Q_MIRROR = (
