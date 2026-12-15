@@ -24,22 +24,28 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
 
 ---
 
-## Division of work with Codex (owner, effective 2026-12-14)
+## Division of work with Codex (owner, effective 2026-12-14; revised 2026-12-15)
 
 Split by who writes a thing and whether it runs unattended, not by topic. One writer per file.
 
-1. **`work/` belongs to Codex; everything else belongs to Claude Code.**
-   - **Claude Code:**
+1. **Who owns what.**
+   - **Codex is the work-information and OCR body:**
+     - source capture, OCR, transcripts and extraction for every `work/` lane;
+     - lanes 01, 02, 03, 05, 06, 07, 08 and 10 end to end: notes, analysis, documents, decks, workbooks, reconciliations and business acceptance tests;
+     - in 04 and 09, only raw capture output dropped into the lane's `inbox/`, on request.
+   - **Claude Code owns:**
+     - lanes `04_investment_policy` and `09_management`, because they carry external and upward communications: notes, analysis, IC opinions, policy feedback, management reporting and every outbound draft;
      - all apps and agents, and Hermes;
      - the platform KB, databases and ingestion pipelines;
      - AWS infrastructure and deployments, and platform Git;
-     - the Vault (`knowledge/`), as platform knowledge. Hermes and platform jobs write most of it, and the agents read it, including `knowledge/agents/*.md`.
-   - **Codex:** business notes, analysis, documents, decks and workbooks under `work/`, reconciliations and business acceptance tests. Codex reads the Vault and proposes changes through `给 agent` items or a brief. The owner may edit anything.
+     - the Vault (`knowledge/`), as platform knowledge, including `knowledge/agents/*.md`;
+     - `work/_agent_feedback/`. Both agents write `给 agent` items in their own lane notes; Claude Code harvests them into the test set and the agent notes.
+   - `CLAUDE.md` files are Claude Code's; `AGENTS.md` files are Codex's. The owner may edit anything.
 2. **Anything unattended belongs to Claude Code:**
    - scheduled jobs (EventBridge, launchd: `feishu_groups`, the nomination collector, the replica sync);
    - anything that writes to AWS, RDS, the KB or Git, calls an LLM API on its own, or sends a message.
 
-   Codex owns the interactive tools it runs on request (WeCom capture and OCR, Excel and deck builders): no schedules, no outbound messages, no writes outside `work/`.
+   Codex's capture and office tools run only on request: no schedules, no outbound messages, no writes outside its lanes and the 04/09 `inbox/` folders.
 3. **One channel each way:**
    - **Requests:** Codex writes `work/<lane>/任务_<app>_<description>_<YYYYMMDD>.md`. Read a brief when asked, and check its assumptions against the platform (SQL, code), not by re-reading business sources.
    - **Replies:** append a dated `## 回执 (Claude Code, YYYY-MM-DD)` section to that brief. It covers:
@@ -49,10 +55,10 @@ Split by who writes a thing and whether it runs unattended, not by topic. One wr
      - limitations and open decisions;
      - what Codex should re-check.
 
-     This is the only thing Claude Code writes under `work/`.
+     Outside 04 and 09, this is the only thing Claude Code writes under `work/`.
    - **Numbers:** Codex reads the local replica read-only through `docs/business_views.md`. Keep that file current: a change to a listed object updates it in the same commit.
-4. Keep `work/` content out of platform Git, engineering memory and the KB unless the owner says otherwise. All existing approval requirements stay in force (Irreversible Actions, Deployment Protocol, Git).
-5. Start sessions in `~/bess-platform-local` (Claude's memory is linked there), and keep them short and task-scoped.
+4. Keep `work/` content out of platform Git, engineering memory and the KB unless the owner says otherwise. Lanes 04 and 09 keep their confidentiality rules (`work/CLAUDE.md` and the lane files). All existing approval requirements stay in force, and nothing outbound leaves without the owner's explicit approval.
+5. Start platform sessions in `~/bess-platform-local` (memory is linked there) and 04/09 sessions in their lane folders. Keep sessions short and task-scoped.
 
 ---
 
