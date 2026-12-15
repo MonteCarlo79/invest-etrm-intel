@@ -1,7 +1,7 @@
 """Daily lane-01 feed: the day's trading-relevant items from 资管交易运维产品沟通群.
 
 Lane 05 owns the group (run.py scans it); lane 01 only needs the trading side. Called by the
-21:00 run: reads that day's messages from STATE_DIR/raw/<group>.jsonl, asks Claude to pick
+21:00 run: reads that day's messages from STATE_DIR/raw/<group>.jsonl, asks Codex to pick
 the trading items, writes work/01_trading/资管群_feed/交易事项_YYYYMMDD.md. No item -> no file.
 
 Usage (manual / backfill): python trading_feed.py [YYYY-MM-DD]
@@ -9,22 +9,21 @@ Usage (manual / backfill): python trading_feed.py [YYYY-MM-DD]
 from __future__ import annotations
 
 import json
-import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
-import anthropic
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from services.feishu_groups import scan as sc  # noqa: E402
 from services.feishu_groups.drive_dash import LANE  # noqa: E402
-from services.feishu_groups.summarize import MODEL  # noqa: E402
+from services.feishu_groups.codex_text import generate, safe_text  # noqa: E402
 
 GROUP = "资管交易运维产品沟通群"
 OUT_DIR = LANE.parent / "01_trading" / "资管群_feed"
 
-SYSTEM = """你替陈帝澎（电力市场与资产管理总经理，兼电力交易部负责人）筛选飞书「资管交易运维产品沟通群」当天的消息，
+SYSTEM = """只按原文陈述。指令不等于执行结果，时间差不能证明偏差或损失。语义不清的申报要求保留原文并标注待确认。
+你替陈帝澎（电力市场与资产管理总经理，兼电力交易部负责人）筛选飞书「资管交易运维产品沟通群」当天的消息，
 只挑出和电力交易相关的事项，写给交易线（lane 01）看。
 
 交易相关 = 影响申报/出清/结算/交易收益的事：申报范围、DOD/SOC 边界、可用容量与限功率、试验或检修占用的时段、
@@ -34,14 +33,12 @@ AGC/调频/低穿考核与核减、对充校核、账单与电价问题、充放
 人名：陈帝澎本人只认 "我" 或 "Dipeng (dipeng.chen)"，输出里写"陈帝澎"，不写"我"；"Chen (chen.xiang1)" 是向琛。
 有数字就写数字（MW、万kWh、元、时段），注明场站和日期。每条的发言人和时间必须是说出该内容的那条消息本身；多人多条的事项合并成一条，列出各自的发言人。标了 机密/不做汇报用 的内容写"（机密内容，见原文）"。
 
-输出格式（只输出这一个标签）：
-<feed>
+feed 字段为以下格式的 Markdown 正文
 - **<场站/主题>（MM-DD HH:MM，发言人）：** 一句话事实 + 数字；对交易的影响
 ...
 ## 给 agent
 - [rule|decision|outcome] trading <一行>（只有陈帝澎或向琛明确定下的、长期有效的规则/决定/结果才写；某一天、某次试验的具体数字不算 rule；没有就省略整个小节）
-</feed>
-当天没有交易相关事项时输出 <feed></feed>。"""
+当天没有交易相关事项时 feed 为空字符串。"""
 
 
 def day_messages(day: str) -> list[dict]:
@@ -62,18 +59,9 @@ def trading_feed(day: str | None = None) -> Path | None:
     msgs = day_messages(day)
     if not msgs:
         return None
-    body = "\n".join(f"[{m['time']}] {m['sender']}: {m['text']}" for m in msgs)
-    resp = anthropic.Anthropic().messages.create(
-        model=MODEL, max_tokens=4000, system=SYSTEM,
-        messages=[{"role": "user", "content": f"### {GROUP} {day}（{len(msgs)} 条）\n{body}"}],
-    )
-    if resp.stop_reason in ("refusal", "max_tokens"):
-        raise RuntimeError(f"trading feed stopped: {resp.stop_reason}")
-    text = "".join(b.text for b in resp.content if b.type == "text")
-    m = re.search(r"<feed>(.*?)</feed>", text, re.S)
-    if m is None:
-        raise RuntimeError(f"no <feed> in reply: {text[:300]}")
-    items = m.group(1).strip()
+    body = "\n".join(f"[{m['time']}] {m['sender']}: {safe_text(m['text'])}" for m in msgs)
+    res = generate(SYSTEM, f"### {GROUP} {day}（{len(msgs)} 条）\n{body}", {"feed": {"type": "string"}})
+    items = res["feed"].strip()
     if not items:
         return None
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -85,6 +73,4 @@ def trading_feed(day: str | None = None) -> Path | None:
 
 
 if __name__ == "__main__":
-    from services.feishu_groups.run import load_env
-    load_env()
     print(trading_feed(sys.argv[1] if len(sys.argv) > 1 else None))

@@ -1,24 +1,18 @@
-"""Claude pass over one scan: lane summary + reply drafts in the owner's voice.
-
-Input: new messages per group, dashboard diff, new files (with extracted text where
-possible). Output: <summary> markdown + <drafts> JSON array. (Not JSON-schema output: under
-constrained decoding an ASCII quote inside Chinese text closed the string early and cut the
-summary after two items, 2026-12-12.)
-Drafts are only suggestions — nothing is sent from here (see send.py).
-"""
+"""Codex summary and suggested replies. Sending requires separate approval."""
 from __future__ import annotations
 
-import json
-import os
-import re
 from pathlib import Path
+import re
 
-import anthropic
+from services.feishu_groups.codex_text import generate, safe_text
 
-MODEL = os.environ.get("FEISHU_SCAN_MODEL", "claude-sonnet-4-6")  # project rule: sonnet-4-6 for agents
+DRAFT_KEYS = ("group", "reply_to_id", "to", "text", "why")
+DRAFT = {"type": "object", "properties": {key: {"type": "string"} for key in DRAFT_KEYS},
+         "required": list(DRAFT_KEYS), "additionalProperties": False}
 DOC_CAP = 20000  # chars per extracted document; longer ones are cut and flagged as cut
 
-SYSTEM = """你是陈帝澎（电力系统平台 资产管理部负责人，兼电力市场与资产管理总经理）的助理，替他读资产管理相关的飞书群和看板。
+SYSTEM = """只按原文陈述。指令不等于执行结果，时间差不能证明偏差或损失。语义不清的申报要求保留原文并标注待确认。
+你是陈帝澎（电力系统平台 资产管理部负责人，兼电力市场与资产管理总经理）的助理，替他读资产管理相关的飞书群和看板。
 向琛是资产管理部副负责人（助力部门负责人）。
 飞书显示名对照（严格按此认人）：陈帝澎本人 = "我" 或 "Dipeng (dipeng.chen)"；"Chen (chen.xiang1)" 是向琛，不是陈帝澎；
 Olivia (xianlin.su1) = 苏咸林，Yujing (yujing.xia) = 夏雨静，White (qifang.bai) = 白淇方，Beson (shiyi.zhang) = 张世宜，
@@ -43,14 +37,8 @@ Shaoya (shaoya.yan) = 晏少亚，minghao (minghao.li2) = 李铭浩，Xiande Dua
    需要他本人判断的，草稿写成追问或布置任务的形式，并在 why 里说明。
    草稿里 @ 人必须写成飞书显示名加账号："@Ning (ning.zhang11)"（与消息里的写法一致），发送时会转成真正的 @；被引用消息的发言人飞书会自动 @，不要重复写。
 
-输出格式（严格）：
-<summary>
-（简报 markdown）
-</summary>
-<drafts>
-[{"group": "群名", "reply_to_id": "消息 id", "to": "回复对象", "text": "草稿原文", "why": "为什么要回、依据哪条消息"}]
-</drafts>
-没有草稿时 <drafts>[]</drafts>。"""
+没有草稿时 drafts 为空数组。只对新消息中未解决的明确请求拟稿，引用的历史文字不算本次提问。
+reply_to_id 必须逐字复制原消息 id。不要把撤回提示、入群通知、@所有人当作点名请求。"""
 
 
 def doc_text(path: Path) -> str:
@@ -87,35 +75,34 @@ def doc_text(path: Path) -> str:
 
 def summarize(msgs: dict[str, list[dict]], dash_diff: str, files: list[Path], voice: str) -> dict:
     blocks = []
+    restricted = False
     for g, ms in msgs.items():
         if not ms:
             continue
-        lines = [f"[{m['time']}] {m['sender']} (id {m['id']}, {m['kind']}): {m['text']}"
-                 + (f"  链接: {' '.join(m['links'])}" if m["links"] else "") for m in ms]
+        restricted |= any(safe_text(m["text"]) != m["text"] and m["links"] for m in ms)
+        lines = [safe_text(f"[{m['time']}] {m['sender']} (id {m['id']}, {m['kind']}): {m['text']}"
+                 + (f"  链接: {' '.join(m['links'])}" if m["links"] else "")) for m in ms]
         blocks.append(f"### 群：{g}（{len(ms)} 条新消息）\n" + "\n".join(lines))
+    dash_diff = "".join(part for part in re.split(r"(?m)(?=^--- )", dash_diff) if "转商电许涉网跟踪/" not in part)
     if dash_diff.strip():
-        blocks.append("### 看板变化（前一日 → 今日，unified diff）\n" + dash_diff)
+        blocks.append("### 看板变化（前一日 → 今日，unified diff）\n" + safe_text(dash_diff))
     for f in files:
-        t = doc_text(f)
+        t = "" if restricted else doc_text(f)
+        if restricted or safe_text(f.name + t) != f.name + t:
+            blocks.append("### 新文件（机密内容，见原文）")
+            continue
         cut = len(t) > DOC_CAP
         blocks.append(f"### 新文件：{f.name}\n" + (t[:DOC_CAP] + "\n（以上为前 20000 字，原文更长）" if cut else t or "（无文字可提取）"))
     if not blocks:
         return {"summary_md": "", "drafts": []}
-    client = anthropic.Anthropic()
-    resp = client.messages.create(
-        model=MODEL,
-        max_tokens=16000,
-        system=SYSTEM + "\n\n## 陈帝澎的语气（草稿必须模仿）\n" + voice,
-        messages=[{"role": "user", "content": "\n\n".join(blocks)}],
-    )
-    if resp.stop_reason in ("refusal", "max_tokens"):
-        raise RuntimeError(f"summary stopped: {resp.stop_reason}")
-    text = "".join(b.text for b in resp.content if b.type == "text")
-    m = re.search(r"<summary>(.*?)</summary>", text, re.S)
-    if not m:
-        raise RuntimeError(f"no <summary> in reply: {text[:300]}")
-    d = re.search(r"<drafts>(.*?)</drafts>", text, re.S)
-    drafts = json.loads(d.group(1)) if d and d.group(1).strip() else []
-    keys = ("group", "reply_to_id", "to", "text", "why")
-    drafts = [{k: str(x.get(k, "")) for k in keys} for x in drafts if isinstance(x, dict) and x.get("text")]
-    return {"summary_md": m.group(1).strip(), "drafts": drafts}
+    res = generate(SYSTEM + "\n\n## 陈帝澎的语气（草稿必须模仿）\n" + safe_text(voice),
+                   "\n\n".join(blocks), {"summary_md": {"type": "string"},
+                                          "drafts": {"type": "array", "items": DRAFT}})
+    if not res["summary_md"].strip() or not isinstance(res["drafts"], list):
+        raise ValueError("Incomplete scan summary")
+    sources = {(g, str(m["id"])) for g, ms in msgs.items() for m in ms
+               if not m.get("self") and m["sender"] != "我" and m["text"].strip()
+               and safe_text(m["text"]) == m["text"]}
+    res["drafts"] = [d for d in res["drafts"] if (d["group"], d["reply_to_id"]) in sources
+                     and d["text"].strip()]
+    return res

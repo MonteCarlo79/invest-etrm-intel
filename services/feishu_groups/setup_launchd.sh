@@ -2,7 +2,7 @@
 # Register launchd agent ai.pjh-etrm.feishu-groups: lane-05 Feishu scan at
 # 08:30 10:30 12:30 14:30 16:30 18:30 21:00 local (Asia/Shanghai), every day.
 # Prereqs: ~/.venvs/bess-platform (playwright + chromium), ~/feishu-ingest/state.json,
-# ~/feishu-scan/.env with ANTHROPIC_API_KEY (chmod 600).
+# signed-in Codex CLI (codex login status).
 set -euo pipefail
 LABEL=ai.pjh-etrm.feishu-groups
 PLIST=~/Library/LaunchAgents/$LABEL.plist

@@ -1,7 +1,7 @@
 """Lane-05 Feishu scan (launchd ai.pjh-etrm.feishu-groups): 资产管理 groups + drive folder + dashboards.
 
 Each run: new messages in the groups (scan.py) -> export docs linked in them + new files in the
-groups' Files tab -> Claude summary + reply drafts (summarize.py) -> lane note + drafts queue.
+groups' Files tab -> Codex summary + reply drafts (summarize.py) -> lane note + drafts queue.
 First run of the day (the 08:30 slot) also syncs the 资产管理部_内部共享 folder and snapshots the
 dashboards (drive_dash.py). The 21:00 run hands the day's note to the KB when STATE_DIR/kb_enabled
 exists. Nothing is ever sent from here: replies go out only via send.py after the owner approves.
@@ -43,16 +43,6 @@ def log(msg: str) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with open(STATE_DIR / "run.log", "a") as f:
         f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
-
-
-def load_env() -> None:
-    """ANTHROPIC_API_KEY from the local copy (launchd cannot read dataless OneDrive files)."""
-    f = STATE_DIR / ".env"
-    if f.exists():
-        for line in f.read_text().splitlines():
-            if "=" in line and not line.startswith("#"):
-                k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip())
 
 
 def fetch_docs(msgs: dict[str, list[dict]], st: dict) -> list[Path]:
@@ -168,7 +158,7 @@ def write_note(summary: str, drafts: list[dict], counts: dict, dash: dict | None
         meta += f"；看板变化 {dash.get('diff_lines', 0)} 行"
     body = f"\n## {datetime.now():%H:%M}\n\n_{meta}_\n\n{summary or '无新内容。'}\n"
     if drafts:
-        body += "\n**回复草稿**（在 Claude 会话里说「发 N」才会发送）：" + "".join(
+        body += "\n**回复草稿**（在 Codex 会话里说「发 N」才会发送）：" + "".join(
             f"\n- [{d['no']}] {d['group']} → {d['to']}：{d['text']}" for d in drafts) + "\n"
     with open(note, "a") as f:
         f.write(head + body)
@@ -181,7 +171,12 @@ def queue_drafts(new: list[dict]) -> list[dict]:
     n = max((d["no"] for d in allq), default=0)
     from services.feishu_groups.send import SENDABLE
     added = []
+    seen = {(d["group"], d.get("reply_to_id")) for d in allq}
     for d in new:
+        key = (d.get("group"), d.get("reply_to_id"))
+        if not key[1] or key in seen:
+            continue
+        seen.add(key)
         if d.get("group") not in SENDABLE:  # scan-only groups: no drafts
             log(f"draft dropped (group not sendable): {d.get('group')}")
             continue
@@ -190,7 +185,7 @@ def queue_drafts(new: list[dict]) -> list[dict]:
     allq += added
     f.write_text(json.dumps(allq, ensure_ascii=False, indent=1))
     pend = [d for d in allq if d["status"] == "pending"]
-    md = ["# 待批准的回复草稿", "", "在 Claude 会话里说「发 N」（可附修改后的文字）才会发送。发送后状态改为 sent。", ""]
+    md = ["# 待批准的回复草稿", "", "在 Codex 会话里说「发 N」（可附修改后的文字）才会发送。发送后状态改为 sent。", ""]
     md += [f"## [{d['no']}] {d['group']} → {d['to']}（{d['created']}）\n\n> {d['text']}\n\n理由：{d['why']}\n"
            for d in pend]
     (NOTE_DIR / "drafts.md").write_text("\n".join(md))
@@ -215,7 +210,6 @@ def kb_handoff() -> None:
 
 def main() -> int:
     from services.wecom_nominations.run_daily import wait_for_network
-    load_env()
     lock = open(STATE_DIR / "run.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -259,7 +253,6 @@ def main() -> int:
         from services.feishu_groups.summarize import summarize
         voice = (NOTE_DIR / "voice.md").read_text() if (NOTE_DIR / "voice.md").exists() else ""
         res = summarize(msgs, diff, files, voice)
-        pf.unlink(missing_ok=True)
         if now.hour >= 21:  # lane-01 feed covers the whole day, so it runs even with no new messages
             try:
                 from services.feishu_groups.trading_feed import trading_feed
@@ -267,9 +260,11 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001
                 log(f"trading feed: {e}")
         if not res["summary_md"] and not files and not diff.strip():
+            pf.unlink(missing_ok=True)
             return 0
         added = queue_drafts(res["drafts"])
         note = write_note(res["summary_md"], added, counts, dash, folder)
+        pf.unlink(missing_ok=True)
         if now.hour >= 21:
             kb_handoff()
         n = sum(counts.values())
