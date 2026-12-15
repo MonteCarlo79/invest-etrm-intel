@@ -23,13 +23,14 @@ class _Keyboard:
 
 class _Loc:
     def __init__(self, listed):
-        self.listed, self.clicked = listed, 0
+        self.listed, self.clicked, self.timeouts = listed, 0, []
 
     @property
     def first(self):
         return self
 
     def wait_for(self, timeout=None):
+        self.timeouts.append(timeout)
         if not self.listed:
             raise TimeoutError("not listed")
 
@@ -38,11 +39,13 @@ class _Loc:
 
 
 class _Page:
-    def __init__(self, listed):
+    def __init__(self, listed, landing=None):
         self.keyboard, self.url, self.loc = _Keyboard(), "https://envision-energy.feishu.cn/next/messenger/", _Loc(listed)
+        self.gotos, self.landing = [], landing
 
-    def goto(self, url, timeout=None):
-        self.url = url
+    def goto(self, url, timeout=None, wait_until="load"):
+        self.gotos.append(wait_until)
+        self.url = self.landing or url
 
     def get_by_text(self, text, exact=False):
         return self.loc
@@ -354,3 +357,17 @@ def test_key_cut_by_a_page_reset_still_pairs_oldest_first(tmp_path, monkeypatch)
     k = [json.loads(ln) for ln in (tmp_path / "manifest.jsonl").read_text().splitlines()
          if json.loads(ln)["name"] == "k.xlsx"]
     assert [(e["seq"], (tmp_path / e["path"]).read_text()) for e in k] == [(0, "14"), (1, "13")]
+
+
+def test_open_group_waits_for_the_chat_list_not_the_load_event():
+    """The messenger's load event took >90 s on 2026-12-15 (11:00 fetch failed); the group showing in
+    the chat list is the readiness signal."""
+    pg = _Page(listed=True)
+    ff.open_group(pg, "滨州储能对接群", reload=True)
+    assert pg.gotos == ["domcontentloaded"] and pg.loc.timeouts == [120000]
+
+
+def test_login_redirect_is_a_session_expiry_not_a_missing_group():
+    pg = _Page(listed=False, landing="https://accounts.feishu.cn/login?redirect=messenger")
+    with pytest.raises(ff.SessionExpired):
+        ff.open_group(pg, "滨州储能对接群", reload=True)
