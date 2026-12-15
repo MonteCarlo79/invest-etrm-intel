@@ -1441,3 +1441,19 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Check the 12-16 01:30 feishu-daily run: expect a normal run, or "STOP: Feishu did not load" instead of a crash.
 - The owner hasn't confirmed that feishu_groups summaries should exclude the 转商电许涉网跟踪 dashboard.
 - Forked skills such as /code-review fail on this setup (kimi-k3 model_not_found); review inline.
+
+## Session Summary, 2026-12-15 (work root session, closed)
+**Worked on:** the last hand-offs of the work root session (12-13 → 12-14), then closing it under the Claude Code / Codex split.
+**Completed:**
+- New lane `work/10_bd/` (BD / sales), created at the owner's request on 12-14. Codex now runs it from its own AGENTS.md.
+- Hand-off notes to lanes 02, 03 and 06 (OneDrive only; their content stays out of git).
+- The asset-risk ownership brief is done (`rm_assets.ownership` + `agency_fee_cny_yr`; the replica shows 5 agency / 12 owned). A 回执 was appended to the brief.
+- No platform code, data or deploy changes.
+**Decisions made:**
+- The owner kept the per-station agency fees in the 12-11 summary (43d5d613).
+- The work root session is retired. Lanes 01/02/03/05/06/07/10 are Codex's (AGENTS.md only; their CLAUDE.md files were removed). Claude Code keeps 04/08/09, the platform, the Vault and the 给 agent harvest.
+**Next session (platform):**
+- 给 agent harvest starvation: `give_agent.harvest` walks the lanes in a fixed order (01 → 04 → 05 → 07), reads files by name, and stops at `MAX_ITEMS = 30`. All 30 work items in the W50 draft came from lane 01, so later lane-01 notes and every lane 04/05/07 item waited. Unharvested items are retried only while their note is under `RECENT_DAYS = 35` old. Fix with a per-lane quota, round-robin, or a higher cap.
+- Trader session: confirm the mengxi book prices charging at the node hourly average and discharging at the node 15-min price, and that zones are fleet-wide (one set per day).
+- Local replica: the last snapshot is 2026-12-14 05:42 CST; the 12-15 nightly sync didn't land.
+- `assets/operating/复盘/储能/蒙西/`: the 8月 and 9月 decks are still untracked (they are in the KB as docs 11919–11925).
