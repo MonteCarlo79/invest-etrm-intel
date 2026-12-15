@@ -196,23 +196,28 @@ class Seen:
         tmp.replace(self.path)
 
 
-def pick_download(keys: list[str | None], seen: Seen, k_max: dict, clicked: dict) -> int | None:
-    """Index of the visible row to download next, or None.
-
-    `keys` are the visible rows' stable keys, top (newest) first; None = unreadable or already failed.
-    `k_max` keeps the most rows seen at once per key during this run, so a partial view never lowers the
-    count. A key needs downloads while k_max exceeds its stored count; its new rows are the top ones, taken
-    one per call in order (`clicked` = how many of that key were downloaded in this run)."""
+def count_rows(keys: list[str | None], k_max: dict) -> None:
+    """Keep in k_max the most rows seen at once per key, so a partial view never lowers the count."""
     for k, c in Counter(k for k in keys if k).items():
         if c > k_max.get(k, 0):
             k_max[k] = c
-    for k in dict.fromkeys(k for k in keys if k):
-        if k_max[k] <= seen.count(k):
-            continue
+
+
+def pick_download(keys: list[str | None], seen: Seen, k_max: dict) -> int | None:
+    """Index of the visible row to download next, or None.
+
+    `keys` are the visible rows' stable keys, top (newest) first; None = unreadable or already failed.
+    Downloads go oldest first: the bottom-most key that needs one, and within it the oldest row not yet
+    downloaded (its seen.count(k) downloads are its oldest posts). So a key's n-th download is its n-th
+    post, which payload.match_files pairs with the key's n-th chat message. A key is taken only while
+    all its k_max rows are in view, so a key cut off by the loaded list is never paired out of order."""
+    count_rows(keys, k_max)
+    for k in reversed(list(dict.fromkeys(k for k in keys if k))):
+        done = seen.count(k)
         rows = [i for i, kk in enumerate(keys) if kk == k]
-        j = clicked.get(k, 0)
-        if j < len(rows):
-            return rows[j]
+        if k_max[k] <= done or len(rows) < k_max[k]:
+            continue
+        return rows[len(rows) - 1 - done]
     return None
 
 
@@ -370,20 +375,19 @@ def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int, seed_before
     logger.info("feishu %s: Files tab open in %.0fs", cfg.name, time.time() - t0)
     today = date.today()
     seen = Seen.load(cfg.drop_root / ".seen_v2.json")
-    # The list is lazy and re-renders after every download, so positional locators go
-    # stale: re-query after each download and handle ONE row per pass (chosen by
-    # pick_download on the stable keys), scrolling only when the loaded rows are all done.
-    # Older rows load in pages a few seconds after a scroll (live 2026-12-15: up to ~3 polls
-    # apart), so stop only after QUIET_SCROLLS scrolls in a row that reveal nothing new.
+    # 1) List: older rows load in pages a few seconds after a scroll (live 2026-12-15: up to ~3 polls
+    #    apart), so scroll until QUIET_SCROLLS scrolls in a row reveal nothing new. Every row of a key
+    #    is counted before anything is downloaded.
+    # 2) Download oldest first (pick_download), one row per pass: the list re-renders after every
+    #    download, so it is re-read each time; when the rows a key needs are not loaded, scroll.
     k_max: dict[str, int] = {}
-    clicked: dict[str, int] = {}
     failed_keys: set[str] = set()
     unparsed: set[str] = set()
-    quiet = 0
-    for _ in range(80):
+
+    def view():
+        nonlocal left_x
         if not pg.get_by_text("Search in chat", exact=True).count():
             left_x = _files_panel(pg)
-        before = (sum(k_max.values()), len(unparsed))
         els, rows, keys = [], [], []
         for el in _panel_file_names(pg, left_x):
             row = _row_of(el)
@@ -398,44 +402,63 @@ def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int, seed_before
             els.append(el)
             rows.append((row, fr))
             keys.append(None if key in failed_keys else key)
-        i = pick_download(keys, seen, k_max, clicked)
-        if i is not None and stats["downloaded"] < max_files:
-            key, (row, fr) = keys[i], rows[i]
-            stats["new"] += 1
-            try:
-                d = _download(pg, els[i], row, left_x)
-                if d is None:
-                    raise RuntimeError("no Download item in the row menu")
-                folder = cfg.drop_root / ("files" if cfg.manifest else "") / datetime.now().strftime("%Y-%m")
-                folder.mkdir(parents=True, exist_ok=True)
-                dest = unique_dest(folder, d.suggested_filename)
-                d.save_as(str(dest))
-                seq = seen.count(key)
-                seen.add(key)
-                seen.save()
-                clicked[key] = clicked.get(key, 0) + 1
-                stats["downloaded"] += 1
-                if cfg.manifest:
-                    _record_download(cfg, fr, date.fromisoformat(key.rsplit("|", 1)[1]), seq, dest)
-                _mirror(cfg, dest)
-                logger.info("feishu %s: downloaded %s", cfg.name, dest.name)
-            except Exception as ex:
-                stats["failed"] += 1
-                failed_keys.add(key)
-                logger.warning("feishu %s: download failed for [%s]: %s", cfg.name, key[:80], ex)
-                try:
-                    pg.screenshot(path=str(logs / f"fail_{stamp}_{stats['failed']}.png"))
-                except Exception:
-                    pass
-            pg.keyboard.press("Escape")
-            time.sleep(1.0)
-            continue
-        quiet = quiet + 1 if (sum(k_max.values()), len(unparsed)) == before else 0
-        if quiet >= QUIET_SCROLLS:
-            break
+        count_rows(keys, k_max)
+        return els, rows, keys
+
+    def scroll():
         pg.mouse.move(left_x + 150, 600)
         pg.mouse.wheel(0, 400)
         time.sleep(2.5)
+
+    quiet = 0
+    for _ in range(80):
+        before = (sum(k_max.values()), len(unparsed))
+        view()
+        quiet = quiet + 1 if (sum(k_max.values()), len(unparsed)) == before else 0
+        if quiet >= QUIET_SCROLLS:
+            break
+        scroll()
+    stuck = 0
+    for _ in range(400):
+        if stats["downloaded"] >= max_files:
+            break
+        els, rows, keys = view()
+        i = pick_download(keys, seen, k_max)
+        if i is None:
+            if stuck >= QUIET_SCROLLS or not any(n > seen.count(k) for k, n in k_max.items() if k not in failed_keys):
+                break
+            stuck += 1
+            scroll()
+            continue
+        stuck = 0
+        key, (row, fr) = keys[i], rows[i]
+        stats["new"] += 1
+        try:
+            d = _download(pg, els[i], row, left_x)
+            if d is None:
+                raise RuntimeError("no Download item in the row menu")
+            folder = cfg.drop_root / ("files" if cfg.manifest else "") / datetime.now().strftime("%Y-%m")
+            folder.mkdir(parents=True, exist_ok=True)
+            dest = unique_dest(folder, d.suggested_filename)
+            d.save_as(str(dest))
+            seq = seen.count(key)
+            seen.add(key)
+            seen.save()
+            stats["downloaded"] += 1
+            if cfg.manifest:
+                _record_download(cfg, fr, date.fromisoformat(key.rsplit("|", 1)[1]), seq, dest)
+            _mirror(cfg, dest)
+            logger.info("feishu %s: downloaded %s", cfg.name, dest.name)
+        except Exception as ex:
+            stats["failed"] += 1
+            failed_keys.add(key)
+            logger.warning("feishu %s: download failed for [%s]: %s", cfg.name, key[:80], ex)
+            try:
+                pg.screenshot(path=str(logs / f"fail_{stamp}_{stats['failed']}.png"))
+            except Exception:
+                pass
+        pg.keyboard.press("Escape")
+        time.sleep(1.0)
     stats["listed"] = sum(k_max.values())
     stats["unparsed"] = len(unparsed)
     if seed_before is not None:

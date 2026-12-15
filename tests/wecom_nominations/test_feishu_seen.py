@@ -33,7 +33,7 @@ def test_unparseable_label_is_skipped():
     row = parse_row("x.xlsx 10.6 KB 高婷婷 Monday")
     assert row is not None and row.label == "Monday"
     assert seen_key(row, date(2026, 12, 15)) is None
-    assert pick_download([None], Seen({}), {}, {}) is None
+    assert pick_download([None], Seen({}), {}) is None
 
 
 def test_hhmm_and_yesterday_and_chinese_labels():
@@ -58,23 +58,33 @@ def test_sender_whitespace_normalized():
 
 
 def test_seen_rows_not_redownloaded():
-    assert pick_download(["A", "B"], Seen({"A": 1, "B": 1}), {}, {}) is None
+    assert pick_download(["A", "B"], Seen({"A": 1, "B": 1}), {}) is None
 
 
-def test_same_day_duplicates_downloaded_once_each():
-    s, k_max, clicked = Seen({"A": 1}), {}, {}
-    assert pick_download(["A", "A", "B"], s, k_max, clicked) == 0       # the newer A (top) is the new one
+def test_same_key_posts_download_oldest_first():
+    """Rows are newest first; downloads go oldest first, so a key's n-th download is its n-th post
+    (payload.match_files pairs it with the key's n-th chat message by id)."""
+    s, k_max = Seen({}), {}
+    assert pick_download(["A", "A", "B"], s, k_max) == 2        # bottom-most key first
+    s.add("B")
+    assert pick_download(["A", "A", "B"], s, k_max) == 1        # then the older A
     s.add("A")
-    clicked["A"] = 1
-    assert pick_download(["A", "A", "B"], s, k_max, clicked) == 2       # A done, then B
+    assert pick_download(["A", "A", "B"], s, k_max) == 0        # then the newer A
+    s.add("A")
+    assert pick_download(["A", "A", "B"], s, k_max) is None
+
+
+def test_new_post_of_a_partly_downloaded_key():
+    s = Seen({"A": 1})                                          # its older post came in a past run
+    assert pick_download(["A", "A"], s, {}) == 0
 
 
 def test_partial_view_does_not_lower_the_count():
-    s, k_max, clicked = Seen({"A": 2}), {}, {}
-    assert pick_download(["A", "A", "A"], s, k_max, clicked) == 0       # 3 visible, 2 downloaded
+    s, k_max = Seen({"A": 2}), {}
+    assert pick_download(["A", "A", "A"], s, k_max) == 0       # 3 visible, the 2 oldest downloaded
+    assert pick_download(["A", "A"], s, k_max) is None          # 2 of its 3 rows in view: wait for all
     s.add("A")
-    clicked["A"] = 1
-    assert pick_download(["A", "A"], s, k_max, clicked) is None         # a later partial view sees only 2
+    assert pick_download(["A", "A", "A"], s, k_max) is None
 
 
 def test_seen_store_roundtrip(tmp_path):

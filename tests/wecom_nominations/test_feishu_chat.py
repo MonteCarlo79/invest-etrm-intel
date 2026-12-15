@@ -183,3 +183,11 @@ def test_file_size_of_a_file_edited_in_feishu():
     """A file edited in Feishu after posting shows "Last updated …" glued to its size (live 2026-12-13)."""
     m = fc.normalize([item(T0, "李菲", "日前充放电填充模板.xlsx\n10.6 KBLast updated Dec 13, 11:38李菲", FILE)])[0]
     assert (m["file_name"], m["file_size"]) == ("日前充放电填充模板.xlsx", "10.6 KB")
+
+
+def test_collect_walks_up_from_the_bottom_even_when_the_opening_view_covers_the_stop():
+    """After a long absence the chat opens at the unread divider with an older named message in view;
+    the downward jumps skip messages, so only a contiguous walk up from the bottom may stop the read."""
+    fl = FakeList(start=20, names={22: "高婷婷"})
+    got = fc.collect(fl.evaluate, fl.wheel, stop_before=FakeList.BASE + timedelta(minutes=10 * 25))
+    assert set(range(26, 60)) <= {int(x["text"][1:]) for x in got}

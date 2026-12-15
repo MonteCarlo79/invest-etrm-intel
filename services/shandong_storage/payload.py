@@ -36,8 +36,6 @@ COLUMNS = {
              "freq_price", "status_24h", "status_source", "submitted_at", "cutoff", "cutoff_provisional",
              "unlisted_sender", "effective_message_ids", "messages", "raw_text"],
 }
-KEYS = {"da": ("asset_code", "trading_day"), "id_plan": ("asset_code", "trading_day"),
-        "fm": ("asset_code", "trading_day", "market"), "bids": ("asset_code", "trading_day")}
 _CASTS = {"trading_day": "DATE", "bid_date": "DATE", "posted_at": "TIMESTAMPTZ", "submitted_at": "TIMESTAMPTZ",
           "status_24h": "JSONB", "effective_message_ids": "JSONB", "messages": "JSONB"}
 _JSON = ("status_24h", "effective_message_ids", "messages")
@@ -160,6 +158,8 @@ def build(root: Path, since: date | None = None) -> dict:
             continue
         if e["recalled"]:
             stats["recalled"] += 1
+            logger.warning("shandong payload: %s (%s, %s) was recalled in the chat - not stored",
+                           e["name"], e["row_date"], e["sender"])
             continue
         stats["matched"] += 1
         stats["seq_overflow"] += e["seq_overflow"]
@@ -207,12 +207,7 @@ def build(root: Path, since: date | None = None) -> dict:
         out = {t: [r for r in rows if r["trading_day"] >= since.isoformat()] for t, rows in out.items()}
     for t in ("da", "id_plan", "fm", "bids"):
         stats[f"{t}_days"] = len({r["trading_day"] for r in out[t]})
-    return {**out, "stats": stats}
-
-
-def _delete_sql(name: str) -> str:
-    cond = " AND ".join(f"{k} = CAST(:{k} AS DATE)" if k == "trading_day" else f"{k} = :{k}" for k in KEYS[name])
-    return f"DELETE FROM marketdata.{TABLES[name]} WHERE {cond}"
+    return {**out, "since": since.isoformat() if since else None, "stats": stats}
 
 
 def _insert_sql(name: str) -> str:
@@ -222,29 +217,27 @@ def _insert_sql(name: str) -> str:
 
 
 def writer_script(bucket: str, key: str) -> str:
-    """ECS one-off writer: create the tables if missing, then per (table, asset, trading_day[, market])
-    in the payload delete and insert — one transaction. Needs only json/boto3/sqlalchemy."""
-    spec = {name: (list(KEYS[name]), _delete_sql(name), _insert_sql(name)) for name in TABLES}
-    return f"""
-import json, os, boto3
+    """ECS one-off writer: create the tables if missing; then, for each table with rows, replace the
+    shipped window (trading_day >= since) per asset and insert — one transaction. A table with no
+    rows is left alone. Needs only json/boto3/sqlalchemy; kept small for RunTask's 8192-character
+    overrides limit (whitespace-compacted DDL)."""
+    delete = "DELETE FROM marketdata.{} WHERE asset_code = :asset_code AND trading_day >= CAST(:since AS DATE)"
+    spec = {name: (delete.format(TABLES[name]), _insert_sql(name)) for name in TABLES}
+    return f"""import json, os, boto3
 from sqlalchemy import create_engine, text
-body = json.loads(boto3.client('s3', region_name='ap-southeast-1').get_object(
-    Bucket={bucket!r}, Key={key!r})['Body'].read())
-engine = create_engine(os.environ['PGURL'])
-DDL = {DDL!r}
-SPEC = {spec!r}
-with engine.begin() as c:
-    for stmt in DDL.split(';'):
-        if stmt.strip():
-            c.execute(text(stmt))
-    for name, (keys, delete, insert) in SPEC.items():
+body = json.loads(boto3.client('s3', region_name='ap-southeast-1').get_object(Bucket={bucket!r}, Key={key!r})['Body'].read())
+since = body.get('since') or '2000-01-01'
+with create_engine(os.environ['PGURL']).begin() as c:
+    for s in {" ".join(DDL.split())!r}.split(';'):
+        if s.strip():
+            c.execute(text(s))
+    for name, (delete, insert) in {spec!r}.items():
         rows = body.get(name) or []
-        groups = sorted({{tuple(r[k] for k in keys) for r in rows}})
-        for g in groups:
-            c.execute(text(delete), dict(zip(keys, g)))
+        for a in sorted({{r['asset_code'] for r in rows}}):
+            c.execute(text(delete), {{'asset_code': a, 'since': since}})
         for i in range(0, len(rows), 5000):
             c.execute(text(insert), rows[i:i + 5000])
-        print(name, len(groups), 'groups', len(rows), 'rows', flush=True)
+        print(name, len(rows), 'rows', flush=True)
 print('DONE', flush=True)
 """
 

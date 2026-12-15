@@ -1,7 +1,8 @@
 """Read-only fetch of both Feishu groups in one browser session."""
 import json
 import logging
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
@@ -244,3 +245,112 @@ def test_seed_run_lists_everything_and_downloads_nothing(tmp_path, monkeypatch):
     assert sorted(seen.counts) == sorted(k for k in seen.counts if k.split("|")[0] in
                                          {"日内机组计划出清数据 (0).xlsx", "日内机组计划出清数据 (9).xlsx",
                                           "日内机组计划出清数据 (31).xlsx"})
+
+
+class _Panel:
+    """A Files tab of `rows` (newest first) loading `page` rows per scroll; with `reset`, it falls
+    back to its first page after every download."""
+    url = "https://envision-energy.feishu.cn/next/messenger/"
+
+    def __init__(self, rows, page=None, reset=False):
+        self.rows, self.page, self.reset = rows, page or len(rows), reset
+        self.n = min(self.page, len(rows))
+        panel = self
+
+        class _Mouse:
+            def move(self, *a):
+                pass
+
+            def wheel(self, *a):
+                panel.n = min(len(panel.rows), panel.n + panel.page)
+
+        self.mouse, self.keyboard = _Mouse(), _Keyboard()
+
+    def loaded(self):
+        return [_IdxEl(t, i) for i, t in enumerate(self.rows[:self.n])]
+
+    def downloaded(self):
+        if self.reset:
+            self.n = min(self.page, len(self.rows))
+
+    def get_by_text(self, *a, **k):
+        return type("L", (), {"count": lambda self: 1})()
+
+    def inner_text(self, sel):
+        return ""
+
+    def screenshot(self, path):
+        Path(path).write_bytes(b"")
+
+    def content(self):
+        return ""
+
+
+class _IdxEl(_El):
+    def __init__(self, text, idx):
+        super().__init__(text)
+        self.idx = idx
+
+
+def _run_panel(pg, cfg, monkeypatch, content):
+    """_fetch_group over a fake panel; each download saves content(row index)."""
+    monkeypatch.setattr(ff, "open_group", lambda pg, name, reload: None)
+    monkeypatch.setattr(ff, "_files_panel", lambda pg: 100.0)
+    monkeypatch.setattr(ff, "_panel_file_names", lambda pg, x: pg.loaded())
+    monkeypatch.setattr(ff, "_row_of", lambda el: el)
+
+    class _DL:
+        def __init__(self, el):
+            self.el, self.suggested_filename = el, el.text.split(" 39 KB")[0].split(" 10 KB")[0]
+
+        def save_as(self, path):
+            content(self.el.idx, Path(path))
+            pg.downloaded()
+
+    monkeypatch.setattr(ff, "_download", lambda pg, el, row, x: _DL(el))
+    return ff._fetch_group(pg, cfg, True, 40)
+
+
+def test_same_key_reposts_keep_their_own_post_time(tmp_path, monkeypatch):
+    """Two same-day posts of one DA file: the later post's content is stored under the later time."""
+    import openpyxl
+    from services.shandong_storage import payload as P
+    unit = "滨州远凌新能源有限责任公司"
+    row = f"发电侧日前交易结果查询.xlsx 39 KB 用户174271 Dec 5"
+
+    def da(idx, path):
+        wb = openpyxl.Workbook()
+        wb.active.append(["机组名称", "时刻", "出力", "电量", "电价", "标签", "开停"])
+        for s in range(1, 97):
+            wb.active.append([unit, f"{15 * s // 60:02d}:{15 * s % 60:02d}", "0", "0",
+                              "200" if idx == 0 else "100", "储能", "开机"])
+        wb.save(path)
+
+    cfg = ff.GroupConfig("滨州储能对接群", tmp_path, manifest=True, read_chat=False)
+    stats = _run_panel(_Panel([row, row]), cfg, monkeypatch, da)
+    assert stats["downloaded"] == 2
+    cst = ZoneInfo("Asia/Shanghai")
+    msgs = {}
+    for hh, mm, ss in ((20, 25, 38), (21, 13, 17)):
+        t = datetime(2026, 12, 5, hh, mm, ss, tzinfo=cst)
+        i = str((int(t.timestamp()) << 32) | 7)
+        msgs[i] = {"id": i, "time": t.isoformat(), "sender": "用户174271", "self": False, "kind": "file",
+                   "text": "", "file_name": "发电侧日前交易结果查询.xlsx", "file_size": "39.0 KB",
+                   "recall_notice": False, "recalled": False, "edits": []}
+    (tmp_path / "chat.json").write_text(json.dumps(msgs, ensure_ascii=False))
+    p = P.build(tmp_path)
+    assert {r["price"] for r in p["da"]} == {200.0}
+    assert {r["posted_at"] for r in p["da"]} == {"2026-12-05T21:13:17+08:00"}
+
+
+def test_key_cut_by_a_page_reset_still_pairs_oldest_first(tmp_path, monkeypatch):
+    """A key whose two rows straddle the first page while the panel resets after every download."""
+    rows = [f"f{i}.xlsx 10 KB 高婷婷 Dec {15 - i // 2}" for i in range(13)]
+    rows += ["k.xlsx 10 KB 高婷婷 Dec 8", "k.xlsx 10 KB 高婷婷 Dec 8", "z.xlsx 10 KB 高婷婷 Dec 7"]
+    cfg = ff.GroupConfig("滨州储能对接群", tmp_path, manifest=True, read_chat=False)
+    stats = _run_panel(_Panel(rows, page=14, reset=True), cfg, monkeypatch,
+                       lambda idx, path: path.write_text(str(idx)))
+    assert stats["downloaded"] == 16
+    k = [json.loads(ln) for ln in (tmp_path / "manifest.jsonl").read_text().splitlines()
+         if json.loads(ln)["name"] == "k.xlsx"]
+    assert [(e["seq"], (tmp_path / e["path"]).read_text()) for e in k] == [(0, "14"), (1, "13")]

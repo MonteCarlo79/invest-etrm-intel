@@ -289,26 +289,29 @@ print('DONE', len(body['daily']), len(body['points']), flush=True)
 
 
 def collect_shandong() -> dict | None:
-    """滨州 rows from the Feishu drop (files + chat), trading days of the last 14 days; None before
-    the first 滨州 fetch."""
+    """滨州 rows from the Feishu drop (files + chat) for trading days from SHANDONG_SHIP_SINCE
+    (YYYY-MM-DD; default 14 days back) — the writer replaces that whole window. None before the
+    first 滨州 fetch."""
     from datetime import date, timedelta
     from services.shandong_storage import payload
     from services.wecom_nominations.feishu_fetch import BINZHOU_ROOT
     if not (BINZHOU_ROOT / "chat.json").exists() and not (BINZHOU_ROOT / "manifest.jsonl").exists():
         return None
-    p = payload.build(BINZHOU_ROOT, since=date.today() - timedelta(days=14))
+    since = os.environ.get("SHANDONG_SHIP_SINCE")
+    p = payload.build(BINZHOU_ROOT, since=date.fromisoformat(since) if since else date.today() - timedelta(days=14))
     logger.info("shandong: %s", p["stats"])
     return p
 
 
 def ship_shandong_storage(p: dict | None, tag: str) -> None:
-    """Upload the 滨州 rows to S3 and trigger the ECS writer (marketdata.shandong_storage_*:
-    per trading day, delete + insert in one transaction)."""
+    """Upload the 滨州 rows to S3 and trigger the ECS writer (marketdata.shandong_storage_*: the
+    shipped window is replaced per table, in one transaction)."""
     if not p or not any(p[k] for k in ("da", "id_plan", "fm", "bids")):
         return
     from services.shandong_storage.payload import writer_script
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
-        json.dump({k: p[k] for k in ("da", "id_plan", "fm", "bids")}, fh, ensure_ascii=False, default=str)
+        json.dump({"since": p.get("since"), **{k: p[k] for k in ("da", "id_plan", "fm", "bids")}}, fh,
+                  ensure_ascii=False, default=str)
         tmp = fh.name
     key = f"{S3_KEY_PREFIX}shandong_storage_{tag}.json"
     _s3_put(tmp, key)

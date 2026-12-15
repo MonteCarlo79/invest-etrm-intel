@@ -137,9 +137,89 @@ def test_ddl_file_matches_module():
     assert ddl.strip() == P.DDL.strip()
 
 
-def test_writer_script_compiles_and_replaces_per_day():
+def test_writer_script_compiles():
     script = P.writer_script("bess-bucket", "zones/shandong_storage_2026-12-15.json")
     compile(script, "writer", "exec")
-    assert ("DELETE FROM marketdata.shandong_storage_da_clear_96 WHERE asset_code = :asset_code "
-            "AND trading_day = CAST(:trading_day AS DATE)") in script
-    assert "AND market = :market" in script and "engine.begin()" in script and "zones/shandong_storage_2026-12-15.json" in script
+    assert ".begin() as c:" in script and "zones/shandong_storage_2026-12-15.json" in script
+
+
+def _run_writer(body: dict, monkeypatch) -> list:
+    """Execute the writer script against stand-in boto3/sqlalchemy; returns the executed (sql, params)."""
+    import sys
+    import types
+    calls = []
+
+    class Conn:
+        def execute(self, sql, params=None):
+            calls.append((sql, params))
+
+    class Begin:
+        def __enter__(self):
+            return Conn()
+
+        def __exit__(self, *a):
+            return False
+
+    sa = types.ModuleType("sqlalchemy")
+    sa.create_engine = lambda url: types.SimpleNamespace(begin=Begin)
+    sa.text = lambda s: s
+    raw = json.dumps(body).encode()
+    b3 = types.ModuleType("boto3")
+    b3.client = lambda *a, **k: types.SimpleNamespace(
+        get_object=lambda **kw: {"Body": types.SimpleNamespace(read=lambda: raw)})
+    monkeypatch.setitem(sys.modules, "sqlalchemy", sa)
+    monkeypatch.setitem(sys.modules, "boto3", b3)
+    monkeypatch.setenv("PGURL", "postgresql://stand-in")
+    exec(P.writer_script("bess-bucket", "zones/k.json"), {"__name__": "writer"})
+    return calls
+
+
+def test_writer_replaces_the_shipped_window_per_table(tmp_path, monkeypatch):
+    _full_root(tmp_path)
+    p = P.build(tmp_path, since=date(2026, 12, 1))
+    body = {k: p[k] for k in ("since", "da", "id_plan", "fm", "bids")}
+    body["id_plan"] = []                                        # an empty table is left alone
+    calls = _run_writer(body, monkeypatch)
+    deletes = [(s.split(" WHERE")[0], prm) for s, prm in calls if s.startswith("DELETE")]
+    assert deletes == [(f"DELETE FROM marketdata.{P.TABLES[t]}", {"asset_code": "binzhou", "since": "2026-12-01"})
+                       for t in ("da", "fm", "bids")]
+    inserts = {s.split(" (")[0]: prm for s, prm in calls if s.startswith("INSERT")}
+    assert len(inserts["INSERT INTO marketdata.shandong_storage_da_clear_96"]) == 288
+    assert "INSERT INTO marketdata.shandong_storage_id_plan_96" not in inserts
+
+
+def test_build_reports_its_window(tmp_path):
+    _full_root(tmp_path)
+    assert P.build(tmp_path)["since"] is None
+    assert P.build(tmp_path, since=date(2026, 12, 7))["since"] == "2026-12-07"
+
+
+def test_ship_window_override(tmp_path, monkeypatch):
+    from services.wecom_nominations import feishu_fetch, run_daily
+    _full_root(tmp_path)
+    monkeypatch.setattr(feishu_fetch, "BINZHOU_ROOT", tmp_path)
+    monkeypatch.setenv("SHANDONG_SHIP_SINCE", "2026-12-07")
+    p = run_daily.collect_shandong()
+    assert p["since"] == "2026-12-07" and p["da"] == [] and p["fm"]
+
+
+def test_recalled_post_is_warned_by_name_and_day(tmp_path, caplog):
+    import logging
+    m = msg("12-05 20:25:38", "用户174271", "file", file_name="发电侧日前交易结果查询.xlsx", file_size="39.0 KB",
+            recalled=True)
+    write_root(tmp_path, [entry("发电侧日前交易结果查询.xlsx", "39 KB", "用户174271", "2026-12-05")], [m])
+    book(tmp_path / "files/2026-12/发电侧日前交易结果查询.xlsx", da_rows(118))
+    with caplog.at_level(logging.WARNING):
+        p = P.build(tmp_path)
+    assert p["da"] == [] and p["stats"]["recalled"] == 1
+    assert "发电侧日前交易结果查询.xlsx" in caplog.text and "2026-12-05" in caplog.text and "recalled" in caplog.text
+
+
+def test_writer_fits_the_run_task_overrides_limit():
+    """ECS RunTask caps overrides at 8192 characters; run_daily._launch_writer base64-wraps the script."""
+    import base64
+    w = P.writer_script("bess-uploader-data-chen-singp-2026", "zones/shandong_storage_2026-12-15.json")
+    b64 = base64.b64encode(w.encode()).decode()
+    overrides = json.dumps({"containerOverrides": [{"name": "mengxi-dashboard", "command": [
+        "sh", "-c", f"echo {b64} | base64 -d | python -u"]}]})
+    assert len(overrides) < 7000

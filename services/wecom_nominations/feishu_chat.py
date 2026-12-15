@@ -127,10 +127,13 @@ def collect(evaluate, wheel, stop_before: datetime, max_steps: int = 150) -> lis
     """Scroll loop over evaluate() (the rendered items) and wheel(dy) (dy > 0 = towards newer),
     which returns (scrollTop, scrollHeight, clientHeight) after the scroll, or None if unknown.
     Down to the newest message first, then up until stop_before is covered or the top is
-    reached. An end counts only where the list really ends (3 quiet scrolls at the bottom, 6 at
-    the top); a list that stops moving elsewhere is given up after STALL_STEPS. Returns the raw
-    items, oldest first."""
+    reached. Only the upward walk, which is contiguous from the bottom, can cover stop_before:
+    the 2000 px downward jumps skip messages, and the opening view (the unread divider) may
+    already hold older messages. An end counts only where the list really ends (3 quiet scrolls
+    at the bottom, 6 at the top); a list that stops moving elsewhere is given up after
+    STALL_STEPS. Returns the raw items, oldest first."""
     got: dict[str, dict] = {}
+    walk: set[str] = set()
     steps = 0
 
     def take() -> None:
@@ -138,6 +141,7 @@ def collect(evaluate, wheel, stop_before: datetime, max_steps: int = 150) -> lis
             if str(it.get("id", "")).isdigit():
                 prev = got.get(it["id"]) or {}
                 got[it["id"]] = {**it, "name": it.get("name") or prev.get("name", "")}
+                walk.add(it["id"])
 
     def scroll(dy: int, progress, at_edge, quiet_needed: int, done=lambda: False) -> None:
         nonlocal steps
@@ -160,7 +164,10 @@ def collect(evaluate, wheel, stop_before: datetime, max_steps: int = 150) -> lis
     scroll(2000, lambda: max((int(i) for i in got), default=0),
            lambda p: p[0] + p[2] >= p[1] - 4, 3)
     stop_ts = int(stop_before.timestamp())
-    scroll(-700, lambda: len(got), lambda p: p[0] <= 0, 6, lambda: _covered(got, stop_ts))
+    walk.clear()
+    take()
+    scroll(-700, lambda: len(got), lambda p: p[0] <= 0, 6,
+           lambda: _covered({i: got[i] for i in walk}, stop_ts))
     return [got[i] for i in sorted(got, key=int)]
 
 
