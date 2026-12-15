@@ -3,8 +3,9 @@
 Each run: new messages in the groups (scan.py) -> export docs linked in them + new files in the
 groups' Files tab -> Codex summary + reply drafts (summarize.py) -> lane note + drafts queue.
 First run of the day (the 08:30 slot) also syncs the 资产管理部_内部共享 folder and snapshots the
-dashboards (drive_dash.py). The 21:00 run hands the day's note to the KB when STATE_DIR/kb_enabled
-exists. Nothing is ever sent from here: replies go out only via send.py after the owner approves.
+dashboards (drive_dash.py). Docs linked in the groups go to the KB when STATE_DIR/kb_enabled exists;
+the day's note goes there only when STATE_DIR/kb_summary_enabled exists (off since 2026-12-15, owner).
+Nothing is ever sent from here: replies go out only via send.py after the owner approves.
 
 Usage: python run.py [--daily] [--no-llm]
 """
@@ -29,7 +30,8 @@ from services.feishu_groups.drive_dash import LANE, snapshot_dash, sync_folder  
 STATE_DIR = sc.STATE_DIR
 H = sc.SESSION.parent
 NOTE_DIR = LANE / "feishu_scan"
-KB_FLAG = STATE_DIR / "kb_enabled"
+KB_FLAG = STATE_DIR / "kb_enabled"  # docs linked in the groups -> KB
+SUMMARY_KB_FLAG = STATE_DIR / "kb_summary_enabled"  # the daily note -> KB; off since 2026-12-15 (owner)
 DOC_KINDS = re.compile(r"feishu\.cn/(docx|docs|wiki|sheets|base|file|slides)/")
 SKIP_DOCS = ("H3YubVaaQaSN2psyhalcGXMMnjh",)  # the 转商/电许/涉网 Base: snapshotted by drive_dash, Confidential
 
@@ -195,7 +197,7 @@ def queue_drafts(new: list[dict]) -> list[dict]:
 def kb_handoff() -> None:
     """Today's note -> KB (via the platform's stage_ingest), minus dashboard sections (Confidential Base)."""
     note = NOTE_DIR / f"资管群_{datetime.now():%Y%m%d}.md"
-    if not (KB_FLAG.exists() and note.exists()):
+    if not (SUMMARY_KB_FLAG.exists() and note.exists()):
         return
     text = re.sub(r"\*\*看板变化\*\*.*?(?=\n- \*\*|\n\*\*|\n## |\Z)", "", note.read_text(), flags=re.S)
     text = re.sub(r"\n\*\*回复草稿\*\*.*?(?=\n## |\Z)", "", text, flags=re.S)
