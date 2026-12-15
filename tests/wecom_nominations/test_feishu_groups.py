@@ -78,7 +78,7 @@ def test_open_group_clicks_when_listed():
 def test_one_group_failure_does_not_stop_the_other(monkeypatch):
     seen = []
 
-    def fake(pg, cfg, reload, max_files):
+    def fake(pg, cfg, reload, max_files, **kw):
         seen.append((cfg.name, reload))
         if cfg.name == "资产管理-储能场站日报群":
             raise RuntimeError("files tab broke")
@@ -95,7 +95,7 @@ def test_group_not_found_notifies_and_continues_without_reload(monkeypatch):
     notes, seen = [], []
     monkeypatch.setattr(ff, "_notify", notes.append)
 
-    def fake(pg, cfg, reload, max_files):
+    def fake(pg, cfg, reload, max_files, **kw):
         seen.append((cfg.name, reload))
         if cfg.name == "资产管理-储能场站日报群":
             raise ff.GroupNotFound("not listed")
@@ -108,7 +108,7 @@ def test_group_not_found_notifies_and_continues_without_reload(monkeypatch):
 
 
 def test_session_expiry_stops_the_fetch(monkeypatch):
-    def fake(pg, cfg, reload, max_files):
+    def fake(pg, cfg, reload, max_files, **kw):
         raise ff.SessionExpired("login page")
 
     monkeypatch.setattr(ff, "_fetch_group", fake)
@@ -217,3 +217,30 @@ def test_lazy_files_tab_reaches_the_last_page(tmp_path, monkeypatch):
     cfg = ff.GroupConfig("滨州储能对接群", tmp_path, manifest=True, read_chat=False)
     stats = ff._fetch_group(pg, cfg, True, 100)
     assert (stats["listed"], stats["downloaded"], stats["unparsed"]) == (32, 32, 0)
+
+
+def test_seed_counts_marks_old_downloaded_rows():
+    k_max = {"a.xlsx|1 KB|x|2026-12-13": 2, "a.xlsx|1 KB|x|2026-12-15": 1,
+             "b (1).xls|2 KB|x|2026-12-10": 1, "c.xlsx|3 KB|y|2026-12-09": 1}
+    names = ff.local_names([Path("2026-12/a.xlsx"), Path("2026-12/a(1).xlsx"), Path("2026-12/b (1)(2).xls")])
+    assert ff.seed_counts(k_max, date(2026, 12, 14), names) == {"a.xlsx|1 KB|x|2026-12-13": 2,
+                                                                "b (1).xls|2 KB|x|2026-12-10": 1}
+
+
+def test_seed_run_lists_everything_and_downloads_nothing(tmp_path, monkeypatch):
+    pg = _LazyPanel()
+    monkeypatch.setattr(ff, "open_group", lambda pg, name, reload: None)
+    monkeypatch.setattr(ff, "_files_panel", lambda pg: 100.0)
+    monkeypatch.setattr(ff, "_panel_file_names", lambda pg, x: [_El(t) for t in pg.loaded()])
+    monkeypatch.setattr(ff, "_row_of", lambda el: el)
+    monkeypatch.setattr(ff, "_download", lambda *a: pytest.fail("seed run must not download"))
+    (tmp_path / "2026-12").mkdir()
+    for i in (0, 9, 31):
+        (tmp_path / "2026-12" / f"日内机组计划出清数据 ({i}).xlsx").write_bytes(b"x")
+    cfg = ff.GroupConfig(ff.GROUP, tmp_path)
+    stats = ff._fetch_group(pg, cfg, True, 0, seed_before=date(2026, 12, 13))
+    seen = ff.Seen.load(tmp_path / ".seen_v2.json")
+    assert (stats["listed"], stats["downloaded"], stats["seeded"]) == (32, 0, 3)
+    assert sorted(seen.counts) == sorted(k for k in seen.counts if k.split("|")[0] in
+                                         {"日内机组计划出清数据 (0).xlsx", "日内机组计划出清数据 (9).xlsx",
+                                          "日内机组计划出清数据 (31).xlsx"})

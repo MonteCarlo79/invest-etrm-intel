@@ -288,6 +288,33 @@ print('DONE', len(body['daily']), len(body['points']), flush=True)
     _launch_writer(writer)
 
 
+def collect_shandong() -> dict | None:
+    """滨州 rows from the Feishu drop (files + chat), trading days of the last 14 days; None before
+    the first 滨州 fetch."""
+    from datetime import date, timedelta
+    from services.shandong_storage import payload
+    from services.wecom_nominations.feishu_fetch import BINZHOU_ROOT
+    if not (BINZHOU_ROOT / "chat.json").exists() and not (BINZHOU_ROOT / "manifest.jsonl").exists():
+        return None
+    p = payload.build(BINZHOU_ROOT, since=date.today() - timedelta(days=14))
+    logger.info("shandong: %s", p["stats"])
+    return p
+
+
+def ship_shandong_storage(p: dict | None, tag: str) -> None:
+    """Upload the 滨州 rows to S3 and trigger the ECS writer (marketdata.shandong_storage_*:
+    per trading day, delete + insert in one transaction)."""
+    if not p or not any(p[k] for k in ("da", "id_plan", "fm", "bids")):
+        return
+    from services.shandong_storage.payload import writer_script
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump({k: p[k] for k in ("da", "id_plan", "fm", "bids")}, fh, ensure_ascii=False, default=str)
+        tmp = fh.name
+    key = f"{S3_KEY_PREFIX}shandong_storage_{tag}.json"
+    _s3_put(tmp, key)
+    _launch_writer(writer_script(BUCKET, key))
+
+
 NETWORK_PROBE = ("s3.ap-southeast-1.amazonaws.com", 443)
 
 
@@ -390,6 +417,11 @@ def main() -> None:
     except Exception as ex:   # a parser failure must not block the other ships
         logger.error("station report parse failed: %s", ex)
         station_reps = []
+    try:
+        shandong_payload = collect_shandong()
+    except Exception as ex:   # 滨州 must never block the 蒙西 ships
+        logger.error("shandong payload failed: %s", ex)
+        shandong_payload = None
     from datetime import date
     tag = date.today().isoformat()
     # Each ship is independent: a failure in one must not skip the others
@@ -399,7 +431,8 @@ def main() -> None:
                            ("nominations", ship_nominations, dedupe_rows(nom_rows)),
                            ("actuals", ship_actuals, dedupe_rows(act_rows)),
                            ("status", ship_status, file_stats),
-                           ("station_reports", ship_station_reports, station_reps)):
+                           ("station_reports", ship_station_reports, station_reps),
+                           ("shandong_storage", ship_shandong_storage, shandong_payload)):
         try:
             fn(rows, tag)
         except Exception as ex:

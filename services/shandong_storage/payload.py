@@ -1,0 +1,274 @@
+"""滨州 capture payload (2026-12-15): the Feishu drop (downloaded files + chat store) → rows for
+the four marketdata tables, plus the self-contained ECS writer that loads them.
+
+Every downloaded file is matched to the chat message that posted it (name, size, sender,
+post date; the n-th same-key download takes the n-th message), which gives its posted_at and
+hence its trading day (results.trading_day). Unmatched or recalled posts are never stored
+under a guessed day. When a result is re-posted for the same trading day, the latest post
+replaces the earlier rows. Bid rows come from bids.derive over the chat and the declared
+status files.
+
+    python -m services.shandong_storage.payload --root DIR    # bid rows + per-table counts, no DB
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import re
+from datetime import date, datetime
+from pathlib import Path
+
+from services.shandong_storage import bids as bid_rules
+from services.shandong_storage import results
+from services.wecom_nominations import feishu_chat
+
+logger = logging.getLogger(__name__)
+
+TABLES = {"da": "shandong_storage_da_clear_96", "id_plan": "shandong_storage_id_plan_96",
+          "fm": "shandong_storage_freq_clear_h", "bids": "shandong_storage_bid_daily"}
+COLUMNS = {
+    "da": ["asset_code", "trading_day", "component", "slot", "time_label", "mw", "mwh", "price", "label",
+           "on_off", "source_file", "posted_at"],
+    "id_plan": ["asset_code", "trading_day", "minute_of_day", "time_label", "plan_mw", "source_file", "posted_at"],
+    "fm": ["asset_code", "trading_day", "market", "component", "hour", "won", "price", "source_file", "posted_at"],
+    "bids": ["asset_code", "trading_day", "bid_date", "mode", "charge", "discharge", "efficiency", "freq_bid",
+             "freq_price", "status_24h", "status_source", "submitted_at", "cutoff", "cutoff_provisional",
+             "unlisted_sender", "effective_message_ids", "messages", "raw_text"],
+}
+KEYS = {"da": ("asset_code", "trading_day"), "id_plan": ("asset_code", "trading_day"),
+        "fm": ("asset_code", "trading_day", "market"), "bids": ("asset_code", "trading_day")}
+_CASTS = {"trading_day": "DATE", "bid_date": "DATE", "posted_at": "TIMESTAMPTZ", "submitted_at": "TIMESTAMPTZ",
+          "status_24h": "JSONB", "effective_message_ids": "JSONB", "messages": "JSONB"}
+_JSON = ("status_24h", "effective_message_ids", "messages")
+
+DDL = """
+CREATE TABLE IF NOT EXISTS marketdata.shandong_storage_da_clear_96 (
+    asset_code   TEXT NOT NULL,
+    trading_day  DATE NOT NULL,
+    component    TEXT NOT NULL,
+    slot         SMALLINT NOT NULL,
+    time_label   TEXT NOT NULL,
+    mw           DOUBLE PRECISION,
+    mwh          DOUBLE PRECISION,
+    price        DOUBLE PRECISION,
+    label        TEXT,
+    on_off       TEXT,
+    source_file  TEXT NOT NULL,
+    posted_at    TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (asset_code, trading_day, component, slot)
+);
+CREATE TABLE IF NOT EXISTS marketdata.shandong_storage_id_plan_96 (
+    asset_code    TEXT NOT NULL,
+    trading_day   DATE NOT NULL,
+    minute_of_day SMALLINT NOT NULL,
+    time_label    TEXT NOT NULL,
+    plan_mw       DOUBLE PRECISION,
+    source_file   TEXT NOT NULL,
+    posted_at     TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (asset_code, trading_day, minute_of_day)
+);
+CREATE TABLE IF NOT EXISTS marketdata.shandong_storage_freq_clear_h (
+    asset_code   TEXT NOT NULL,
+    trading_day  DATE NOT NULL,
+    market       TEXT NOT NULL,
+    component    TEXT NOT NULL,
+    hour         SMALLINT NOT NULL,
+    won          BOOLEAN NOT NULL,
+    price        DOUBLE PRECISION,
+    source_file  TEXT NOT NULL,
+    posted_at    TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (asset_code, trading_day, market, component, hour)
+);
+CREATE TABLE IF NOT EXISTS marketdata.shandong_storage_bid_daily (
+    asset_code            TEXT NOT NULL,
+    trading_day           DATE NOT NULL,
+    bid_date              DATE NOT NULL,
+    mode                  TEXT,
+    charge                DOUBLE PRECISION,
+    discharge             DOUBLE PRECISION,
+    efficiency            DOUBLE PRECISION,
+    freq_bid              BOOLEAN NOT NULL,
+    freq_price            DOUBLE PRECISION,
+    status_24h            JSONB,
+    status_source         TEXT,
+    submitted_at          TIMESTAMPTZ,
+    cutoff                TEXT NOT NULL,
+    cutoff_provisional    BOOLEAN NOT NULL,
+    unlisted_sender       BOOLEAN NOT NULL,
+    effective_message_ids JSONB NOT NULL,
+    messages              JSONB NOT NULL,
+    raw_text              TEXT,
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (asset_code, trading_day)
+);
+"""
+
+
+def _size(s: str) -> tuple[float, str] | None:
+    """'39 KB' (Files tab) and '39.0 KB' (chat) are the same size."""
+    m = re.match(r"^\s*([\d.]+)\s*([KMG]?B)\s*$", s or "")
+    return (round(float(m[1]), 1), m[2]) if m else None
+
+
+def _who(s: str) -> str:
+    return re.sub(r"\s+", "", s or "")
+
+
+def match_files(manifest: list[dict], messages: list[dict]) -> list[dict]:
+    """Each manifest entry plus message_id/posted_at of the chat message that posted it, or
+    `unmatched`. The seq-th download of a (name, size, sender, date) key takes the seq-th such
+    message by id (the last one, flagged seq_overflow, when there are fewer)."""
+    files = sorted((m for m in messages if m.get("kind") == "file"), key=lambda m: int(m["id"]))
+    out = []
+    for e in manifest:
+        cands = [m for m in files if m["file_name"] == e["name"] and _size(m["file_size"]) == _size(e["size"])
+                 and _who(m["sender"]) == _who(e["sender"])
+                 and datetime.fromisoformat(m["time"]).date().isoformat() == e["row_date"]]
+        if not cands:
+            out.append({**e, "unmatched": True})
+            continue
+        overflow = e.get("seq", 0) >= len(cands)
+        m = cands[-1] if overflow else cands[e.get("seq", 0)]
+        out.append({**e, "message_id": m["id"], "posted_at": m["time"], "sender_chat": m["sender"],
+                    "recalled": bool(m.get("recalled")), "seq_overflow": overflow})
+    return out
+
+
+def _read_manifest(root: Path) -> list[dict]:
+    f = root / "manifest.jsonl"
+    if not f.exists():
+        return []
+    return [json.loads(ln) for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def build(root: Path, since: date | None = None) -> dict:
+    """Rows for da / id_plan / fm / bids (trading_day >= since when given) and stats."""
+    root = Path(root)
+    store = feishu_chat.load_store(root / "chat.json")
+    messages = [store[i] for i in sorted(store, key=int)]
+    manifest = _read_manifest(root)
+    stats = {"files": len(manifest), "messages": len(messages), "matched": 0, "unmatched": 0, "recalled": 0,
+             "seq_overflow": 0, "other": 0, "parse_failed": 0, "superseded": 0}
+    latest: dict[tuple, tuple[str, list[dict]]] = {}   # (table, trading_day[, market]) → (posted_at, rows)
+    statuses = []
+    for e in match_files(manifest, messages):
+        if e.get("unmatched"):
+            stats["unmatched"] += 1
+            logger.warning("shandong payload: %s (%s, %s) has no chat message - not stored",
+                           e["name"], e["row_date"], e["sender"])
+            continue
+        if e["recalled"]:
+            stats["recalled"] += 1
+            continue
+        stats["matched"] += 1
+        stats["seq_overflow"] += e["seq_overflow"]
+        kind = results.kind_of(e["name"])
+        if kind is None:
+            stats["other"] += 1
+            continue
+        posted = datetime.fromisoformat(e["posted_at"])
+        td = results.trading_day(kind, posted).isoformat()
+        try:
+            rows = results.read_rows(root / e["path"])
+            if kind in ("status", "status_default"):
+                states = results.parse_status(rows)
+                if states is None:
+                    raise ValueError("not 24 hourly states")
+                statuses.append({"posted_at": e["posted_at"], "sender": e["sender_chat"], "kind": kind,
+                                 "states": states, "message_id": e["message_id"]})
+                continue
+            parsed = {"da": results.parse_da, "id_plan": results.parse_id_plan,
+                      "fm_da": results.parse_fm, "fm_id": results.parse_fm}[kind](rows)
+            if not parsed:
+                raise ValueError("no complete rows")
+        except Exception as ex:
+            stats["parse_failed"] += 1
+            logger.warning("shandong payload: %s (%s) not parsed: %s", e["name"], e["posted_at"], ex)
+            continue
+        table = "fm" if kind.startswith("fm") else kind
+        extra = {"trading_day": td, "source_file": e["name"], "posted_at": e["posted_at"]}
+        if table == "fm":
+            extra["market"] = kind[3:]
+        key = (table, td, extra.get("market"))
+        rows = [{c: {**r, **extra}.get(c) for c in COLUMNS[table]} for r in parsed]
+        if key in latest:
+            stats["superseded"] += 1
+            if latest[key][0] > e["posted_at"]:
+                continue
+        latest[key] = (e["posted_at"], rows)
+    out = {t: [] for t in TABLES}
+    for (table, td, _), (_, rows) in sorted(latest.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or "")):
+        out[table].extend(rows)
+    for r in bid_rules.derive(messages, statuses):
+        out["bids"].append({c: (json.dumps(r[c], ensure_ascii=False) if c in _JSON and r[c] is not None else r[c])
+                            for c in COLUMNS["bids"]})
+    if since is not None:
+        out = {t: [r for r in rows if r["trading_day"] >= since.isoformat()] for t, rows in out.items()}
+    for t in ("da", "id_plan", "fm", "bids"):
+        stats[f"{t}_days"] = len({r["trading_day"] for r in out[t]})
+    return {**out, "stats": stats}
+
+
+def _delete_sql(name: str) -> str:
+    cond = " AND ".join(f"{k} = CAST(:{k} AS DATE)" if k == "trading_day" else f"{k} = :{k}" for k in KEYS[name])
+    return f"DELETE FROM marketdata.{TABLES[name]} WHERE {cond}"
+
+
+def _insert_sql(name: str) -> str:
+    cols = COLUMNS[name]
+    vals = ", ".join(f"CAST(:{c} AS {_CASTS[c]})" if c in _CASTS else f":{c}" for c in cols)
+    return f"INSERT INTO marketdata.{TABLES[name]} ({', '.join(cols)}) VALUES ({vals})"
+
+
+def writer_script(bucket: str, key: str) -> str:
+    """ECS one-off writer: create the tables if missing, then per (table, asset, trading_day[, market])
+    in the payload delete and insert — one transaction. Needs only json/boto3/sqlalchemy."""
+    spec = {name: (list(KEYS[name]), _delete_sql(name), _insert_sql(name)) for name in TABLES}
+    return f"""
+import json, os, boto3
+from sqlalchemy import create_engine, text
+body = json.loads(boto3.client('s3', region_name='ap-southeast-1').get_object(
+    Bucket={bucket!r}, Key={key!r})['Body'].read())
+engine = create_engine(os.environ['PGURL'])
+DDL = {DDL!r}
+SPEC = {spec!r}
+with engine.begin() as c:
+    for stmt in DDL.split(';'):
+        if stmt.strip():
+            c.execute(text(stmt))
+    for name, (keys, delete, insert) in SPEC.items():
+        rows = body.get(name) or []
+        groups = sorted({{tuple(r[k] for k in keys) for r in rows}})
+        for g in groups:
+            c.execute(text(delete), dict(zip(keys, g)))
+        for i in range(0, len(rows), 5000):
+            c.execute(text(insert), rows[i:i + 5000])
+        print(name, len(groups), 'groups', len(rows), 'rows', flush=True)
+print('DONE', flush=True)
+"""
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="滨州 payload preview (no DB).")
+    ap.add_argument("--root", required=True, type=Path)
+    ap.add_argument("--since", type=date.fromisoformat)
+    args = ap.parse_args(argv)
+    p = build(args.root, args.since)
+    for r in p["bids"]:
+        print(r["bid_date"], "→", r["trading_day"], r["mode"] or "-", f"charge={r['charge']} discharge={r['discharge']}",
+              f"eff={r['efficiency']} fm={r['freq_price']}", f"status={r['status_source']}",
+              f"submitted={r['submitted_at']}", "UNLISTED" if r["unlisted_sender"] else "")
+    for name, table in TABLES.items():
+        days = sorted({r["trading_day"] for r in p[name]})
+        print(f"{table}: {len(p[name])} rows, {len(days)} days {days[0] if days else ''}…{days[-1] if days else ''}")
+    for td in sorted({r["trading_day"] for r in p["da"]}):
+        net = [r for r in p["da"] if r["trading_day"] == td and r["component"] == "net"]
+        print(f"  da {td}: net Σmwh {sum(r['mwh'] or 0 for r in net):.2f}  price {min(r['price'] for r in net)}…"
+              f"{max(r['price'] for r in net)}  ({net[0]['source_file']} @ {net[0]['posted_at']})")
+    print("stats", json.dumps(p["stats"], ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    main()

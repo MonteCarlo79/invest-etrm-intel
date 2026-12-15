@@ -288,6 +288,23 @@ def _download(pg, el, row, left_x: float):
     return dl.value
 
 
+def local_names(paths) -> set[str]:
+    """Posted names of downloaded files: each file name, and the name without the "(N)" that
+    unique_dest adds to a repeat download."""
+    names = set()
+    for p in paths:
+        names.add(p.name)
+        names.add(re.sub(r"\(\d+\)(\.[A-Za-z0-9]+)$", r"\1", p.name))
+    return names
+
+
+def seed_counts(k_max: dict[str, int], before: date, names: set[str]) -> dict[str, int]:
+    """Seen counts for a group switching to the stable key (one-off, 2026-12-15): a listed row posted
+    on or before `before` whose file name was already downloaded counts as downloaded."""
+    return {k: n for k, n in k_max.items()
+            if date.fromisoformat(k.rsplit("|", 1)[1]) <= before and k.split("|", 1)[0] in names}
+
+
 def _record_download(cfg: GroupConfig, row: FileRow, row_date: date, seq: int, dest: Path) -> None:
     """Append one manifest.jsonl line: the post (name, size, sender, post date), which of its same-key
     posts this is (seq, 0 = first) and where it landed (relative to drop_root)."""
@@ -324,9 +341,13 @@ def _read_chat(pg, cfg: GroupConfig) -> dict:
         return {"error": str(ex)[:300]}
 
 
-def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int) -> dict:
+def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int, seed_before: date | None = None) -> dict:
     """Download every file of one group's Files tab not downloaded before (read_chat groups:
-    read the messages first, before the search panel narrows the message list). Returns stats."""
+    read the messages first, before the search panel narrows the message list). Returns stats.
+    seed_before: list only, then mark rows posted by that date whose file is already in the
+    drop as downloaded (one-off switch from the old row-text key)."""
+    if seed_before is not None:
+        max_files = 0
     stats = {"listed": 0, "new": 0, "downloaded": 0, "failed": 0, "unparsed": 0}
     logs = cfg.drop_root / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -417,6 +438,13 @@ def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int) -> dict:
         time.sleep(2.5)
     stats["listed"] = sum(k_max.values())
     stats["unparsed"] = len(unparsed)
+    if seed_before is not None:
+        files = [f for f in cfg.drop_root.rglob("*") if f.is_file() and f.suffix.lower() in (".xls", ".xlsx")]
+        seeded = seed_counts(k_max, seed_before, local_names(files))
+        for k, n in seeded.items():
+            seen.counts[k] = max(seen.count(k), n)
+        seen.save()
+        stats["seeded"] = len(seeded)
     if unparsed:
         logger.warning("feishu %s: %d rows without a readable post date, not downloaded, e.g. %s",
                        cfg.name, len(unparsed), sorted(unparsed)[:3])
@@ -426,14 +454,15 @@ def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int) -> dict:
     return stats
 
 
-def _fetch_groups(pg, groups: list[GroupConfig], max_files: int) -> dict[str, dict]:
+def _fetch_groups(pg, groups: list[GroupConfig], max_files: int,
+                  seed_before: date | None = None) -> dict[str, dict]:
     """Each group in turn on one page. A failed group is reported, never fatal to the next one;
     only an expired session stops the run."""
     out: dict[str, dict] = {}
     reload = True
     for cfg in groups:
         try:
-            out[cfg.name] = _fetch_group(pg, cfg, reload, max_files)
+            out[cfg.name] = _fetch_group(pg, cfg, reload, max_files, seed_before=seed_before)
             reload = False
         except SessionExpired:
             raise
@@ -448,7 +477,7 @@ def _fetch_groups(pg, groups: list[GroupConfig], max_files: int) -> dict[str, di
     return out
 
 
-def fetch(max_files: int = 40, only: str | None = None) -> dict[str, dict]:
+def fetch(max_files: int = 40, only: str | None = None, seed_before: date | None = None) -> dict[str, dict]:
     """Download new files from every group in GROUPS (or just `only`) in one browser session.
     Returns stats per group; a group that failed has an `error` key instead."""
     from playwright.sync_api import sync_playwright
@@ -463,7 +492,7 @@ def fetch(max_files: int = 40, only: str | None = None) -> dict[str, dict]:
                              viewport={"width": 1500, "height": 950})
         pg = ctx.new_page()
         try:
-            out = _fetch_groups(pg, groups, max_files)
+            out = _fetch_groups(pg, groups, max_files, seed_before)
             ctx.storage_state(path=str(SESSION))  # keep refreshed cookies
         finally:
             br.close()
@@ -475,10 +504,15 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Download new files from the Feishu groups (read-only).")
     ap.add_argument("--max-files", type=int, default=40, help="per group")
     ap.add_argument("--group", choices=[g.name for g in GROUPS], help="only this group")
+    ap.add_argument("--seed-before", type=date.fromisoformat, metavar="YYYY-MM-DD",
+                    help="list only; rows posted by this date whose file is already in the drop count as "
+                         "downloaded (one-off, when a group switches to .seen_v2.json)")
     args = ap.parse_args()
+    if args.seed_before and not args.group:
+        ap.error("--seed-before needs --group")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
-        print(json.dumps(fetch(args.max_files, args.group), ensure_ascii=False, indent=1))
+        print(json.dumps(fetch(args.max_files, args.group, args.seed_before), ensure_ascii=False, indent=1))
     except SessionExpired as ex:
         _notify("Feishu session expired - run services/feishu_ingest/login.py")
         raise SystemExit(f"session expired: {ex}")
