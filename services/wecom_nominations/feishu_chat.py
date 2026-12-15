@@ -24,7 +24,8 @@ from zoneinfo import ZoneInfo
 
 CST = ZoneInfo("Asia/Shanghai")
 RECALL = re.compile(r"recalled a message|撤回了一条消息")
-_SIZE = re.compile(r"^[\d.]+\s*[KMG]?B$")
+# The size starts its line; a file edited in Feishu has "Last updated …" glued after it (2026-12-13).
+_SIZE = re.compile(r"^[\d.]+\s*[KMG]?B")
 
 # Copy of services/feishu_groups/scan.py::_JS_ITEMS (that file is the 资管 scan's; left untouched).
 _JS_ITEMS = r"""() => Array.from(document.querySelectorAll('.js-message-item')).map(e => {
@@ -81,7 +82,7 @@ def normalize(items: list[dict]) -> list[dict]:
         if kind == "file":
             lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
             file_name = lines[0] if lines else ""
-            file_size = next((ln for ln in lines[1:] if _SIZE.match(ln)), "")
+            file_size = next((m[0] for m in map(_SIZE.match, lines[1:]) if m), "")
         out.append({"id": it["id"], "time": msg_time(it["id"]).isoformat(),
                     "sender": "" if kind == "system" else ("我" if self_ else name),
                     "self": self_, "kind": kind, "text": text,

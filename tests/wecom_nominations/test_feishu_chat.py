@@ -177,3 +177,9 @@ def test_chat_failure_does_not_stop_the_files_tab(tmp_path, monkeypatch):
     stats = ff._fetch_group(_Page(), cfg, True, 5)
     assert "message list not found" in stats["chat"]["error"]
     assert listed and stats["downloaded"] == 0               # the Files tab still ran
+
+
+def test_file_size_of_a_file_edited_in_feishu():
+    """A file edited in Feishu after posting shows "Last updated …" glued to its size (live 2026-12-13)."""
+    m = fc.normalize([item(T0, "李菲", "日前充放电填充模板.xlsx\n10.6 KBLast updated Dec 13, 11:38李菲", FILE)])[0]
+    assert (m["file_name"], m["file_size"]) == ("日前充放电填充模板.xlsx", "10.6 KB")
