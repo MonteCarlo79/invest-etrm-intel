@@ -39,6 +39,10 @@ def test_one_failed_ship_does_not_skip_the_others(monkeypatch):
     def boom(rows, tag):
         raise RuntimeError("s3 down")
 
+    # main() would otherwise run the live Feishu fetch into the production drop (seen 2026-12-15)
+    monkeypatch.setattr(run_daily, "_stay_awake", lambda: None)
+    monkeypatch.setattr(run_daily, "wait_for_network", lambda **kw: True)
+    monkeypatch.setattr(run_daily, "fetch_feishu", lambda: None)
     monkeypatch.setattr(run_daily, "collect", lambda: {"scanned": 1})
     monkeypatch.setattr(run_daily.collector, "mirror_to", lambda root: {})
     monkeypatch.setattr(run_daily, "FOLDERS", {})
