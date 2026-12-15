@@ -314,8 +314,19 @@ def _mirror(cfg: GroupConfig, dest: Path) -> Path | None:
         return None
 
 
+def _read_chat(pg, cfg: GroupConfig) -> dict:
+    """Messages of the open chat into drop_root/chat.json; a failure is reported, never raised."""
+    from services.wecom_nominations import feishu_chat
+    try:
+        return feishu_chat.read_and_store(pg, cfg.drop_root / "chat.json")
+    except Exception as ex:
+        logger.warning("feishu %s: chat read failed: %s", cfg.name, ex)
+        return {"error": str(ex)[:300]}
+
+
 def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int) -> dict:
-    """Download every file of one group's Files tab not downloaded before. Returns stats."""
+    """Download every file of one group's Files tab not downloaded before (read_chat groups:
+    read the messages first, before the search panel narrows the message list). Returns stats."""
     stats = {"listed": 0, "new": 0, "downloaded": 0, "failed": 0, "unparsed": 0}
     logs = cfg.drop_root / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -323,6 +334,8 @@ def _fetch_group(pg, cfg: GroupConfig, reload: bool, max_files: int) -> dict:
     for attempt in range(3):
         t0 = time.time()
         open_group(pg, cfg.name, reload or attempt > 0)
+        if cfg.read_chat and "chat" not in stats:
+            stats["chat"] = _read_chat(pg, cfg)
         left_x = _files_panel(pg)
         time.sleep(3)
         if not _OFFLINE.search(pg.inner_text("body")):
