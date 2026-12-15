@@ -51,10 +51,13 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
    Codex's tools run only on request. They have no schedules, write only inside Codex's lanes and the 04/06/08/09 `inbox/` folders, and send nothing except owner-approved replies. Since 2026-12-14 the `feishu_groups` scan has generated its summaries and drafts with the Mac's Codex CLI (ChatGPT login), because the Mac can't reliably reach the Anthropic API. Keep it that way unless the owner decides otherwise.
 
    **储能申报 capture (owner, 2026-12-15).**
-   - Capturing the 蒙西 and 滨州 申报 belongs to Codex: the group files and the chat bids.
-   - Claude Code does not build or extend capture for them.
-   - The launchd nomination collector keeps running unchanged, under Claude Code, until Codex's capture replaces it.
-   - Claude Code loads Codex's 滨州 capture folder into `marketdata.shandong_storage_*` with `python -m services.shandong_storage.payload --root <folder> --ship`. The folder contract is in that module's docstring.
+   - Capturing the 蒙西 and 滨州 申报 belongs to Codex: files, chat text, screenshots and their OCR. Claude Code does not build or extend capture for them.
+   - Codex has no AWS access. After each capture it writes the group's cumulative folder `~/Library/Application Support/bess-platform/codex-capture/<mengxi|binzhou>/` and finishes with `READY.json`.
+   - Claude Code's launchd job `ai.pjh-etrm.capture-upload` (`services/capture_upload/run.py`, every 5 min) uploads each new run, then mirrors the folder to `s3://bess-uploader-data-chen-singp-2026/codex-capture/<group>/` and writes `UPLOAD_RESULT.json` back:
+     - 滨州: `services.shandong_storage.payload --ship` into `marketdata.shandong_storage_*`;
+     - 蒙西: workbooks staged into the nomination drop, then the nomination pipeline without its Feishu fetch (`mengxi_ship.py`).
+   - Contract and findings: `work/01_trading/任务_Codex_储能申报采集修复与上传_20261215.md`.
+   - The launchd nomination collector keeps running unchanged until the owner retires its Feishu fetch, once Codex's 蒙西 capture is stable.
 3. **One channel each way:**
    - **Requests:** Codex writes `work/<lane>/任务_<app>_<description>_<YYYYMMDD>.md`. Read a brief when asked, and check its assumptions against the platform (SQL, code), not by re-reading business sources.
    - **Replies:** append a dated `## 回执 (Claude Code, YYYY-MM-DD)` section to that brief. It covers:
