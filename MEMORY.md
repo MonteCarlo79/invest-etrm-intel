@@ -1414,3 +1414,30 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
   - book 32's name has no hyphen, so `retail_monthly_pnl_v` will show a blank province once its bills load (retail-risk fix);
   - Market Maker does not exclude agency books (1/3/4/8/10/31/32) from risk totals; still undecided.
 - Bid screenshots are recoverable only within WeCom retention (~2 weeks). For ongoing capture, rescroll and copy from the cache about every 10 days.
+
+## Session Summary, 2026-12-15 (Claude Code / Codex split, OneDrive sync, Feishu jobs)
+**Worked on:** After the lane-01 work: pushes, a safe sync of the OneDrive tree, the owner's division of work between Claude Code and Codex, and fixes to two Feishu jobs.
+**Completed:**
+- Pushed everything through 679df654. That includes three Codex commits I reviewed first: 252d783f (LATEST-IMAGES, hermes td:249), d6f56e48 (engineering decisions) and 7e522425 (agents.md slim-down).
+- OneDrive tree fast-forwarded from abc2b9b6 to a8066373 (323 commits) by plumbing.
+  - A plain `merge --ff-only` would have deleted 860 untracked `knowledge/spot_market` vault notes (untracked by c772889f).
+  - Kept the local `agents.md` (Codex's business guide) and `knowledge/Home.md`.
+  - Backup in `~/bess-platform-pull-backup-20261214`; method in memory project_git_onedrive_hangs.
+- Division of work with Codex recorded in CLAUDE.md (final version 679df654):
+  - Codex: information/OCR intake for all lanes, replies to the conversations it reads (sent on 「发 N」), lanes 01/02/03/05/06/07/10.
+  - Claude Code: deep thinking and cross-platform/Mac integration: the platform, the Vault, unattended jobs, lanes 04/08/09.
+  - Codex was told through notices in `work/AGENTS.md`; the owner got a full paste-ready rule.
+- New `docs/business_views.md`: replica sources and their pitfalls, Codex's read interface. The committed `agents.md` is now a read-only Codex guide. Auto-memory is linked for `~/bess-platform-local` sessions.
+- Restored `work/CLAUDE.md` and the 04/08/09 lane `CLAUDE.md` files that Codex deleted. 04, 09 and the root file came from session transcripts; 08 was rebuilt from Codex's `AGENTS.md`.
+- feishu_groups: Codex switched the LLM step to the Mac's Codex CLI after the Mac's Anthropic API calls failed 3 runs on 12-14. Reviewed, tests pass, committed 1205160a.
+- feishu-daily: the login check now retries 3× and stops cleanly (exit 2) instead of crashing (bffa7ef1, 3 tests). The 12-15 01:30 failure was a network timeout.
+**In progress:**
+- The OneDrive tree is behind origin again (6621d39d onward). Once Codex confirms it has copied what it needs from the OneDrive root `agents.md`, restore that file to the committed version and run the plumbing sync.
+**Decisions made:**
+- One writer per file. `CLAUDE.md` files are Claude Code's and `AGENTS.md` files are Codex's. Claude Code writes under `work/` only in 04/08/09 and as `## 回执` sections in briefs.
+- feishu_groups keeps the Mac's Codex CLI for its LLM step unless the owner decides otherwise.
+- Scheduled jobs run from the working clone, so uncommitted edits there are live. Commit promptly, or later move the jobs to a deploy checkout.
+**Next session:**
+- Check the 12-16 01:30 feishu-daily run: expect a normal run, or "STOP: Feishu did not load" instead of a crash.
+- The owner hasn't confirmed that feishu_groups summaries should exclude the 转商电许涉网跟踪 dashboard.
+- Forked skills such as /code-review fail on this setup (kimi-k3 model_not_found); review inline.
