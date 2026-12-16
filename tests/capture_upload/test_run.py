@@ -174,3 +174,34 @@ def test_stage_mengxi_keeps_a_changed_same_name_workbook_beside_the_old_one(tmp_
     r2 = make_run(root, "mengxi", "r2", [("a.xlsx", b"123456", "d", "y")])
     assert run.stage_mengxi([r1]) == 1 and run.stage_mengxi([r1]) == 0 and run.stage_mengxi([r2]) == 1
     assert sorted(p.name for p in (tmp_path / "drop" / "codex").iterdir()) == ["a(codex-r2).xlsx", "a.xlsx"]
+
+
+def test_feeds_are_registered_in_order():
+    assert list(run.FEEDS) == ["mengxi", "binzhou"]
+
+
+def test_a_run_with_rejected_days_moves_to_rejected_after_the_load(env, monkeypatch):
+    root, calls = env
+    bad, good = make_run(root, "fake", "20261216-0700"), make_run(root, "fake", "20261216-1400")
+
+    def load(runs, feed_dir, state, res):
+        res["rejected"] = {"20261216-0700": {"bids #6 2026-12-13": "OCR 两次识别不一致"}}
+        return "ECS writer launched: x/" + "a" * 32
+
+    monkeypatch.setitem(run.FEEDS, "fake", run.Feed("fake", load=load))
+    run.main()
+    assert (root / "fake" / "rejected" / "20261216-0700" / "READY").exists()
+    assert not bad.exists() and not good.exists()
+    res = last(root, "fake")
+    assert res["status"] == "shipped" and res["moved_to_rejected"] == ["20261216-0700"]
+    assert res["deleted"]["run_folders"] == 1
+
+
+def test_a_feed_that_wrote_nothing_ships_without_waiting_for_writers(env, monkeypatch):
+    root, calls = env
+    make_run(root, "fake", "20261216-0700")
+    monkeypatch.setattr(run, "confirm_writers", lambda out: pytest.fail("no writer to wait for"))
+    monkeypatch.setitem(run.FEEDS, "fake", run.Feed("fake", load=lambda *a: "nothing to load",
+                                                    may_write_nothing=True))
+    run.main()
+    assert last(root, "fake")["status"] == "shipped" and last(root, "fake")["db_writes"] == {}
