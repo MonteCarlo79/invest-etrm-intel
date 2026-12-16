@@ -32,7 +32,12 @@ from sqlalchemy import text
 from services.mengxi_nodal.dispatch_zones import (
     _FIRST_ROW,
     _LAST_ROW,
-    _SHEET_RE,
+    a2_date,
+    declared_signature,
+    resolve_sheet_date,
+    stale_copies,
+    tab_md,
+    workbook_year,
 )
 
 _DDL = """
@@ -126,33 +131,11 @@ def _stale_a2_detect(a2_dates: list, tab_mds: set, day_sheets: list) -> bool:
             and len(tab_mds) == len(day_sheets))
 
 
-# A single sheet's A2 vs its tab name: beyond this distance the A2 is treated
-# as a stale-template artifact regardless of the workbook-level detection
-# (bameng's 11.02 file has only 3 sheets — below the bulk rule's threshold —
-# with July A2s on November tabs, silently dropping Nov 1–2 until 2026-11-05).
-_STALE_A2_MAX_DRIFT_DAYS = 45
-
-
-def _sheet_date_guarded(a2_date: date | None, tab_md: tuple[int, int] | None,
-                        fallback_year: int | None, warn_ctx: str) -> date | None:
-    """Per-sheet date: A2 wins within the drift bound, tab name wins beyond it.
-    Year comes from the workbook's fallback year (A2s share it even when
-    stale). Returns None when neither source resolves."""
-    tab_date = None
-    if tab_md and fallback_year:
-        try:
-            tab_date = date(fallback_year, tab_md[0], tab_md[1])
-        except ValueError:
-            tab_date = None
-    if a2_date is not None and tab_date is not None:
-        if abs((a2_date - tab_date).days) > _STALE_A2_MAX_DRIFT_DAYS:
-            print(f"WARNING nomination_curves: {warn_ctx} — A2 {a2_date} "
-                  f"{abs((a2_date - tab_date).days)}d from tab date "
-                  f"{tab_date} (> {_STALE_A2_MAX_DRIFT_DAYS}d drift bound); "
-                  f"dating by tab name")
-            return tab_date
-        return a2_date
-    return a2_date or tab_date
+def _xls_signature(df: pd.DataFrame) -> tuple:
+    """declared_signature for a legacy .xls sheet read by pandas (row 0 = header)."""
+    cols = [c for c in range(min(_HEADER_SCAN_MAX_COL, df.shape[1])) if _NOM_HEADER_KEY in str(df.iloc[0, c])]
+    return tuple(tuple(None if pd.isna(df.iloc[r, c]) else df.iloc[r, c] for c in cols)
+                 for r in range(1, min(97, len(df)))) if cols else ()
 
 
 def _parse_xls(path: Path, asset_code: str, col_key: str = _NOM_HEADER_KEY,
@@ -162,40 +145,27 @@ def _parse_xls(path: Path, asset_code: str, col_key: str = _NOM_HEADER_KEY,
     zone colouring anyway). Same conventions: day sheets MM.DD, header row 1,
     col A timestamps, every 申报 column summed, row 2 = slot 1."""
     xl = pd.ExcelFile(path)
-    day_sheets = [n for n in xl.sheet_names if _SHEET_RE.match(n)]
-    frames: dict[str, pd.DataFrame] = {}
-    a2_dates, years = [], []
-    for name in day_sheets:
-        df = pd.read_excel(xl, name, header=None, nrows=100)
-        frames[name] = df
-        try:
-            ts = pd.to_datetime(df.iloc[1, 0])
-            years.append(ts.year)
-            a2_dates.append(ts.date())
-        except (ValueError, TypeError, IndexError, AttributeError):
-            continue
-    fallback_year = years[0] if years else None
-    stale_a2 = _stale_a2_detect(a2_dates,
-                                {_SHEET_RE.match(n).groups() for n in day_sheets},
-                                day_sheets)
+    day_sheets = [n for n in xl.sheet_names if tab_md(n)]
+    frames = {n: pd.read_excel(xl, n, header=None, nrows=100) for n in day_sheets}
+    a2s = {n: a2_date(df.iloc[1, 0]) if df.shape[0] > 1 and df.shape[1] else None for n, df in frames.items()}
+    a2_dates = [d for d in a2s.values() if d]
+    fallback_year = workbook_year(a2_dates)
+    stale_a2 = _stale_a2_detect(a2_dates, {tab_md(n) for n in day_sheets}, day_sheets)
     if stale_a2:
         print(f"WARNING nomination_curves: {path.name} — stale A2 timestamps "
               f"({len(set(a2_dates))} distinct across {len(a2_dates)} sheets); "
               f"dating by tab names, year {fallback_year}")
+    dates = {n: resolve_sheet_date(None if stale_a2 else a2s[n], tab_md(n), fallback_year) for n in day_sheets}
+    copies = set() if stale_a2 else stale_copies(
+        {n: (dates[n], a2s[n], _xls_signature(df)) for n, df in frames.items()})
 
     rows: list[dict] = []
     for name, df in frames.items():
-        m = _SHEET_RE.match(name)
-        if stale_a2 and fallback_year:
-            d = date(fallback_year, int(m.group(1)), int(m.group(2)))
-        else:
-            try:
-                a2 = pd.to_datetime(df.iloc[1, 0]).date()
-            except (ValueError, TypeError, IndexError, AttributeError):
-                a2 = None
-            d = _sheet_date_guarded(
-                a2, (int(m.group(1)), int(m.group(2))), fallback_year,
-                f"{path.name} sheet {name!r}")
+        d = dates[name]
+        if name in copies:
+            print(f"WARNING nomination_curves: {path.name} sheet {name!r} — un-updated copy of "
+                  f"the {a2s[name]} sheet, skipped")
+            continue
         if d is None:
             print(f"WARNING nomination_curves: {path.name} sheet {name!r} — "
                   f"no parseable date, sheet skipped")
@@ -229,12 +199,12 @@ def parse_nomination_curves(path: Path | str, asset_code: str,
     header are skipped loudly. .xlsx workbooks go through openpyxl (fills +
     values); legacy .xls through pandas/xlrd (values only).
 
-    Date authority: dispatch_zones._sheet_date (A2 timestamp wins) — EXCEPT
-    when the workbook's A2s are stale (operator copied a template forward
-    without updating the timestamp cell: bameng's files serve ~3 distinct
-    A2 dates across 200+ tabs). Detection: distinct A2 dates < half the
-    parseable sheets while tab names are all distinct → tab name (MM.DD) is
-    the date authority and A2 supplies only the year.
+    Dates: dispatch_zones.resolve_sheet_date — the tab name (MM.DD) wins over
+    an earlier A2 timestamp, A2 wins over a later one; un-updated copies of the
+    A2 day's sheet are skipped (stale_copies). When most of a workbook's A2s
+    are stale (bameng's template copies: distinct A2 dates < half the parseable
+    sheets while tab names are all distinct), the tab names date every sheet
+    and A2 supplies only the year.
     """
     path = Path(path)
     if path.suffix.lower() == ".xls":
@@ -243,42 +213,27 @@ def parse_nomination_curves(path: Path | str, asset_code: str,
 
     path = Path(path)
     wb = load_workbook(path, read_only=False, data_only=True)
-    day_sheets = [n for n in wb.sheetnames if _SHEET_RE.match(n)]
-
-    years = []
-    a2_dates = []
-    for name in day_sheets:
-        try:
-            ts = pd.to_datetime(wb[name].cell(row=_FIRST_ROW, column=1).value)
-            years.append(ts.year)
-            a2_dates.append(ts.date())
-        except (ValueError, TypeError, AttributeError):
-            continue
-    fallback_year = years[0] if years else None
-    tab_mds = {_SHEET_RE.match(n).groups() for n in day_sheets}
-    stale_a2 = (len(a2_dates) >= 4
-                and len(set(a2_dates)) <= len(a2_dates) // 2
-                and len(tab_mds) == len(day_sheets))
+    day_sheets = [n for n in wb.sheetnames if tab_md(n)]
+    a2s = {n: a2_date(wb[n].cell(row=_FIRST_ROW, column=1).value) for n in day_sheets}
+    a2_dates = [d for d in a2s.values() if d]
+    fallback_year = workbook_year(a2_dates)
+    stale_a2 = _stale_a2_detect(a2_dates, {tab_md(n) for n in day_sheets}, day_sheets)
     if stale_a2:
         print(f"WARNING nomination_curves: {path.name} — stale A2 timestamps "
               f"({len(set(a2_dates))} distinct across {len(a2_dates)} sheets); "
               f"dating by tab names, year {fallback_year}")
+    dates = {n: resolve_sheet_date(None if stale_a2 else a2s[n], tab_md(n), fallback_year) for n in day_sheets}
+    copies = set() if stale_a2 else stale_copies(
+        {n: (dates[n], a2s[n], declared_signature(wb[n])) for n in day_sheets})
 
     rows: list[dict] = []
     for name in day_sheets:
         ws = wb[name]
-        m = _SHEET_RE.match(name)
-        if stale_a2:
-            d = (date(fallback_year, int(m.group(1)), int(m.group(2)))
-                 if fallback_year else None)
-        else:
-            try:
-                a2 = pd.to_datetime(ws.cell(row=_FIRST_ROW, column=1).value).date()
-            except (ValueError, TypeError, AttributeError):
-                a2 = None
-            d = _sheet_date_guarded(
-                a2, (int(m.group(1)), int(m.group(2))), fallback_year,
-                f"{path.name} sheet {name!r}")
+        d = dates[name]
+        if name in copies:
+            print(f"WARNING nomination_curves: {path.name} sheet {name!r} — un-updated copy of "
+                  f"the {a2s[name]} sheet, skipped")
+            continue
         if d is None:
             print(f"WARNING nomination_curves: {path.name} sheet {name!r} — "
                   f"no parseable date, sheet skipped")

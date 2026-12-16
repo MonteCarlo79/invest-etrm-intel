@@ -198,16 +198,14 @@ def test_parse_legacy_xls_workbook():
 
 def test_parse_short_workbook_stale_a2_dates_by_tab(tmp_path, capsys):
     """bameng's 11.02 file: only 3 sheets (below the bulk stale rule's
-    threshold) with July A2s on November tabs — the per-sheet drift guard
-    must date by tab regardless."""
+    threshold) with July A2s on November tabs — the per-sheet rule (tab wins
+    over an earlier A2) must date by tab regardless."""
     f = tmp_path / "景怡查干哈达储能电站电力交易调度计划表11.02.xlsx"
     sheets = {}
     for i, tab in enumerate(["10.31", "11.01", "11.02"]):
         sheets[tab] = _day_rows("2026-07-05", [float(i)] + [0.0] * 95)  # stale A2
     _make_workbook(f, sheets)
     rows = parse_nomination_curves(f, "bameng")
-    out = capsys.readouterr().out
-    assert "drift bound" in out
     by = {(r["data_date"], r["slot"]): r["nominated_mw"] for r in rows}
     assert by[(date(2026, 10, 31), 1)] == 0.0
     assert by[(date(2026, 11, 1), 1)] == 1.0
@@ -261,3 +259,47 @@ def test_new_stations_shipped_without_zone_parse():
     assert run_daily.FOLDERS["阿拉善"] == "alashan"
     assert {"wuchuan", "alashan"} <= run_daily.NO_ZONE_PARSE
     assert not ({"wuchuan", "alashan"} & run_daily.NO_ZONE_FILES)  # no consensus rows
+
+
+# ── Sheet dating (2026-12-16): tab name vs A2, from a scan of every 蒙西 workbook ──
+
+def _by_date(rows):
+    out = {}
+    for r in rows:
+        out.setdefault(str(r["data_date"])[:10], []).append(r["nominated_mw"])
+    return out
+
+
+def test_parse_tab_with_a_trailing_space(tmp_path):
+    p = tmp_path / "suyou.xlsx"
+    _make_workbook(p, {"12.03 ": _day_rows("2026-12-03", [3.0] * 96)})
+    assert {d: len(v) for d, v in _by_date(parse_nomination_curves(p, "suyou")).items()} == {"2026-12-03": 96}
+
+
+def test_parse_tab_wins_over_an_earlier_a2_and_the_previous_day_keeps_its_own_sheet(tmp_path):
+    p = tmp_path / "alashan.xlsx"
+    _make_workbook(p, {"12.06": _day_rows("2026-12-06", [6.0] * 96),
+                       "12.07": _day_rows("2026-12-06", [7.0] * 96)})   # A2 left at 12-06
+    days = _by_date(dedupe_rows(parse_nomination_curves(p, "alashan")))
+    assert days == {"2026-12-06": [6.0] * 96, "2026-12-07": [7.0] * 96}
+
+
+def test_parse_skips_an_unupdated_copy_of_the_previous_day(tmp_path):
+    p = tmp_path / "siziwangqi.xlsx"
+    _make_workbook(p, {"11.10": _day_rows("2026-11-10", [5.0] * 96),
+                       "11.11": _day_rows("2026-11-10", [5.0] * 96)})   # copied, nothing changed
+    assert set(_by_date(parse_nomination_curves(p, "siziwangqi"))) == {"2026-11-10"}
+
+
+def test_parse_a2_wins_over_a_later_mistyped_tab(tmp_path):
+    p = tmp_path / "alashan.xlsx"
+    _make_workbook(p, {"10.04": _day_rows("2026-12-04", [4.0] * 96),
+                       "12.05": _day_rows("2026-12-05", [5.0] * 96)})
+    assert set(_by_date(parse_nomination_curves(p, "alashan"))) == {"2026-12-04", "2026-12-05"}
+
+
+def test_parse_ignores_an_a2_with_an_implausible_year(tmp_path):
+    p = tmp_path / "gushanliang.xlsx"
+    _make_workbook(p, {"12.12": _day_rows("2026-12-12", [1.0] * 96),
+                       "12.13": _day_rows("2029-12-13", [2.0] * 96)})
+    assert set(_by_date(parse_nomination_curves(p, "gushanliang"))) == {"2026-12-12", "2026-12-13"}
