@@ -119,8 +119,9 @@ document, as for the 申报 capture.
 
 ### 2. Upload job: feed registry
 
-`GROUPS` becomes a registry (`services/capture_upload/feeds.py`): each feed defines `stage(runs)`,
-`validate(workdir) → (good, rejected)`, `load(workdir) → writer output` and a retention rule. Slots, lock,
+`GROUPS` becomes a registry of feeds in `services/capture_upload/run.py` (kept in that module so the existing
+tests' monkeypatching and the launchd entry point stay as they are): each feed defines how it loads its runs
+(returning the writer output and any rejected days), how it cleans up, and when it must wait. Slots, lock,
 S3 archive layout (`codex-capture/<feed>/runs/<run_id>/`), `confirm_writers`, delete-after-success,
 `LAST_RESULT.json` / `results/`, and the 3-strike notification stay as they are. Write paths:
 
@@ -147,15 +148,23 @@ Never write a day that fails; never fill a gap with zeros. Days that pass are lo
 in `LAST_RESULT.json` under `rejected` with reasons. After archiving, a run with rejected days moves to
 `<feed>/rejected/<run_id>/`; Codex fixes the source and submits a new run.
 
-- All feeds: dates within the current year ± 1 (the 2029 lesson). Daily feeds (`weiqiao`, `binzhou`,
-  `mengxi`) also within 14 days of `posted_at`, except runs marked `backfill: true`. Monthly and multi-month
-  feeds (`lingtan46`, `retail`): no `posted_at` window, only "not in the future"; corrections overwrite.
+- All new feeds: dates within the current year ± 1 (the 2029 lesson). `weiqiao` also within 14 days of
+  `posted_at`, except runs marked `backfill: true`. Monthly and multi-month feeds (`lingtan46`, `retail`): no
+  `posted_at` window, only "not in the future"; corrections overwrite. `mengxi` and `binzhou` keep their
+  loaders' own date rules (mengxi re-parses whole monthly workbooks with the tab/A2 rule and year guard of
+  2026-12-16; binzhou dates by posting day), so no window is added to them.
 - `weiqiao` bids: only rows with `ocr_agree = 1` load; a unit-day with any disagreeing segment is rejected
   (a gap, never a guess). Then per (unit, run_day, version) segment MW strictly increasing within
-  [最小技术MW, 额定MW], price non-decreasing within the 山东 bid cap/floor; the highest version wins. Apps label
-  bid curves as OCR-derived.
-- `weiqiao` clearing (from the exchange `.xls`): 96 slots per unit-day; MW within [0, 额定MW];
-  |MWh − MW × 0.25| within rounding; price within cap/floor.
+  [最小技术MW, 额定MW], price non-decreasing within the sanity bounds [−100, 1500] ¥/MWh; the highest version
+  wins. Apps label bid curves as OCR-derived.
+- `weiqiao` clearing (from the exchange `.xls`, sheet 直调火电; the trading day comes from the file name
+  `M.D可靠性机组组合出清结果.xls`, the year from `posted_at`): 96 slots (00:15 … 24:00) per unit-day; MW within
+  [0, 额定MW]; MW = 0 ⇒ MWh = 0, otherwise 0.90 ≤ MWh ÷ (MW × 0.25) ≤ 1.00 (the exchange's 电量 is net of
+  auxiliary use: observed ratio 0.941–0.943); price within [−100, 1500] ¥/MWh.
+- Rule values from the data (2026-11-30 … 12-14): all three units 额定 660 MW, 最小技术 198 MW; bid prices
+  −80 … 1300, cleared prices −85.78 … 1500. The price bounds are sanity bounds, not market rules: a value
+  outside them is rejected for review.
+- A rejection is per dataset: rejected bids for a unit-day do not block that unit-day's clearing.
 - `lingtan46`, `retail`: the existing parsers' checks, plus month not in the future.
 
 ### 4. Apps
