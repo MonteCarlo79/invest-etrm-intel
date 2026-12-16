@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import altair as alt
 import streamlit as st
 
-from libs.feed_views.queries import bid_summary, binzhou_coverage, binzhou_day, latest_day, missing_days
+from libs.feed_views.queries import (bid_summary, binzhou_coverage, binzhou_day, latest_day, missing_days,
+                                      weiqiao_coverage, weiqiao_day)
 
 
 def _freshness(last: date, today: date) -> str:
@@ -50,3 +52,50 @@ def render_binzhou(engine) -> None:
     if not d["fm"].empty:
         st.markdown("**调频出清（小时）**")
         st.dataframe(d["fm"], hide_index=True, use_container_width=True)
+
+
+def _gap_text(recent, col: str) -> str:
+    parts = []
+    for unit, g in recent.groupby("unit", sort=False):
+        days = missing_days(g, [col])
+        if days:
+            parts.append(f"{unit} " + "、".join(d.strftime("%m-%d") for d in days))
+    return "；".join(parts)
+
+
+def render_weiqiao(engine) -> None:
+    today = date.today()
+    cov = weiqiao_coverage(engine, today - timedelta(days=30), today + timedelta(days=1))
+    last = latest_day(cov)
+    if last is None:
+        st.info("暂无数据")
+        return
+    st.caption(_freshness(last, today) + " · 来源：魏桥火电数据共享群（Codex 采集）")
+    recent = cov[(cov["trading_day"] >= today - timedelta(days=14)) & (cov["trading_day"] <= today)]
+    gaps = [f"{label}：{txt}" for label, col in (("出清缺数", "clear"), ("报价缺数", "bid"))
+            if (txt := _gap_text(recent, col))]
+    if gaps:
+        st.warning("\n\n".join(gaps))
+    day = st.date_input("交易日", value=last, key="feed_weiqiao_day")
+    d = weiqiao_day(engine, day)
+    if d["bids"].empty and d["clear"].empty:
+        st.info("当日无数据")
+        return
+    st.caption("报价来自截图 OCR（两次识别一致才入库）")
+    for unit in sorted(set(d["bids"]["unit"]) | set(d["clear"]["unit"])):
+        st.markdown(f"**{unit} 机组**")
+        b, c = d["bids"][d["bids"]["unit"] == unit], d["clear"][d["clear"]["unit"] == unit]
+        left, right = st.columns(2)
+        with left:
+            if b.empty:
+                st.caption("无报价")
+            else:
+                st.altair_chart(alt.Chart(b).mark_line(interpolate="step-after", point=True).encode(
+                    x=alt.X("mw:Q", title="出力 MW"), y=alt.Y("price:Q", title="报价 ¥/MWh")),
+                    use_container_width=True)
+        with right:
+            if c.empty:
+                st.caption("无出清")
+            else:
+                st.line_chart(c.set_index("slot")["mw"])
+                st.caption(f"Σ电量 {c['mwh'].sum():.1f} MWh · 出清价时段均值 {c['price'].mean():.1f} ¥/MWh")

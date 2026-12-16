@@ -12,6 +12,8 @@ import pandas as pd
 from sqlalchemy import Date, bindparam, text
 from sqlalchemy.exc import DBAPIError
 
+from services.thermal_agency.payload import PLANT, RATINGS, TABLES
+
 BINZHOU = "binzhou"
 _SS = "marketdata.shandong_storage_"
 _BINZHOU_TABLES = {"bid": "bid_daily", "da": "da_clear_96", "id_plan": "id_plan_96", "fm": "freq_clear_h"}
@@ -83,3 +85,27 @@ def bid_summary(bid: dict | None) -> str:
     if mode == "fm":
         return "调频：仅截图申报，无价格" if bid.get("freq_price") is None else f"调频：报价 {bid['freq_price']:g}"
     return "已申报（未识别模式）"
+
+
+def weiqiao_coverage(engine, start: date, end: date) -> pd.DataFrame:
+    def unit_days(ds: str, day_col: str) -> set:
+        df = _read(engine, f"SELECT DISTINCT unit, {day_col} AS d FROM marketdata.{TABLES[ds]} "
+                           f"WHERE plant_code = :k AND {day_col} BETWEEN :s AND :e",
+                   {"k": PLANT, "s": start, "e": end}, ["unit", "d"])
+        return set(zip(df["unit"], pd.to_datetime(df["d"]).dt.date)) if len(df) else set()
+    bids, clear = unit_days("bids", "run_day"), unit_days("clear", "trading_day")
+    rows = [{"trading_day": d, "unit": u, "bid": (u, d) in bids, "clear": (u, d) in clear}
+            for d in _calendar(start, end) for u in RATINGS]
+    return pd.DataFrame(rows, columns=["trading_day", "unit", "bid", "clear"])
+
+
+def weiqiao_day(engine, day: date) -> dict:
+    p = {"k": PLANT, "d": day}
+    bid_cols = ["unit", "segment", "mw", "price", "version"]
+    clear_cols = ["unit", "slot", "time_label", "mw", "mwh", "price", "label", "on_off"]
+    return {
+        "bids": _read(engine, f"SELECT {', '.join(bid_cols)} FROM marketdata.{TABLES['bids']} "
+                              "WHERE plant_code = :k AND run_day = :d ORDER BY unit, segment", p, bid_cols),
+        "clear": _read(engine, f"SELECT {', '.join(clear_cols)} FROM marketdata.{TABLES['clear']} "
+                               "WHERE plant_code = :k AND trading_day = :d ORDER BY unit, slot", p, clear_cols),
+    }
