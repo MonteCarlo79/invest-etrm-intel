@@ -75,7 +75,7 @@ def missing_days(coverage: pd.DataFrame, cols: list[str]) -> list[date]:
 
 def bid_summary(bid: dict | None) -> str:
     if bid is None:
-        return "未申报"
+        return "无申报记录"  # no captured bid row: a gap, not proof that no bid was made
     mode = bid.get("mode")
     if mode == "energy":
         if bid.get("charge") is None or bid.get("discharge") is None:

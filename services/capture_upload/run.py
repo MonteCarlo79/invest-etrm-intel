@@ -314,6 +314,8 @@ def _load_weiqiao(runs: list[Path], feed_dir: Path, state: dict, res: dict) -> s
     out = load_weiqiao(runs, result)
     build = _read(result) or {}
     res["rejected"], res["stats"] = build.get("rejected") or {}, build.get("stats") or {}
+    if build.get("shipped") and not WRITER_RE.search(out):  # rows went to S3 but no writer task started
+        raise RuntimeError("weiqiao: rows were shipped but no ECS writer was launched")
     return out
 
 

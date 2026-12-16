@@ -54,6 +54,13 @@ def render_binzhou(engine) -> None:
         st.dataframe(d["fm"], hide_index=True, use_container_width=True)
 
 
+def bid_curve_chart(b) -> alt.Chart:
+    """出力MW is each segment's end point (the first is the minimum output, the last the rating), so the price
+    of segment k covers (MW k-1, MW k]: step-before."""
+    return alt.Chart(b).mark_line(interpolate="step-before", point=True).encode(
+        x=alt.X("mw:Q", title="出力 MW"), y=alt.Y("price:Q", title="报价 ¥/MWh"))
+
+
 def _gap_text(recent, col: str) -> str:
     parts = []
     for unit, g in recent.groupby("unit", sort=False):
@@ -90,9 +97,7 @@ def render_weiqiao(engine) -> None:
             if b.empty:
                 st.caption("无报价")
             else:
-                st.altair_chart(alt.Chart(b).mark_line(interpolate="step-after", point=True).encode(
-                    x=alt.X("mw:Q", title="出力 MW"), y=alt.Y("price:Q", title="报价 ¥/MWh")),
-                    use_container_width=True)
+                st.altair_chart(bid_curve_chart(b), use_container_width=True)
         with right:
             if c.empty:
                 st.caption("无出清")

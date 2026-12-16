@@ -29,8 +29,8 @@ def thermal_tables(eng):
 
 def insert_clear(eng, unit, day):
     with eng.begin() as c:
-        c.execute(text("INSERT INTO marketdata.thermal_clear_96 VALUES ('weiqiao', :u, :d, :s, :t, 202.08, 47.539,"
-                       " -5.7, NULL, '开机', 'f.xls', 'r1')"),
+        c.execute(text("INSERT INTO marketdata.thermal_clear_96 VALUES ('weiqiao', :u, :d, :s, :t, 200.0, 47.05,"
+                       " 300.0, NULL, '开机', 'f.xls', 'r1')"),
                   [{"u": unit, "d": day, "s": s, "t": f"{s * 15 // 60:02d}:{s * 15 % 60:02d}"} for s in range(1, 97)])
 
 

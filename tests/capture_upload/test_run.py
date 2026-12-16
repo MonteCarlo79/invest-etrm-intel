@@ -249,3 +249,17 @@ def test_a_stale_weiqiao_build_result_is_never_reused(env, monkeypatch):
     run.main()
     res = last(root, "weiqiao")
     assert res["status"] == "shipped" and "moved_to_rejected" not in res and not r.exists()
+
+
+def test_weiqiao_shipped_without_a_writer_fails_and_keeps_the_runs(env, monkeypatch):
+    root, calls = env
+    r = make_run(root, "weiqiao", "20261216-1400")
+
+    def fake(runs, result):  # RunTask placed no task: the launch line carries no task id
+        result.write_text(json.dumps({"rejected": {}, "stats": {"bid_unit_days": 1, "clear_unit_days": 1},
+                                      "shipped": True}))
+        return "ECS writer launched: None"
+
+    monkeypatch.setattr(run, "load_weiqiao", fake)
+    run.main()
+    assert last(root, "weiqiao")["status"] == "failed" and r.exists()

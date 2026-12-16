@@ -75,11 +75,13 @@ def clearing_day(file_name: str, posted: date) -> date | None:
     m = _FILE_RE.match(file_name)
     if not m:
         return None
-    try:
-        d = date(posted.year, int(m[1]), int(m[2]))
-    except ValueError:
-        return None
-    return d.replace(year=d.year - 1) if (d - posted).days > 31 else d
+    cands = []
+    for y in (posted.year - 1, posted.year, posted.year + 1):  # the year that puts M.D nearest the posting day
+        try:
+            cands.append(date(y, int(m[1]), int(m[2])))
+        except ValueError:
+            continue
+    return min(cands, key=lambda d: abs((d - posted).days)) if cands else None
 
 
 def parse_bids(path: Path, run_id: str) -> list[dict]:
@@ -122,8 +124,8 @@ def _group(rows: list[dict], day_col: str) -> dict:
 
 
 def _bid_problem(segs: list[dict], posted: date, backfill: bool, today: date) -> str | None:
-    if any(r["ocr_agree"] != 1 for r in segs):
-        return "OCR 两次识别不一致"
+    if [r["segment"] for r in segs] != list(range(1, len(segs) + 1)):
+        return "段号不连续"  # duplicate or missing segment numbers (would also break the primary key)
     if not _date_ok(segs[0]["run_day"], posted, backfill, today):
         return "日期超出窗口"
     mw, px = [r["mw"] for r in segs], [r["price"] for r in segs]
@@ -148,7 +150,8 @@ def validate_bids(rows: list[dict], posted: date, backfill: bool, today: date) -
     for (unit, day), rs in sorted(_group(rows, "run_day").items()):
         top = max(r["version"] for r in rs)
         segs = sorted((r for r in rs if r["version"] == top), key=lambda r: r["segment"])
-        why = _bid_problem(segs, posted, backfill, today)
+        # any disagreeing row of the unit-day, in any version: a misread 版本 could hide a segment of the top one
+        why = "OCR 两次识别不一致" if any(r["ocr_agree"] != 1 for r in rs) else _bid_problem(segs, posted, backfill, today)
         if why:
             rejected[f"bids {unit} {day}"] = why
         else:
@@ -205,22 +208,39 @@ def build(runs: list[Path], today: date | None = None) -> dict:
     rejected: dict = {}
     for run in sorted(runs, key=lambda r: r.name):
         bad: dict = {}
-        for e in _manifest(run):
-            path, posted = run / e["path"], date.fromisoformat(str(e["posted_at"])[:10])
-            backfill = bool(e.get("backfill"))
-            if e.get("kind") == "bids":
-                ds, (good, rej) = "bids", validate_bids(parse_bids(path, run.name), posted, backfill, today)
-            elif e.get("kind") == "clearing":
-                day = clearing_day(path.name, posted)
-                if day is None:
-                    bad[f"clear ? {path.name}"] = "文件名无日期"
-                    continue
-                ds, (good, rej) = "clear", validate_clearing(parse_clearing(path, day, run.name), posted,
-                                                             backfill, today)
-            else:
+        try:
+            entries = _manifest(run)
+        except Exception as exc:  # noqa: BLE001 - an unreadable manifest rejects the run, not the feed
+            rejected[run.name] = {"manifest": f"解析失败: {type(exc).__name__}"}
+            continue
+        for e in entries:
+            kind = e.get("kind")
+            if kind not in ("bids", "clearing"):
+                continue
+            key = f"{'bids' if kind == 'bids' else 'clear'} ? {e.get('name') or e.get('path')}"
+            try:  # a malformed file must not block the feed: reject it and keep going
+                path, posted = run / e["path"], date.fromisoformat(str(e["posted_at"])[:10])
+                backfill = bool(e.get("backfill"))
+                if kind == "bids":
+                    ds, (good, rej) = "bids", validate_bids(parse_bids(path, run.name), posted, backfill, today)
+                else:
+                    day = clearing_day(path.name, posted)
+                    if day is None:
+                        bad[key] = "文件名无日期"
+                        continue
+                    rows = parse_clearing(path, day, run.name)
+                    if not rows:
+                        bad[key] = "解析失败: 无机组数据"
+                        continue
+                    ds, (good, rej) = "clear", validate_clearing(rows, posted, backfill, today)
+            except Exception as exc:  # noqa: BLE001
+                bad[key] = f"解析失败: {type(exc).__name__}"
                 continue
             bad.update(rej)
             for (unit, day), rs in _group(good, DAY_COL[ds]).items():
+                prev = latest.get((ds, unit, day))
+                if ds == "bids" and prev and prev[0]["version"] > rs[0]["version"]:
+                    continue  # the highest bid version wins across runs; a tie goes to the later run
                 latest[(ds, unit, day)] = rs
         if bad:
             rejected[run.name] = bad
@@ -234,15 +254,18 @@ def build(runs: list[Path], today: date | None = None) -> dict:
 
 def writer_script(bucket: str, key: str) -> str:
     """ECS one-off writer: create the tables if missing, then per table delete each shipped unit-day and
-    insert its rows, in one transaction. Needs only json/boto3/sqlalchemy; small enough for RunTask's
-    8192-character overrides limit."""
+    insert its rows, in one transaction. A bids unit-day is skipped when RDS already holds a higher version
+    (a later slot can carry an older resubmission). Needs only json/boto3/sqlalchemy; small enough for
+    RunTask's 8192-character overrides limit."""
     def val(c: str) -> str:
         return f"CAST(:{c} AS DATE)" if c in ("run_day", "trading_day") else f":{c}"
     spec = {TABLES[ds]: (ds, DAY_COL[ds],
                          f"DELETE FROM marketdata.{TABLES[ds]} WHERE plant_code = :p AND unit = :u "
                          f"AND {DAY_COL[ds]} = CAST(:d AS DATE)",
                          f"INSERT INTO marketdata.{TABLES[ds]} ({', '.join(COLUMNS[ds])}) "
-                         f"VALUES ({', '.join(val(c) for c in COLUMNS[ds])})")
+                         f"VALUES ({', '.join(val(c) for c in COLUMNS[ds])})",
+                         f"SELECT max(version) FROM marketdata.{TABLES[ds]} WHERE plant_code = :p AND unit = :u "
+                         f"AND run_day = CAST(:d AS DATE)" if ds == "bids" else None)
             for ds in TABLES}
     return f"""import json, os, boto3
 from sqlalchemy import create_engine, text
@@ -251,13 +274,18 @@ with create_engine(os.environ['PGURL']).begin() as c:
     for s in {" ".join(DDL.split())!r}.split(';'):
         if s.strip():
             c.execute(text(s))
-    for table, (ds, day, delete, insert) in {spec!r}.items():
-        rows = body.get(ds) or []
+    for table, (ds, day, delete, insert, newer) in {spec!r}.items():
+        rows, keep = body.get(ds) or [], []
         for u, d in sorted({{(r['unit'], r[day]) for r in rows}}):
-            c.execute(text(delete), {{'p': {PLANT!r}, 'u': u, 'd': d}})
-        for i in range(0, len(rows), 5000):
-            c.execute(text(insert), rows[i:i + 5000])
-        print(table, len(rows), 'rows', flush=True)
+            rs, k = [r for r in rows if r['unit'] == u and r[day] == d], {{'p': {PLANT!r}, 'u': u, 'd': d}}
+            if newer and (c.execute(text(newer), k).scalar() or 0) > max(r['version'] for r in rs):
+                print('skip', table, u, d, 'newer version in RDS', flush=True)
+                continue
+            c.execute(text(delete), k)
+            keep += rs
+        for i in range(0, len(keep), 5000):
+            c.execute(text(insert), keep[i:i + 5000])
+        print(table, len(keep), 'rows', flush=True)
 print('DONE', flush=True)
 """
 

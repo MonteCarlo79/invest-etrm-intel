@@ -67,7 +67,7 @@ def test_binzhou_day_returns_the_days_frames(eng):
 
 
 def test_bid_summary_copy():
-    assert bid_summary(None) == "未申报"
+    assert bid_summary(None) == "无申报记录"  # a capture gap, not a claim that the station did not bid
     assert bid_summary({"mode": "energy", "charge": -80.0, "discharge": 60.0, "efficiency": 94.0}) == \
         "电能量：充电 -80 / 放电 60 ¥/MWh，效率 94%"
     assert bid_summary({"mode": "energy", "charge": None, "discharge": None, "efficiency": None}) == \
