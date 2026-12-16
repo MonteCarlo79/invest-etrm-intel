@@ -177,7 +177,7 @@ def test_stage_mengxi_keeps_a_changed_same_name_workbook_beside_the_old_one(tmp_
 
 
 def test_feeds_are_registered_in_order():
-    assert list(run.FEEDS) == ["mengxi", "binzhou"]
+    assert list(run.FEEDS) == ["mengxi", "binzhou", "weiqiao"]
 
 
 def test_a_run_with_rejected_days_moves_to_rejected_after_the_load(env, monkeypatch):
@@ -205,3 +205,47 @@ def test_a_feed_that_wrote_nothing_ships_without_waiting_for_writers(env, monkey
                                                     may_write_nothing=True))
     run.main()
     assert last(root, "fake")["status"] == "shipped" and last(root, "fake")["db_writes"] == {}
+
+
+def test_weiqiao_runs_load_and_a_rejected_run_moves(env, monkeypatch):
+    root, calls = env
+    make_run(root, "weiqiao", "20261216-0630"); ok = make_run(root, "weiqiao", "20261216-1400")
+
+    def fake(runs, result):
+        result.write_text(json.dumps({"rejected": {"20261216-0630": {"bids #6 2026-12-13": "OCR 两次识别不一致"}},
+                                      "stats": {"bid_unit_days": 2, "clear_unit_days": 3}, "shipped": True}))
+        return "ECS writer launched: x/" + "b" * 32
+
+    monkeypatch.setattr(run, "load_weiqiao", fake)
+    run.main()
+    res = last(root, "weiqiao")
+    assert res["status"] == "shipped" and res["moved_to_rejected"] == ["20261216-0630"]
+    assert res["stats"]["clear_unit_days"] == 3 and not ok.exists()
+
+
+def test_an_all_rejected_weiqiao_run_ships_nothing_and_moves_to_rejected(env, monkeypatch):
+    root, calls = env
+    make_run(root, "weiqiao", "20261216-0630")
+
+    def fake(runs, result):
+        result.write_text(json.dumps({"rejected": {"20261216-0630": {"clear #4 2026-12-13": "点数 95 ≠ 96"}},
+                                      "stats": {"bid_unit_days": 0, "clear_unit_days": 0}, "shipped": False}))
+        return "nothing to load"
+
+    monkeypatch.setattr(run, "load_weiqiao", fake)
+    monkeypatch.setattr(run, "confirm_writers", lambda out: pytest.fail("nothing was written"))
+    run.main()
+    res = last(root, "weiqiao")
+    assert res["status"] == "shipped" and res["db_writes"] == {}
+    assert (root / "weiqiao" / "rejected" / "20261216-0630").is_dir()
+
+
+def test_a_stale_weiqiao_build_result_is_never_reused(env, monkeypatch):
+    root, calls = env
+    r = make_run(root, "weiqiao", "20261216-1400")
+    (root / "weiqiao" / ".last_build.json").write_text(json.dumps(
+        {"rejected": {"20261216-1400": {"bids #6 2026-12-12": "OCR 两次识别不一致"}}, "stats": {}}))
+    monkeypatch.setattr(run, "load_weiqiao", lambda runs, result: "ECS writer launched: x/" + "c" * 32)
+    run.main()
+    res = last(root, "weiqiao")
+    assert res["status"] == "shipped" and "moved_to_rejected" not in res and not r.exists()

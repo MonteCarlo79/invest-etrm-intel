@@ -34,6 +34,14 @@ Run folder contract (Codex writes; brief work/01_trading/任务_Codex_储能申�
                   recalled}}; screenshots have kind "image", `image` (path under images/) and `ocr_text`
   images/         the screenshots
   READY           written last; the folder is not touched afterwards
+
+weiqiao runs (魏桥 代理 thermal units, book 31; loader services.thermal_agency.payload):
+  manifest.jsonl  one line per file: {name, kind (bids | clearing | image), posted_at, path, backfill?};
+                  backfill: true lets history older than 14 days through (the year check still applies)
+  files/bids.csv  Codex's OCR of the bid screenshots: 运行日, 机组, 版本, 段, 出力MW, 报价元/MWh, 热态启动,
+                  温态启动, 冷态启动, file, 额定MW, 最小技术MW, ocr_agree (1 = two independent reads agree)
+  files/*.xls     the exchange's original M.D可靠性机组组合出清结果.xls files (parsed directly, no OCR)
+  images/         the bid screenshots named in the file column
 """
 from __future__ import annotations
 
@@ -295,6 +303,20 @@ def _load_binzhou(runs: list[Path], feed_dir: Path, state: dict, res: dict) -> s
     return load_binzhou(feed_dir / "merged", state.get("reload_floor"))
 
 
+def load_weiqiao(runs: list[Path], result: Path) -> str:
+    return _run([sys.executable, "-m", "services.thermal_agency.payload", "--ship", "--result", str(result),
+                 *map(str, runs)], REPO)
+
+
+def _load_weiqiao(runs: list[Path], feed_dir: Path, state: dict, res: dict) -> str:
+    result = feed_dir / ".last_build.json"
+    result.unlink(missing_ok=True)  # never read an earlier slot's result
+    out = load_weiqiao(runs, result)
+    build = _read(result) or {}
+    res["rejected"], res["stats"] = build.get("rejected") or {}, build.get("stats") or {}
+    return out
+
+
 def _cleanup_mengxi(feed_dir: Path, state: dict) -> dict:
     return {"drop_copies": clear_drop()}
 
@@ -310,6 +332,7 @@ def _mengxi_busy() -> str | None:
 FEEDS: dict[str, Feed] = {
     "mengxi": Feed("mengxi", load=_load_mengxi, cleanup=_cleanup_mengxi, busy=_mengxi_busy),
     "binzhou": Feed("binzhou", load=_load_binzhou, cleanup=_cleanup_binzhou),
+    "weiqiao": Feed("weiqiao", load=_load_weiqiao, may_write_nothing=True),
 }
 
 
