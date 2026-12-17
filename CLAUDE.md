@@ -33,14 +33,16 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
      - source capture, OCR, transcripts and extraction for every `work/` lane;
      - lanes 01, 02, 03, 05, 07 and 10 end to end: notes, analysis, documents, decks, workbooks, reconciliations and business acceptance tests;
      - replies to the conversations it reads. It drafts them and sends each one only after the owner says 「发 N」 in a Codex session (e.g. `services/feishu_groups/send.py`). Nothing is auto-sent;
-     - in 04, 06, 08 and 09, only raw capture output dropped into the lane's `inbox/`, on request.
+     - in 04, 06, 08 and 09, only raw capture output dropped into the lane's `inbox/`, on request;
+     - lane `11_mechanism_auction` (since 2026-12-17): the front end only. Codex captures the WeCom and Feishu 机制竞价 chats into that lane.
    - **Claude Code, for deep thinking and integration:**
      - lanes `04_investment_policy`, `06_ai_trading`, `08_events` and `09_management`, which carry external and upward communications (06: the 天机 / AI trading value story, since 2026-12-15): notes, analysis, IC opinions, policy feedback, AI-trading value cases, speeches and external decks, management reporting and outbound drafts (the owner sends those himself);
      - all apps and agents, and Hermes;
      - the platform KB, databases and ingestion pipelines;
      - AWS infrastructure and deployments, and platform Git;
      - the Vault (`knowledge/`), as platform knowledge, including `knowledge/agents/*.md`;
-     - `work/_agent_feedback/`. Both agents write `给 agent` items in their own lane notes; Claude Code harvests them into the test set and the agent notes.
+     - `work/_agent_feedback/`. Both agents write `给 agent` items in their own lane notes; Claude Code harvests them into the test set and the agent notes;
+     - collecting lane 11's 机制竞价 captures into `04_investment_policy` and analysing them there (hand-off rules in `work/04_investment_policy/CLAUDE.md`; Claude Code never writes in lane 11).
    - `CLAUDE.md` files are Claude Code's; `AGENTS.md` files are Codex's. The owner may edit anything.
 2. **Anything unattended belongs to Claude Code:**
    - scheduled jobs (EventBridge, launchd: the `feishu_groups` scan, the nomination collector, the replica sync);
