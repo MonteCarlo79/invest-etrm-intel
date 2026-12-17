@@ -45,7 +45,7 @@ Read this file at the start of every session. Then read MEMORY.md and ERRORS.md 
      - collecting lane 11's 机制竞价 captures into `04_investment_policy` and analysing them there (hand-off rules in `work/04_investment_policy/CLAUDE.md`; Claude Code never writes in lane 11).
    - `CLAUDE.md` files are Claude Code's; `AGENTS.md` files are Codex's. The owner may edit anything.
 2. **Anything unattended belongs to Claude Code:**
-   - scheduled jobs (EventBridge, launchd: the `feishu_groups` scan, the nomination collector, the replica sync);
+   - scheduled jobs (EventBridge, launchd: the `feishu_groups` scan, the nomination collector, the replica sync, the daily 机制竞价 intake `ai.pjh-etrm.jizhi-intake` from lane 11 into 04);
    - anything that writes to AWS, RDS, the KB or Git;
    - anything that calls an LLM API on its own;
    - anything that sends messages without a person approving each one (bots such as Hermes).
