@@ -55,9 +55,10 @@ def render_binzhou(engine) -> None:
 
 
 def bid_curve_chart(b) -> alt.Chart:
-    """出力MW is each segment's end point (the first is the minimum output, the last the rating), so the price
-    of segment k covers (MW k-1, MW k]: step-before."""
-    return alt.Chart(b).mark_line(interpolate="step-before", point=True).encode(
+    """Piecewise linear between the 出力点 (山东电力市场规则 8.3.4–8.3.5: the incremental price between two points
+    is set by the line joining them); spans only first to last point, no step, no smoothing. Numeric reads of
+    the curve use services.thermal_agency.curve.bid_price_at."""
+    return alt.Chart(b.sort_values("mw")).mark_line(interpolate="linear", point=True).encode(
         x=alt.X("mw:Q", title="出力 MW"), y=alt.Y("price:Q", title="报价 ¥/MWh"))
 
 
@@ -88,7 +89,7 @@ def render_weiqiao(engine) -> None:
     if d["bids"].empty and d["clear"].empty:
         st.info("当日无数据")
         return
-    st.caption("报价来自截图 OCR（两次识别一致才入库）")
+    st.caption("报价来自截图 OCR（两次识别一致才入库）；相邻报价点之间按直线插值（山东电力市场规则 8.3.4–8.3.5），启动费用不计入曲线")
     for unit in sorted(set(d["bids"]["unit"]) | set(d["clear"]["unit"])):
         st.markdown(f"**{unit} 机组**")
         b, c = d["bids"][d["bids"]["unit"] == unit], d["clear"][d["clear"]["unit"] == unit]

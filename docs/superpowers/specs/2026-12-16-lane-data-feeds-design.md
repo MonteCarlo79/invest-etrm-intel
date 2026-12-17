@@ -182,6 +182,8 @@ in `LAST_RESULT.json` under `rejected` with reasons. After archiving, a run with
   clearing, with data freshness.
 - **asset-risk book 31 (魏桥 thermal units, agency):** per unit and day, bid curve against cleared output,
   cleared energy and price. Agency fee P&L stays as configured.
+  The bid curve is piecewise linear between its points, never stepped (山东电力市场规则 8.3.4–8.3.5; Codex
+  check 2026-12-17); `services/thermal_agency/curve.bid_price_at` is the one interpolation for calculations.
 - **asset-risk book 6, retail-risk:** views unchanged; data now arrives through the feed.
 - Every touched view shows the latest loaded day and marks missing days as gaps.
 
