@@ -123,5 +123,7 @@ knowledge/topics/
 knowledge/spot_market/01_daily_reports/
 knowledge/sources/
 knowledge/daily/
+# The owner's tracking boards in the vault (work content): vault (OneDrive) only, never GitHub (owner 2026-12-17)
+knowledge/看板/
 # The owner's day-job notes (OneDrive work/): never in git (owner 2026-12-15)
 /work/
