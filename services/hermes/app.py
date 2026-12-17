@@ -1266,10 +1266,11 @@ def create_app() -> FastAPI:
 
     scheduler.add_job(_weekly_learning_digest_job, "cron", day_of_week="sun", hour=12, minute=0)
 
-    # Weekly province dossier drafts (all spot markets, only where the KB has new docs): Sunday 19:00 Beijing (11:00 UTC). Owner replies 「采纳 <省>」.
+    # Weekly province dossier updates (all spot markets, only where the KB has new docs): Sunday 19:00 Beijing (11:00 UTC).
+    # Incremental updates are adopted automatically; every change is listed in the weekly memo provinces/_采纳备忘/.
     def _weekly_dossier_job():
         try:
-            from services.hermes.province_dossier import DOSSIER_PROVINCES, refresh
+            from services.hermes.province_dossier import DOSSIER_PROVINCES, memo_path, refresh
             lines = []
             for prov in DOSSIER_PROVINCES:
                 try:
@@ -1282,9 +1283,11 @@ def create_app() -> FastAPI:
             shown = [l for l in lines if not l.endswith("跳过")]
             if skipped:
                 shown.append(f"无新资料、未重建（{len(skipped)}）：" + "、".join(skipped))
+            if any("：已自动采纳" in l for l in lines):
+                shown.append(f"改动备忘：knowledge/{memo_path()}")
             if feishu and _oid:
-                feishu.send_text(_oid, "📁 省份市场档案周更\n" + "\n".join(shown))
-            logger.info("weekly dossier drafts: %s", lines)
+                feishu.send_text(_oid, "📁 省份市场档案周更（增量已自动采纳）\n" + "\n".join(shown))
+            logger.info("weekly dossier updates: %s", lines)
         except Exception as exc:
             logger.error("weekly dossier job failed: %s", exc)
 
