@@ -20,6 +20,12 @@ Each upload writes <group>/results/<stamp>.json and <group>/LAST_RESULT.json (st
 deleted), which Codex reads instead of asking for a receipt. A run that fails stays in the inbox and is
 retried at the next slot; MAX_ATTEMPTS failures in a row raise a Mac notification.
 
+Feeds (FEEDS, design docs/superpowers/specs/2026-12-16-lane-data-feeds-design.md): each group is a Feed
+that says how to load its runs, how to clean up after a successful load, and when to wait. A feed's load
+may report rejected days (res["rejected"] = {run_id: {key: reason}}): those days were not written, and
+after the successful load their run moves to <group>/rejected/<run_id>/ instead of being deleted, so
+Codex can fix the source and submit a new run. LAST_RESULT then lists them under moved_to_rejected.
+
 Run folder contract (Codex writes; brief work/01_trading/任务_Codex_储能申报采集修复与上传_20261215.md):
   manifest.jsonl  one line per workbook downloaded in this run: {name, size, sender, row_date,
                   downloaded_at, path}, path relative to the run folder, under files/
@@ -28,6 +34,14 @@ Run folder contract (Codex writes; brief work/01_trading/任务_Codex_储能申�
                   recalled}}; screenshots have kind "image", `image` (path under images/) and `ocr_text`
   images/         the screenshots
   READY           written last; the folder is not touched afterwards
+
+weiqiao runs (魏桥 代理 thermal units, book 31; loader services.thermal_agency.payload):
+  manifest.jsonl  one line per file: {name, kind (bids | clearing | image), posted_at, path, backfill?};
+                  backfill: true lets history older than 14 days through (the year check still applies)
+  files/bids.csv  Codex's OCR of the bid screenshots: 运行日, 机组, 版本, 段, 出力MW, 报价元/MWh, 热态启动,
+                  温态启动, 冷态启动, file, 额定MW, 最小技术MW, ocr_agree (1 = two independent reads agree)
+  files/*.xls     the exchange's original M.D可靠性机组组合出清结果.xls files (parsed directly, no OCR)
+  images/         the bid screenshots named in the file column
 """
 from __future__ import annotations
 
@@ -39,8 +53,10 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Callable
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
@@ -48,7 +64,6 @@ from services.wecom_nominations import collector  # noqa: E402
 
 CAPTURE_ROOT = Path(os.environ.get(
     "CODEX_CAPTURE_ROOT", Path.home() / "Library/Application Support/bess-platform/codex-capture"))
-GROUPS = ("mengxi", "binzhou")
 MAX_ATTEMPTS = 3   # three slots a day: a failure streak is reported after about a day
 RETAIN_DAYS = 7    # 滨州 workbooks kept after upload; each load rebuilds the days they cover
 BUCKET = "bess-uploader-data-chen-singp-2026"  # same bucket as wecom_nominations.run_daily
@@ -265,26 +280,84 @@ def clear_drop() -> int:
     return gone
 
 
-def process(group: str) -> str | None:
+@dataclass(frozen=True)
+class Feed:
+    """One capture group. load(runs, feed_dir, state, res) returns the loader output (where the
+    "ECS writer launched" lines appear) and may set res["rejected"]; cleanup(feed_dir, state) runs after
+    a successful load and returns extra "deleted" counts; busy() names a reason to wait for the next slot."""
+    name: str
+    load: Callable[[list[Path], Path, dict, dict], str]
+    cleanup: Callable[[Path, dict], dict] = lambda feed_dir, state: {}
+    busy: Callable[[], str | None] = lambda: None
+    may_write_nothing: bool = False  # a load whose every day was rejected launches no writer
+
+
+# The wrappers look the module's functions up at call time, so tests can monkeypatch them.
+def _load_mengxi(runs: list[Path], feed_dir: Path, state: dict, res: dict) -> str:
+    res["staged_workbooks"] = stage_mengxi(runs)
+    return load_mengxi()
+
+
+def _load_binzhou(runs: list[Path], feed_dir: Path, state: dict, res: dict) -> str:
+    res["merged_workbooks"] = merge_binzhou(runs, feed_dir / "merged")
+    return load_binzhou(feed_dir / "merged", state.get("reload_floor"))
+
+
+def load_weiqiao(runs: list[Path], result: Path) -> str:
+    return _run([sys.executable, "-m", "services.thermal_agency.payload", "--ship", "--result", str(result),
+                 *map(str, runs)], REPO)
+
+
+def _load_weiqiao(runs: list[Path], feed_dir: Path, state: dict, res: dict) -> str:
+    result = feed_dir / ".last_build.json"
+    result.unlink(missing_ok=True)  # never read an earlier slot's result
+    out = load_weiqiao(runs, result)
+    build = _read(result) or {}
+    res["rejected"], res["stats"] = build.get("rejected") or {}, build.get("stats") or {}
+    if build.get("shipped") and not WRITER_RE.search(out):  # rows went to S3 but no writer task started
+        raise RuntimeError("weiqiao: rows were shipped but no ECS writer was launched")
+    return out
+
+
+def _cleanup_mengxi(feed_dir: Path, state: dict) -> dict:
+    return {"drop_copies": clear_drop()}
+
+
+def _cleanup_binzhou(feed_dir: Path, state: dict) -> dict:
+    return {"old_workbooks": retain_binzhou(feed_dir / "merged", state)}
+
+
+def _mengxi_busy() -> str | None:
+    return "nomination job running; next slot" if _nomination_job_running() else None
+
+
+FEEDS: dict[str, Feed] = {
+    "mengxi": Feed("mengxi", load=_load_mengxi, cleanup=_cleanup_mengxi, busy=_mengxi_busy),
+    "binzhou": Feed("binzhou", load=_load_binzhou, cleanup=_cleanup_binzhou),
+    "weiqiao": Feed("weiqiao", load=_load_weiqiao, may_write_nothing=True),
+}
+
+
+def process(feed: Feed) -> str | None:
+    group = feed.name
     gdir = CAPTURE_ROOT / group
     runs = pending_runs(group)
     if not runs:
         return None
-    if group == "mengxi" and _nomination_job_running():
-        return "nomination job running; next slot"
+    wait = feed.busy()
+    if wait:
+        return wait
     state = _read(gdir / ".state.json") or {}
     res = {"runs": [r.name for r in runs], "started_at": _now()}
     try:
         for run in runs:  # in S3 before anything is changed or deleted
             archive(group, run)
-        if group == "binzhou":
-            res["merged_workbooks"] = merge_binzhou(runs, gdir / "merged")
-            out = load_binzhou(gdir / "merged", state.get("reload_floor"))
-        else:
-            res["staged_workbooks"] = stage_mengxi(runs)
-            out = load_mengxi()
+        out = feed.load(runs, gdir, state, res)
         res["output"] = out[-1500:]
-        res["db_writes"] = confirm_writers(out)  # nothing is deleted unless every writer succeeded
+        if feed.may_write_nothing and not WRITER_RE.search(out):
+            res["db_writes"] = {}
+        else:
+            res["db_writes"] = confirm_writers(out)  # nothing is deleted unless every writer succeeded
     except Exception as exc:  # noqa: BLE001
         state["failures"] = state.get("failures", 0) + 1
         res.update(status="failed", error=str(exc)[-1500:], failures_in_a_row=state["failures"])
@@ -292,14 +365,19 @@ def process(group: str) -> str | None:
             notify(f"{group}: upload failed {MAX_ATTEMPTS} times in a row, see LAST_RESULT.json")
     else:
         state["failures"] = 0
+        rejected = res.get("rejected") or {}
+        moved = []
         for run in runs:
-            shutil.rmtree(run)
-        deleted = {"run_folders": len(runs)}
-        if group == "binzhou":
-            deleted["old_workbooks"] = retain_binzhou(gdir / "merged", state)
-        else:
-            deleted["drop_copies"] = clear_drop()
+            if run.name in rejected:  # its good days are loaded; the run waits for Codex's fix
+                (gdir / "rejected").mkdir(exist_ok=True)
+                shutil.move(str(run), str(gdir / "rejected" / run.name))
+                moved.append(run.name)
+            else:
+                shutil.rmtree(run)
+        deleted = {"run_folders": len(runs) - len(moved), **feed.cleanup(gdir, state)}
         res.update(status="shipped", deleted=deleted)
+        if moved:
+            res["moved_to_rejected"] = sorted(moved)
     res["finished_at"] = _now()
     _write(gdir / ".state.json", state)
     (gdir / "results").mkdir(exist_ok=True)
@@ -315,14 +393,14 @@ def main() -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return 0  # the previous slot is still uploading
-        for group in GROUPS:
-            (CAPTURE_ROOT / group / "inbox").mkdir(parents=True, exist_ok=True)
+        for feed in FEEDS.values():
+            (CAPTURE_ROOT / feed.name / "inbox").mkdir(parents=True, exist_ok=True)
             try:
-                msg = process(group)
-            except Exception as exc:  # noqa: BLE001 - one group's problem must not stop the other
+                msg = process(feed)
+            except Exception as exc:  # noqa: BLE001 - one feed's problem must not stop the others
                 msg = f"error {type(exc).__name__}: {exc}"
             if msg:
-                print(f"{_now()} {group}: {msg}", flush=True)
+                print(f"{_now()} {feed.name}: {msg}", flush=True)
     return 0
 
 

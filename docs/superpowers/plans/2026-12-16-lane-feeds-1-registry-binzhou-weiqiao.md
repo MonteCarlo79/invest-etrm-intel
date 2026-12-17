@@ -214,7 +214,7 @@ git commit -m "feed_views: 滨州 coverage, day data and bid summary for the app
 
 - [ ] **Step 1: Write the failing tests** in `tests/thermal_agency/test_payload.py`
 
-Fixture helpers: `bids_csv(tmp, rows)` writes a `bids.csv` with the columns above; `clearing_xlsx(tmp, name, units, mw=202.08, mwh=47.539, price=-5.7, slots=96)` writes sheet `直调火电` with `测试电厂#N机组`; `make_run(tmp, run_id, files, posted, backfill=False)` writes `manifest.jsonl` and `READY`. Ten 198→660 MW segments with prices −80…1300 make a valid bid day.
+Fixture helpers: `bids_csv(tmp, rows)` writes a `bids.csv` with the columns above; `clearing_xlsx(tmp, name, units, mw=200.0, mwh=47.05, price=300.0, slots=96)` writes sheet `直调火电` with `测试电厂#N机组`; `make_run(tmp, run_id, files, posted, backfill=False)` writes `manifest.jsonl` and `READY`. Ten 198→660 MW segments with prices −80…1300 make a valid bid day.
 
 ```python
 def test_clearing_day_from_file_name():
@@ -237,7 +237,7 @@ def test_bids_with_an_ocr_disagreement_reject_the_unit_day(): ...
 def test_bid_checks(): ...
     # MW 198, 222, 222 … → "出力未严格递增"; a price of 7800 → "报价超出 [-100, 1500]"; a last segment of 700 MW → "出力超出 [198, 660]"
 def test_clearing_checks(): ...
-    # 95 slots → "点数 95 ≠ 96"; mw 202.08 / mwh 47.539 passes; mwh 60.0 → "电量与出力不符";
+    # 95 slots → "点数 95 ≠ 96"; mw 200.0 / mwh 47.05 passes; mwh 60.0 → "电量与出力不符";
     # mw 0 / mwh 1.0 → "电量与出力不符"; price 1600 → "电价超出 [-100, 1500]"
 def test_dates_outside_the_window(): ...
     # run_day 2026-11-01 posted 2026-12-14 → "日期超出窗口"; same with backfill → kept; 2029-12-13 with backfill → rejected
@@ -245,7 +245,7 @@ def test_clearing_loads_when_that_days_bids_are_rejected(tmp_path): ...
     # one run: bids for (#6, 12-13) with an OCR disagreement + valid clearing for #6 on 12-13 →
     # build: no bids rows, 96 clear rows for #6, rejected only "bids #6 2026-12-13"
 def test_later_run_wins_per_unit_day(tmp_path): ...
-    # runs "20261214-0630" and "20261214-1400", both with #5 clearing for 12-13, mw 202.08 vs 300.0 →
+    # runs "20261214-0630" and "20261214-1400", both with #5 clearing for 12-13, mw 200.0 vs 300.0 →
     # build()["clear"] holds 96 rows for (#5, 12-13), all mw == 300.0, run_id "20261214-1400"
 
 

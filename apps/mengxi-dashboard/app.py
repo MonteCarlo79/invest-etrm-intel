@@ -436,7 +436,7 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 # Tabs
 # ---------------------------------------------------------------------------
-tab_market, tab_bess_rank, tab_portfolio, tab_cockpit, tab_wind_rank, tab_wind_trading, tab_data_mgmt, tab_nodal_maps, tab_pypsa, tab_trader, tab_nodal_analysis, tab_nodal_trading, tab_book = st.tabs([
+tab_market, tab_bess_rank, tab_portfolio, tab_cockpit, tab_wind_rank, tab_wind_trading, tab_data_mgmt, tab_nodal_maps, tab_pypsa, tab_trader, tab_nodal_analysis, tab_nodal_trading, tab_book, tab_binzhou = st.tabs([
     "Market Fundamentals",
     "BESS Market Ranking",
     "Our BESS Portfolio",
@@ -450,6 +450,7 @@ tab_market, tab_bess_rank, tab_portfolio, tab_cockpit, tab_wind_rank, tab_wind_t
     "Nodal Analysis",
     "Nodal Trading",
     "Book",
+    "滨州储能",
 ])
 
 # ---------------------------------------------------------------------------
@@ -1974,3 +1975,7 @@ with tab_nodal_trading:
 with tab_book:
     from book_tab import render_book_tab as _render_book_tab
     _render_book_tab(_get_sqlalchemy_engine())
+
+with tab_binzhou:
+    from libs.feed_views.pages import render_binzhou as _render_binzhou
+    _render_binzhou(_get_sqlalchemy_engine())

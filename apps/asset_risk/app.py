@@ -53,7 +53,7 @@ st.title("Asset Risk Management")
 
 LABELS = [
     "Asset Config", "Settlement", "Realised P&L", "Agent",
-    "Dispatch Diagnostics", "收益瀑布 P&L Waterfall", "复盘 Review",
+    "Dispatch Diagnostics", "收益瀑布 P&L Waterfall", "复盘 Review", "申报与出清",
 ]
 
 # st.tabs executes every tab body on each rerun; a radio renders only the
@@ -88,3 +88,7 @@ elif page == "收益瀑布 P&L Waterfall":
 elif page == "复盘 Review":
     from apps.asset_risk.tab_review import render_review
     render_review(engine)
+
+elif page == "申报与出清":
+    from apps.asset_risk.tab_feeds import render_feeds
+    render_feeds(engine)
