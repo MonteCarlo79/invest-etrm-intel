@@ -1549,3 +1549,46 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
 - Drop the two backup tables once satisfied (`intl_market.gb_pricing_results_bak_20261217`, `staging.spot_knowledge_docs_urltag_bak_20261213`).
 - Still open: GB NIV from Modo `gb_niv`; 9 failing tests in `tests/hermes/test_exchange_watcher.py` (fail on main without these changes); 陕西 `province_cap_comp` effective date (2026-01-01 vs 924号 2026-08-01); 谷山梁 comp rate depends on COD; patrol warnings (LingFeng 冀北/广州, nodal 湖北/吉林/青海).
 - Context: on 12-17 the Mac lost the AWS ECS/STS/CodeBuild APIs for ~20 min while S3 worked — run long jobs as one-off tasks and poll with loops that tolerate failed calls. The privacy guard blocks shell reads of `apps/gb-market/app.py`: use Read/Edit, and owner-run scripts for builds that hash it.
+
+## Session Summary, 2026-12-18 (work root session: lane data feeds, lane 11 机制竞价, 储能交易小组)
+**Worked on:** getting lane data into the platform automatically: the 蒙西 parser fix, lane data feeds plan 1 (feed registry, 滨州/魏桥 views), lane 11 机制竞价 with a daily intake into 04, the 魏桥 bid-curve rule, and the 储能交易小组 daily feed.
+**Completed:**
+- 蒙西 nomination parser fix (dfebb138), owner-approved:
+  - the tab date wins over an earlier A2; tab names are trimmed; an off-year A2 is ignored; un-updated sheet copies are skipped;
+  - 22 station-days filled and 3 corrected (the next day's sheet had been filed on the day);
+  - the 谷山梁 2029-12-10..13 zones rows (384) deleted in RDS;
+  - DB vs parse reconciled with 0 differences, and the station 日报 confirm the new dates.
+- Capture scheduling: ai.pjh-etrm.codex-capture runs Codex's capture.py at 06:30/14:00/22:30 (e4908098). Codex fixed its `_row_of` and same-second sender bugs on 12-17, and 蒙西 batch 20261217-224218 shipped (31 workbooks, 5 writers exit 0).
+- Lane data feeds plan 1 (spec c75cf845, plan 614daf07, squash daf6d69c):
+  - `capture_upload` became a Feed registry (mengxi, binzhou unchanged; weiqiao new); runs with rejected days move to rejected/;
+  - `services/thermal_agency` loads 魏桥 bids (OCR, `ocr_agree`) and the exchange clearing files;
+  - `libs/feed_views` drives the asset-risk 申报与出清 page and the mengxi-dashboard 滨州储能 tab;
+  - the final whole-branch review found 5 important issues, all fixed test-first;
+  - deployed asset-risk v121/td:124 → v122/td:125 and mengxi-dashboard v78/td:93 (+latest);
+  - the first 魏桥 batch loaded 12-17 15:12 and created the thermal tables (420 bid rows, 3,168 clearing rows).
+- 魏桥 bid curves are piecewise linear between points (山东电力市场规则 8.3.4–8.3.5; rule text verified). `services/thermal_agency/curve.bid_price_at` is the one interpolation, with the acceptance case 210 MW → 785 (80b7f47b).
+- Lane 11 `11_mechanism_auction` created: Codex captures the 机制竞价 chats and Claude collects them into 04.
+  - Daily intake ai.pjh-etrm.jizhi-intake at 08:15 (`services/lane_intake/mechanism_auction.py`, 279467a7) writes intake notes and ledger rows in `04_investment_policy/机制竞价/` via the Codex CLI.
+  - work/CLAUDE.md, the 04 CLAUDE.md and the repo CLAUDE.md are updated (1a7ffc6a, 50d17086).
+- 飞书「储能交易小组」 added to ai.pjh-etrm.feishu-groups for lane 01 (0d08fc43..2fc13867):
+  - `trading_scan.py` captures read-only (no typed search, title check, edits/recalls, render-order senders, natural-size picture OCR);
+  - `trading_group_feed.py` writes the 21:00 note `01_trading/储能交易小组_feed/交易事项_YYYYMMDD.md` (Problems / Highlights / Market intelligence / Open issues; one item per event; merged with 资管群; open issues tracked across days), and the 08:30 run catches up late posts;
+  - backfilled 12-09..12-18 (39 messages, 10 notes); Codex's acceptance cases pass;
+  - Hermes v20261218-tradegroupfeed/td:252 lets the 给 agent harvester read the new folder.
+**In progress:**
+- Lane feeds plan 2 (零碳46 + retail feeds) and plan 3 (09 cross-lane digest): spec written, plans not.
+- Codex: `11_mechanism_auction/AGENTS.md` and the first 机制竞价 batches (广西群 never read); 魏桥 captures after 12-13 on request.
+- 储能交易小组 phase 2: cross-check with the 场站日报群 and 滨州群 chats; links to nomination, clearing and price data.
+**Decisions made:**
+- Lane feeds use approach A: Codex writes run folders + READY, Claude's upload job loads them. 滨州 in the apps = data views only; ¥ attribution is a later design.
+- 魏桥: only `ocr_agree = 1` bids load; rejection is per dataset; gaps are never zero. The 12-07/08/10 clearing originals were never posted.
+- Lane 11 is split: Codex captures, Claude collects into 04 daily (no Claude tokens) and never writes in lane 11.
+- 储能交易小组 stays out of the lane-05 summary, drafts and KB.
+**Next session:**
+- Check tonight's 21:00 储能交易小组 note, tomorrow's 08:15 jizhi-intake (no batches yet), and Codex's 魏桥 and lane-11 batches.
+- Pre-existing issues flagged, none fixed:
+  - `tests/mengxi_dashboard/test_book_tab.py:175` assigns `pd.read_sql` globally, so later read_sql tests fail falsely;
+  - the retail-risk in-app single-file upload replaces the whole book;
+  - Hermes logged a one-off Telegram setWebhook connection reset at its 12-18 startup.
+- The local branch `feat/lane-feeds` and worktree `~/bess-wt-feeds` hold unpushed commits with real 魏桥 fixture values: never push; delete when convenient.
+- The optional 魏桥 load checks from the rule (segment ≥ 5 % of rated − min, last point = rated) were not added; the owner hasn't decided.
