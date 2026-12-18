@@ -1266,11 +1266,12 @@ def create_app() -> FastAPI:
 
     scheduler.add_job(_weekly_learning_digest_job, "cron", day_of_week="sun", hour=12, minute=0)
 
-    # Weekly province dossier updates (all spot markets, only where the KB has new docs): Sunday 19:00 Beijing (11:00 UTC).
-    # Incremental updates are adopted automatically; every change is listed in the weekly memo provinces/_采纳备忘/.
+    # Weekly province dossier drafts (all spot markets, only where the KB has new docs): Sunday 19:00 Beijing (11:00 UTC).
+    # Drafts are accepted by default after 3 days (daily job below); key changes per province go to the weekly
+    # memo provinces/_采纳备忘/ when the draft is written.
     def _weekly_dossier_job():
         try:
-            from services.hermes.province_dossier import DOSSIER_PROVINCES, memo_path, refresh
+            from services.hermes.province_dossier import DOSSIER_PROVINCES, MEMO_AREA, memo_path, refresh
             lines = []
             for prov in DOSSIER_PROVINCES:
                 try:
@@ -1283,15 +1284,30 @@ def create_app() -> FastAPI:
             shown = [l for l in lines if not l.endswith("跳过")]
             if skipped:
                 shown.append(f"无新资料、未重建（{len(skipped)}）：" + "、".join(skipped))
-            if any("：已自动采纳" in l for l in lines):
-                shown.append(f"改动备忘：knowledge/{memo_path()}")
+            if any("：草稿 " in l and "自动采纳" in l for l in lines):
+                shown.append(f"各省关键变化：knowledge/{memo_path()}（同目录 {MEMO_AREA}/ 含此前周次）"
+                             "；拦截：草稿属性写 review_status: hold，或修改/删除草稿；提前生效：回复「采纳 <省>」")
             if feishu and _oid:
-                feishu.send_text(_oid, "📁 省份市场档案周更（增量已自动采纳）\n" + "\n".join(shown))
-            logger.info("weekly dossier updates: %s", lines)
+                feishu.send_text(_oid, "📁 省份市场档案周更（草稿满 3 天自动采纳）\n" + "\n".join(shown))
+            logger.info("weekly dossier drafts: %s", lines)
         except Exception as exc:
             logger.error("weekly dossier job failed: %s", exc)
 
     scheduler.add_job(_weekly_dossier_job, "cron", day_of_week="sun", hour=11, minute=0)
+
+    # Province dossier drafts are accepted by default 3 days after their first pending change: daily 20:00 Beijing.
+    def _dossier_auto_adopt_job():
+        try:
+            from services.hermes.province_dossier import adopt_due_drafts
+            lines = adopt_due_drafts()
+            _oid = os.environ.get("FEISHU_OWNER_OPEN_ID", "")
+            if lines and feishu and _oid:
+                feishu.send_text(_oid, "📁 省份档案草稿到期（满 3 天默认采纳）\n" + "\n".join(lines))
+            logger.info("dossier auto-adopt: %s", lines)
+        except Exception as exc:
+            logger.error("dossier auto-adopt job failed: %s", exc)
+
+    scheduler.add_job(_dossier_auto_adopt_job, "cron", hour=12, minute=0)
 
     # Weekly 认知 draft: Sunday 20:30 Beijing (12:30 UTC), after the learning digest.
     @_with_usage_tag("beliefs")

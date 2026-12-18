@@ -1,10 +1,12 @@
 """Province market dossiers — one living markdown note per power market (all 27 spot markets).
 
 Vault (OneDrive, also an Obsidian vault): knowledge/provinces/<省>.md, owned by the owner.
-- First build writes the dossier directly. Incremental updates (weekly job, news fast path) are adopted
-  automatically (owner 2026-12-17): the old version goes to provinces/_archive/ and every change is listed in
-  the weekly memo provinces/_采纳备忘/<YYYY-Www>.md. Full rebuilds still go to provinces/_drafts/<省>-<date>.md
-  and wait for 「采纳 <省>」.
+- First build writes the dossier directly. Incremental updates (weekly job, news fast path) go to one
+  cumulative draft per province, provinces/_drafts/<省>-<date>.md, and are accepted by default
+  AUTO_ADOPT_DAYS (3) days after the first pending change (owner 2026-12-18; adopt_due_drafts, daily 20:00
+  Beijing). Key changes per province are listed in the weekly memo provinces/_采纳备忘/<YYYY-Www>.md when the
+  draft is written. The owner can edit or delete a draft, hold it (property review_status: hold) or accept
+  it early (「采纳 <省>」). Old versions go to provinces/_archive/. Full rebuilds never auto-adopt.
 - Hermes injects the dossier whenever a message names the province (dossier_context()).
 
 Content = data snapshot (database, deterministic) + 16-topic sections drafted by Sonnet from the
@@ -29,6 +31,8 @@ DOSSIER_PROVINCES = [
 ]
 AREA = "provinces"
 MEMO_AREA = f"{AREA}/_采纳备忘"
+AUTO_ADOPT_DAYS = 3      # owner 2026-12-18: drafts are accepted by default after 3 days
+ADOPT_HOUR_CST = 20      # the daily adopt_due_drafts run (app.py, 12:00 UTC)
 _CST = timezone(timedelta(hours=8))
 _CACHE: dict[str, tuple[float, str]] = {}
 ADOPT_RE = re.compile(r"^\s*采纳\s*(\S{2,4})\s*$")
@@ -304,11 +308,29 @@ def _kb_checked(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _stamp_kb_checked(text: str, ts: datetime) -> str:
-    line = f"kb_checked: {ts.isoformat(timespec='seconds')}"
-    if re.search(r"^kb_checked:.*$", text, re.M):
-        return re.sub(r"^kb_checked:.*$", line, text, count=1, flags=re.M)
+def _meta(text: str, key: str) -> str | None:
+    """Value of a frontmatter line `key: value` (None when absent)."""
+    m = re.search(rf"^{key}:[ \t]*(.*?)[ \t]*$", text or "", re.M)
+    return m.group(1) if m else None
+
+
+def _set_meta(text: str, key: str, value: str) -> str:
+    """Replace `key: …`, or insert it after the `updated:` line."""
+    line = f"{key}: {value}"
+    if re.search(rf"^{key}:.*$", text, re.M):
+        return re.sub(rf"^{key}:.*$", lambda m: line, text, count=1, flags=re.M)
     return re.sub(r"^(updated:.*)$", lambda m: m.group(1) + "\n" + line, text, count=1, flags=re.M)
+
+
+def _parse_ts(value: str | None):
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+def _stamp_kb_checked(text: str, ts: datetime) -> str:
+    return _set_meta(text, "kb_checked", ts.isoformat(timespec="seconds"))
 
 
 def new_kb_docs(province: str, since: str, pg_url: str, after_ts: str | None = None) -> list[tuple]:
@@ -524,16 +546,30 @@ def _stamp_draft_built(text: str, now: datetime) -> str:
     return re.sub(r"^(updated:.*)$", lambda m: m.group(1) + "\n" + line, text, count=1, flags=re.M)
 
 
+_DRAFT_META = ("draft_built", "pending_since", "review_status", "draft_kind")
+
+
 def strip_draft_meta(text: str) -> str:
-    """Draft-only frontmatter (draft_built) must not leak into the live dossier on 采纳."""
-    return re.sub(r"^draft_built:.*\n", "", text, flags=re.M)
+    """Draft-only frontmatter (draft_built, pending_since, review_status, draft_kind) must not leak into the
+    live dossier on 采纳. kb_checked stays: it is the live dossier's KB read mark."""
+    return re.sub(rf"^(?:{'|'.join(_DRAFT_META)}):.*\n", "", text, flags=re.M)
 
 
-# ── Auto-adoption + weekly memo (owner 2026-12-17: adopt automatically, keep a memo of key changes) ──
+def _adopt_at(pending_since: datetime) -> datetime:
+    """When the daily run will adopt a draft first pending at `pending_since` (3 days later, at 20:00 Beijing)."""
+    due = pending_since.astimezone(_CST) + timedelta(days=AUTO_ADOPT_DAYS)
+    at = due.replace(hour=ADOPT_HOUR_CST, minute=0, second=0, microsecond=0)
+    return at if at >= due else at + timedelta(days=1)
+
+
+# ── Default adoption + weekly memo (owner 2026-12-17/18: accept drafts by default after 3 days, keep a memo
+#    of the key changes per province) ──
 _MEMO_SKIP = ("数据快照", "相关")      # deterministic DB table / link footer — not adopted knowledge
-_MEMO_HEAD = ("---\nnote_type: dossier_adoption_memo\nweek: {week}\n---\n\n# 省份档案自动采纳备忘 · {week}\n\n"
-              "各省档案的增量更新会自动采纳，不再等「采纳 <省>」。每次采纳在下面记一条：⚠️ 需核对 = 数字未在原文中找到"
-              "（已采纳，档案里同样带 ⚠️）；修订 = 旧要点被新资料取代；新增 = 新要点。要回退，把「旧版」里的内容贴回档案。\n")
+_MEMO_HEAD = ("---\nnote_type: dossier_adoption_memo\nweek: {week}\n---\n\n# 省份档案变更要点 · {week}\n\n"
+              "周日周更和当天高相关新闻生成的各省档案草稿，在下面逐省列出关键变化。草稿写入满 3 天、当晚 20:00 "
+              "自动采纳，旧版进 `provinces/_archive/`。要拦截：在草稿属性里写 `review_status: hold`，或直接修改、删除草稿；"
+              "要提前生效：飞书回复「采纳 <省>」。⚠️ 需核对 = 数字未在原文中找到（采纳后档案里保留 ⚠️）；"
+              "修订 = 旧要点被新资料取代；新增 = 新要点。\n")
 
 
 def _sections(text: str) -> dict[str, list[str]]:
@@ -585,22 +621,29 @@ def memo_path(now: datetime | None = None) -> str:
     return f"{MEMO_AREA}/{y}-W{w:02d}.md"
 
 
-def memo_block(province: str, when: datetime, trigger: str, items: list[dict], docs=(), archive: str = "") -> str:
-    """One memo entry: what an adoption changed in `province` — numbers to check first, then revised
-    facts (old → new), then additions."""
+def memo_block(province: str, when: datetime, trigger: str, items: list[dict], docs=(), archive: str = "",
+               draft: str = "", adopt_at: datetime | None = None, cumulative: bool = False) -> str:
+    """One memo entry: what a draft (or an adoption) changes in `province` — numbers to check first, then
+    revised facts (old → new), then additions. `adopt_at` marks a pending draft with its default-accept time."""
     def qid(i):
         return i["section"].split()[0]
     touched: dict[str, int] = {}
     for i in items:
         touched[i["section"]] = touched.get(i["section"], 0) + 1
-    out = [f"## {province} · {when.astimezone(_CST):%m-%d %H:%M} · {trigger}", "",
-           _counts(items) + (f" · 新资料 {len(docs)} 篇" if docs else ""),
+    head = f"## {province} · {when.astimezone(_CST):%m-%d %H:%M} · {trigger}"
+    if adopt_at:
+        head += f" · 待采纳（{adopt_at.astimezone(_CST):%m-%d %H:%M} 自动采纳）"
+    out = [head, "",
+           _counts(items) + (f" · 新资料 {len(docs)} 篇" if docs else "")
+           + ("（累计：含此前未采纳草稿的改动）" if cumulative else ""),
            "涉及：" + (" · ".join(f"{h}（{n}）" for h, n in touched.items()) or "无要点变化")]
+    if draft:
+        out.append(f"草稿：[[{draft[:-3]}]]")
     if archive:
         out.append(f"旧版：[[{archive[:-3]}]]")
     flagged = [i for i in items if i["flagged"]]
     if flagged:
-        out += ["", "**⚠️ 需核对**（数字未在原文中找到；已采纳，档案中同样带 ⚠️）"]
+        out += ["", "**⚠️ 需核对**（数字未在原文中找到；采纳后档案里保留 ⚠️）"]
         out += [f"- {qid(i)}：{i['new']}" + (f"（取代：{i['old']}）" if i["old"] else "") for i in flagged]
     rest = [i for i in items if not i["flagged"]]
     for kind, fmt in (("修订", "- {q}：~~{o}~~ → {n}"), ("新增", "- {q}：{n}"), ("删除", "- {q}：~~{o}~~")):
@@ -633,20 +676,44 @@ def _append_memo(block: str, now: datetime, province: str) -> str | None:
     return path if write_note(path, text) else None
 
 
-def _go_live(province: str, current: str, new_text: str, trigger: str, now: datetime, docs=(),
+def _go_live(province: str, current: str, new_text: str, now: datetime,
              kb_checked: datetime | None = None) -> tuple[bool, str, list[dict]]:
-    """Adopt `new_text` as the live dossier without a review step: archive `current`, strip 🆕 and the
-    draft-only frontmatter, keep the live field-intel section, stamp kb_checked, write, then log the
-    changes in the weekly memo. Returns (adopted, memo path or '', change items)."""
+    """Make `new_text` the live dossier: archive `current` first (no live write when that fails), strip 🆕
+    and the draft-only frontmatter, keep the live field-intel section, stamp kb_checked.
+    Returns (adopted, archive path, change items)."""
     live = strip_draft_meta(strip_new_markers(carry_field_intel(current, new_text)))
     live = _stamp_kb_checked(live, kb_checked or now)
     items = change_summary(current, live)
     archive = f"{AREA}/_archive/{province}-{now.astimezone(_CST):%Y-%m-%d-%H%M}.md"
     if not write_note(archive, current) or not write_note(f"{AREA}/{province}.md", live):
-        return False, "", items
+        return False, archive, items
     _CACHE.pop(province, None)
-    memo = _append_memo(memo_block(province, now, trigger, items, docs, archive), now, province) or ""
-    return True, memo, items
+    return True, archive, items
+
+
+def _pending_drafts(province: str) -> list[str] | None:
+    """Names of the province's pending drafts, oldest first. [] when there are none or OneDrive is not
+    configured; None when the folder could not be listed (callers then skip rather than fork a second draft)."""
+    client, root = _vault()
+    if client is None:
+        return []
+    try:
+        return sorted(i["name"] for i in client.list_items(f"{root}/{AREA}/_drafts")
+                      if "folder" not in i and i["name"].startswith(province + "-"))
+    except Exception as exc:
+        logger.warning("dossier %s: drafts folder unreadable: %s", province, exc)
+        return None
+
+
+def _move_drafts(names: list[str], dest: str) -> None:
+    client, root = _vault()
+    if client is None:
+        return
+    for name in names:
+        try:
+            client.move_item(f"{root}/{AREA}/_drafts/{name}", f"{root}/{AREA}/_drafts/{dest}")
+        except Exception as exc:
+            logger.warning("dossier: could not move draft %s to %s: %s", name, dest, exc)
 
 
 def _latest_draft_built(province: str):
@@ -667,14 +734,14 @@ def _latest_draft_built(province: str):
 
 def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False, must_cite_doc_ids=None) -> str:
     """First build writes the dossier. With only_if_new (weekly job, news fast path) an existing dossier gets
-    an INCREMENTAL update: only the KB documents since `kb_checked` (else `updated`) are read, the model
-    proposes add/replace changes, and they are applied to the live text — everything else stays verbatim.
-    The update is adopted automatically (_go_live: old version archived, changes listed in the weekly memo);
-    only when OneDrive refuses the live write does it fall back to a draft for 「采纳 <省>」.
-    No new docs / no new facts → nothing written.
-    The weekly run also skips a province whose newest draft is already built and has no later documents.
+    an INCREMENTAL draft: only the KB documents since the last read (kb_checked) are read, the model proposes
+    add/replace changes, and they are applied — everything else stays verbatim. The draft is cumulative: if
+    the province already has a pending draft, the new changes go on top of it (one draft holds every pending
+    change; older drafts move to _drafts/_superseded/) and its pending_since is kept, so the 3-day
+    default-accept clock (adopt_due_drafts) starts at the first pending change. The key changes versus the
+    live dossier are appended to the weekly memo. No new docs / no new facts → nothing written.
     must_cite_doc_ids (news fast path): these KB documents are always read (first, marked 【必引】) even
-    when nothing else is new, and the update is asked to cite them; the result reports how many were cited."""
+    when nothing else is new, and the draft is asked to cite them; the result reports how many were cited."""
     current = read_dossier(province)
     now = datetime.now(_CST)
     stamp = now.strftime("%Y-%m-%d")
@@ -683,22 +750,27 @@ def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False,
         # OneDrive failure than a missing dossier (贵州 was overwritten this way on 2026-12-08).
         return f"{province}：⚠️ 档案读取失败，本周跳过"
     if current and only_if_new:
-        since = _kb_checked(current) or _dossier_updated(current) or "2000-01-01"
+        pending = _pending_drafts(province)
+        if pending is None:
+            return f"{province}：⚠️ 草稿目录读取失败，本次跳过"
+        base = read_dossier(province, f"{AREA}/_drafts/{pending[-1]}") if pending else current
+        if pending and not base:
+            return f"{province}：⚠️ 草稿 {pending[-1]} 读取失败，本次跳过"
+        if pending and _meta(base, "draft_kind") == "full":
+            return f"{province}：有待「采纳 {province}」的全量重建草稿 {pending[-1]}，本次跳过"
+        since = (_kb_checked(base) or (_meta(base, "draft_built") if pending else None)
+                 or _dossier_updated(current) or "2000-01-01")
         docs = new_kb_docs(province, since, pg_url)
         must = kb_docs_by_id(must_cite_doc_ids, pg_url) if must_cite_doc_ids else []
         if must:
             seen = {d[0] for d in must}
             docs = must + [d for d in docs if d[0] not in seen]
-        else:
-            if not docs:
-                return f"{province}：自 {since[:10]} 无新资料，跳过"
-            latest = _latest_draft_built(province)
-            if latest and not new_kb_docs(province, since, pg_url, after_ts=latest[1].isoformat()):
-                return f"{province}：已有草稿 {latest[0]} 且无更晚资料，跳过"
+        elif not docs:
+            return f"{province}：自 {since[:10]} 无新资料，跳过"
         must_ids = {d[0] for d in must}
         excerpts = new_doc_excerpts(docs, pg_url, **({"must_ids": must_ids} if must_ids else {}))
-        changes = flag_unverified_numbers(normalise_changes(propose_changes(current, excerpts, province, api_key)), excerpts)
-        draft, n = apply_changes(current, changes)
+        changes = flag_unverified_numbers(normalise_changes(propose_changes(base, excerpts, province, api_key)), excerpts)
+        draft, n = apply_changes(base, changes)
         if n == 0:
             return f"{province}：新资料 {len(docs)} 篇未带来新事实（提议 {len(changes)} 条，应用 0 条），未生成草稿"
         cited_note = ""
@@ -708,21 +780,29 @@ def refresh(province: str, pg_url: str, api_key: str, only_if_new: bool = False,
                 if d[0] not in cited:
                     logger.warning("dossier %s: must-cite doc #%s 《%s》 not cited by any change", province, d[0], d[1])
             cited_note = f"（必引 {len(cited)}/{len(must_ids)} 已引用）"
+        pending_since = (_parse_ts(_meta(base, "pending_since")) or (_parse_draft_built(base) if pending else None)
+                         or now)
         draft = _with_snapshot(draft, data_snapshot(province, pg_url), stamp)
-        ok, _memo, items = _go_live(province, current, draft, "新闻触发" if must_ids else "每周更新", now, docs)
-        if ok:
-            return f"{province}：已自动采纳 {n} 处更新（新资料 {len(docs)} 篇；{_counts(items)}）{cited_note}"
-        # OneDrive refused the live write: keep the work as a draft for 「采纳 <省>」 instead of losing it.
-        if not write_note(f"{AREA}/_drafts/{province}-{stamp}.md", _stamp_draft_built(draft, now)):
-            return f"{province}：⚠️ 自动采纳与草稿写入均失败（OneDrive 不可用）"
-        return (f"{province}：⚠️ 自动采纳失败，已存草稿 knowledge/{AREA}/_drafts/{province}-{stamp}.md"
-                f"（回复「采纳 {province}」生效）{cited_note}")
+        draft = _set_meta(_stamp_kb_checked(_stamp_draft_built(draft, now), now),
+                          "pending_since", pending_since.isoformat(timespec="seconds"))
+        name = f"{province}-{stamp}.md"
+        if not write_note(f"{AREA}/_drafts/{name}", draft):
+            return f"{province}：⚠️ 草稿写入失败（OneDrive 不可用）"
+        _move_drafts([p for p in pending if p != name], "_superseded")
+        items = change_summary(current, draft)
+        at = _adopt_at(pending_since)
+        _append_memo(memo_block(province, now, "新闻触发" if must_ids else "每周更新", items, docs,
+                                draft=f"{AREA}/_drafts/{name}", adopt_at=at, cumulative=bool(pending)),
+                     pending_since, province)
+        return (f"{province}：草稿 {n} 处更新（新资料 {len(docs)} 篇；{_counts(items)}）→ "
+                f"{at:%m-%d %H:%M} 自动采纳{cited_note}")
     text = carry_field_intel(current, build_dossier(province, pg_url, api_key))
     if not current:
         if not write_note(f"{AREA}/{province}.md", text):
             return f"{province}：⚠️ 写入失败（OneDrive 不可用）"
         _CACHE.pop(province, None)
         return f"{province}：首版档案已写入 knowledge/{AREA}/{province}.md"
+    text = _set_meta(text, "draft_kind", "full")      # full rebuilds never auto-adopt
     if not write_note(f"{AREA}/_drafts/{province}-{stamp}.md", text):
         return f"{province}：⚠️ 草稿写入失败（OneDrive 不可用）"
     return f"{province}：新草稿（全量重建）knowledge/{AREA}/_drafts/{province}-{stamp}.md（回复「采纳 {province}」生效）"
@@ -739,24 +819,20 @@ def _norm_province(p: str | None) -> str | None:
 
 
 def _last_checked(province: str):
-    """When this province's dossier last read the KB: live kb_checked, else the newest draft's build time."""
-    ts = _kb_checked(read_dossier(province))
-    if ts:
-        try:
-            return datetime.fromisoformat(ts)
-        except ValueError:
-            pass
-    latest = _latest_draft_built(province)
-    return latest[1] if latest else None
+    """When this province last read the KB: the later of the live kb_checked and the newest draft's build."""
+    marks = [t for t in (_parse_ts(_kb_checked(read_dossier(province))),
+                         (_latest_draft_built(province) or (None, None))[1]) if t]
+    return max(marks) if marks else None
 
 
 def trigger_from_news(items: list[dict], pg_url: str, api_key: str, feishu=None, owner_open_id: str = "",
                       min_relevance: int = 8) -> dict:
-    """Daily news screener → province dossier update the same day. `items` = this run's results
+    """Daily news screener → province dossier draft the same day. `items` = this run's results
     ({doc_id, title, relevance, region_province, is_new}). A NEW article with relevance >= min_relevance and
     a dossier province triggers one incremental update for that province (same-run triggers are batched;
-    the doc ids are must-cite context), adopted automatically with a memo entry. A province already updated
-    today is skipped (its new documents go into the next run). One Feishu text per updated province."""
+    the doc ids are must-cite context), written to the province's cumulative draft (accepted by default
+    after 3 days) with a memo entry. A province already updated today is skipped (its new documents go into
+    the next run). One Feishu text per updated province."""
     groups: dict[str, list[tuple[int, str]]] = {}
     for it in items:
         if not it.get("is_new") or (it.get("relevance") or 0) < min_relevance or not it.get("doc_id"):
@@ -784,13 +860,13 @@ def trigger_from_news(items: list[dict], pg_url: str, api_key: str, feishu=None,
             logger.warning("dossier_trigger: %s failed: %s", prov, e)
             continue
         logger.info("dossier_trigger: %s", msg)
-        adopted = re.search(r"：已自动采纳 (\d+) 处", msg)
-        if adopted or "已存草稿" in msg:
+        drafted = re.search(r"：草稿 (\d+) 处更新.*?→ (\d\d-\d\d \d\d:\d\d) 自动采纳", msg)
+        if drafted:
             stats["rebuilds"] += 1
             titles = [t for _, t in docs if t]
             shown = "；".join(titles[:3]) + (f" 等{len(titles)}篇" if len(titles) > 3 else "")
-            text = (f"📁 {prov}档案已自动采纳 {adopted.group(1)} 处（含：{shown}）— 改动见 knowledge/{memo_path()}"
-                    if adopted else f"📁 {prov}档案自动采纳失败，草稿已存（含：{shown}）— 回复 采纳 {prov}")
+            text = (f"📁 {prov}档案草稿 +{drafted.group(1)} 处（含：{shown}）— {drafted.group(2)} 自动采纳；"
+                    f"要点见 knowledge/{MEMO_AREA}/；回复「采纳 {prov}」立即生效")
             if feishu and owner_open_id:
                 try:
                     feishu.send_text(owner_open_id, text)
@@ -801,31 +877,61 @@ def trigger_from_news(items: list[dict], pg_url: str, api_key: str, feishu=None,
 
 
 def adopt_draft(prov: str, trigger: str = "手动采纳") -> str:
-    """Make the newest draft of `prov` the live dossier: old version archived, changes logged in the weekly
-    memo, all of the province's drafts moved to _drafts/_adopted/."""
-    client, root = _vault()
-    if client is None:
-        return "⚠️ OneDrive 不可用，无法采纳。"
-    try:
-        drafts = sorted(i["name"] for i in client.list_items(f"{root}/{AREA}/_drafts")
-                        if "folder" not in i and i["name"].startswith(prov + "-"))
-    except Exception:
-        drafts = []
+    """Make the newest draft of `prov` the live dossier (owner edits in the draft included): old version
+    archived, a ✅ line in the memo week where the draft's changes were listed, all of the province's drafts
+    moved to _drafts/_adopted/."""
+    drafts = _pending_drafts(prov)
+    if drafts is None:
+        return "⚠️ 草稿目录读取失败，无法采纳。"
     if not drafts:
         return f"没有找到 {prov} 的待采纳草稿。"
     old, new = read_dossier(prov), read_dossier(prov, f"{AREA}/_drafts/{drafts[-1]}")
     if not old or not new:   # an empty read is a transient OneDrive failure far more often than a missing note
         return f"⚠️ 读取档案或草稿 {drafts[-1]} 失败，档案未改动。"
-    ok, memo, items = _go_live(prov, old, new, trigger, datetime.now(_CST), kb_checked=_parse_draft_built(new))
+    now = datetime.now(_CST)
+    ok, archive, items = _go_live(prov, old, new, now,
+                                  kb_checked=_parse_ts(_kb_checked(new)) or _parse_draft_built(new))
     if not ok:
         return f"⚠️ 写入 {prov} 档案失败，档案未改动。"
-    for name in drafts:
-        try:
-            client.move_item(f"{root}/{AREA}/_drafts/{name}", f"{root}/{AREA}/_drafts/_adopted")
-        except Exception as exc:
-            logger.warning("dossier adopt: could not move draft %s: %s", name, exc)
+    _move_drafts(drafts, "_adopted")
+    week_of = _parse_ts(_meta(new, "pending_since")) or _parse_draft_built(new) or now
+    memo = _append_memo(f"## ✅ {prov} 已采纳 · {now:%m-%d %H:%M} · {trigger}\n\n{_counts(items)} · "
+                        f"草稿 {drafts[-1]} · 旧版 [[{archive[:-3]}]]\n", week_of, prov) or ""
     return (f"✅ 已采纳 {drafts[-1]} 为 {prov} 档案（{_counts(items)}；旧版存于 {AREA}/_archive/"
-            + (f"，改动见 {memo}" if memo else "") + "）。")
+            + (f"，记录见 {memo}" if memo else "") + "）。")
+
+
+def adopt_due_drafts(now: datetime | None = None) -> list[str]:
+    """Daily (20:00 Beijing): adopt every incremental draft whose first pending change is AUTO_ADOPT_DAYS old,
+    unless the owner set `review_status: hold` in its properties. Full rebuilds (draft_kind: full) always
+    wait for 「采纳 <省>」. Returns one line per province acted on (empty when nothing was due)."""
+    now = now or datetime.now(_CST)
+    client, root = _vault()
+    if client is None:
+        return []
+    try:
+        names = sorted(i["name"] for i in client.list_items(f"{root}/{AREA}/_drafts")
+                       if "folder" not in i and i["name"].endswith(".md"))
+    except Exception as exc:
+        return [f"⚠️ 草稿目录读取失败：{exc}"]
+    out = []
+    for prov in sorted({n[:-3].rsplit("-", 3)[0] for n in names} & set(DOSSIER_PROVINCES)):
+        newest = [n for n in names if n.startswith(prov + "-")][-1]
+        text = read_dossier(prov, f"{AREA}/_drafts/{newest}")
+        if not text:
+            out.append(f"{prov}：⚠️ 草稿 {newest} 读取失败，未采纳")
+            continue
+        if _meta(text, "draft_kind") == "full":
+            continue
+        since = _parse_ts(_meta(text, "pending_since")) or _parse_draft_built(text)
+        if not since or now < since + timedelta(days=AUTO_ADOPT_DAYS):
+            continue
+        if (_meta(text, "review_status") or "").lower() in ("hold", "暂缓"):
+            if now < since + timedelta(days=AUTO_ADOPT_DAYS + 1):   # remind once, on the due day
+                out.append(f"{prov}：草稿 {newest} 已满 {AUTO_ADOPT_DAYS} 天，按 review_status: hold 暂缓")
+            continue
+        out.append(adopt_draft(prov, trigger=f"满 {AUTO_ADOPT_DAYS} 天自动采纳"))
+    return out
 
 
 def adopt(text: str) -> str | None:

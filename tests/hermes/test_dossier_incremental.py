@@ -74,43 +74,92 @@ class _Missing(Exception):
 
 
 class _NoMemoYet:
+    """OneDrive stand-in: no pending drafts, no memo note yet, moves recorded."""
+    def __init__(self, drafts=()):
+        self.drafts, self.moved = list(drafts), []
+
+    def list_items(self, path):
+        return [{"name": n, "file": {}} for n in self.drafts]
+
     def read_file_by_path(self, path):
         raise _Missing("404")
 
+    def move_item(self, path, dest):
+        self.moved.append((path.rsplit("/", 1)[1], dest.rsplit("/", 1)[1]))
 
-def test_refresh_incremental_auto_adopts_with_archive_and_memo(monkeypatch):
-    written = {}
-    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": LIVE)
-    monkeypatch.setattr(pd, "new_kb_docs", lambda p, since, pg: [(1, "新文件", "2026-12-05")])
+
+def _patch_kb(monkeypatch, written, read=lambda p, path="": LIVE, client=None, since_seen=None):
+    monkeypatch.setattr(pd, "read_dossier", read)
+    def kb(p, since, pg):
+        if since_seen is not None:
+            since_seen.setdefault("since", since)
+        return [(1, "新文件", "2026-12-05")]
+    monkeypatch.setattr(pd, "new_kb_docs", kb)
     monkeypatch.setattr(pd, "new_doc_excerpts", lambda ids, pg: "excerpt")
-    monkeypatch.setattr(pd, "propose_changes", lambda *a: [{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}])
     monkeypatch.setattr(pd, "data_snapshot", lambda p, pg: "| 指标 | 数值 | 来源 |\n|---|---|---|\n| new | row | y |")
     monkeypatch.setattr(pd, "write_note", lambda path, text: written.setdefault(path, text) or True)
-    monkeypatch.setattr(pd, "_vault", lambda: (_NoMemoYet(), "root"))
+    monkeypatch.setattr(pd, "_vault", lambda: (client or _NoMemoYet(), "root"))
+
+
+def test_refresh_incremental_writes_a_pending_draft_and_lists_it_in_the_memo(monkeypatch):
+    written, seen = {}, {}
+    _patch_kb(monkeypatch, written)
+    monkeypatch.setattr(pd, "propose_changes", lambda live, *a: seen.setdefault("base", live) and
+                        [{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}])
     out = pd.refresh("山西", "pg", "k", only_if_new=True)
-    assert "已自动采纳 1 处更新" in out and "新增 1" in out
-    live = written["provinces/山西.md"]
-    assert "- z（《C》）" in live and "🆕" not in live and "| new | row | y |" in live and "| old | row | x |" not in live
-    assert "updated: 2026-12-04" not in live and "kb_checked: " in live
-    assert written[next(k for k in written if k.startswith("provinces/_archive/山西-"))] == LIVE
-    assert not any(k.startswith("provinces/_drafts/") for k in written)
+    assert "草稿 1 处更新" in out and "新增 1" in out and "自动采纳" in out
+    assert seen["base"] == LIVE                                         # no pending draft: built on the live text
+    assert "provinces/山西.md" not in written                            # nothing goes live before 3 days
+    draft = written[next(k for k in written if k.startswith("provinces/_drafts/山西-"))]
+    assert "- z（《C》） 🆕" in draft and "| new | row | y |" in draft and "updated: 2026-12-04" not in draft
+    for key in ("pending_since: ", "kb_checked: ", "draft_built: "):
+        assert key in draft
     memo = written[pd.memo_path()]
-    assert memo.startswith("---\nnote_type: dossier_adoption_memo") and "## 山西 · " in memo and "每周更新" in memo
-    assert "**新增**\n- Q7：z（《C》）" in memo and "旧版：[[provinces/_archive/山西-" in memo
+    assert "# 省份档案变更要点" in memo and "## 山西 · " in memo and "每周更新 · 待采纳（" in memo
+    assert "草稿：[[provinces/_drafts/山西-" in memo and "**新增**\n- Q7：z（《C》）" in memo
 
 
-def test_refresh_falls_back_to_draft_when_live_write_fails(monkeypatch):
+def test_refresh_reports_a_draft_write_failure(monkeypatch):
+    _patch_kb(monkeypatch, {})
+    monkeypatch.setattr(pd, "propose_changes", lambda *a: [{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}])
+    monkeypatch.setattr(pd, "write_note", lambda *a: False)
+    assert "草稿写入失败" in pd.refresh("山西", "pg", "k", only_if_new=True)
+
+
+DRAFT = (LIVE.replace("updated: 2026-12-04", "updated: 2026-12-13\npending_since: 2026-12-13T19:00:00+08:00\n"
+                      "kb_checked: 2026-12-13T19:00:41+08:00\ndraft_built: 2026-12-13T19:00:41+08:00")
+         .replace("- 二次调频池 7 亿（《B》，入库 2026-10-02）", "- 二次调频池 7 亿（《B》，入库 2026-10-02）\n- y（《D》） 🆕"))
+
+
+def test_refresh_builds_on_the_pending_draft_and_keeps_its_clock(monkeypatch):
+    written, seen = {}, {}
+    client = _NoMemoYet(drafts=["山西-2026-12-13.md"])
+    _patch_kb(monkeypatch, written, read=lambda p, path="": DRAFT if path else LIVE, client=client, since_seen=seen)
+    monkeypatch.setattr(pd, "propose_changes", lambda base, *a: seen.setdefault("base", base) and
+                        [{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}])
+    out = pd.refresh("山西", "pg", "k", only_if_new=True)
+    assert seen["since"] == "2026-12-13T19:00:41+08:00" and seen["base"] == DRAFT
+    draft = written[next(k for k in written if k.startswith("provinces/_drafts/山西-"))]
+    assert "- y（《D》） 🆕" in draft and "- z（《C》） 🆕" in draft          # earlier pending change kept
+    assert "pending_since: 2026-12-13T19:00:00+08:00" in draft             # the 3-day clock does not restart
+    assert "→ 12-16 20:00 自动采纳" in out
+    assert client.moved == [("山西-2026-12-13.md", "_superseded")]
+    memo = written["provinces/_采纳备忘/2026-W50.md"]                      # listed in the week the clock started
+    assert "（累计：含此前未采纳草稿的改动）" in memo and "新增 2" in memo
+
+
+def test_full_rebuild_drafts_are_marked_and_never_stack_increments(monkeypatch):
     written = {}
     monkeypatch.setattr(pd, "read_dossier", lambda p, path="": LIVE)
-    monkeypatch.setattr(pd, "new_kb_docs", lambda p, since, pg: [(1, "新文件", "2026-12-05")])
-    monkeypatch.setattr(pd, "new_doc_excerpts", lambda ids, pg: "excerpt")
-    monkeypatch.setattr(pd, "propose_changes", lambda *a: [{"qid": "Q7", "action": "add", "new_bullet": "z（《C》）"}])
-    monkeypatch.setattr(pd, "data_snapshot", lambda p, pg: "| a |")
-    monkeypatch.setattr(pd, "write_note", lambda path, text: path.startswith("provinces/_drafts/") and bool(written.setdefault(path, text)))
-    out = pd.refresh("山西", "pg", "k", only_if_new=True)
-    assert "自动采纳失败" in out and "采纳 山西" in out
-    draft = written[next(k for k in written if k.startswith("provinces/_drafts/山西-"))]
-    assert "🆕" in draft and "draft_built: " in draft
+    monkeypatch.setattr(pd, "build_dossier", lambda *a: LIVE.replace("二次调频池 7 亿", "二次调频池 8 亿"))
+    monkeypatch.setattr(pd, "write_note", lambda path, text: written.setdefault(path, text) or True)
+    assert "全量重建" in pd.refresh("山西", "pg", "k")
+    full = written[next(k for k in written if k.startswith("provinces/_drafts/山西-"))]
+    assert "draft_kind: full" in full
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": full if path else LIVE)
+    monkeypatch.setattr(pd, "_vault", lambda: (_NoMemoYet(drafts=["山西-2026-12-13.md"]), "root"))
+    monkeypatch.setattr(pd, "new_kb_docs", lambda *a: (_ for _ in ()).throw(AssertionError("no KB read")))
+    assert "全量重建草稿" in pd.refresh("山西", "pg", "k", only_if_new=True)
 
 
 def test_refresh_reads_kb_since_kb_checked(monkeypatch):

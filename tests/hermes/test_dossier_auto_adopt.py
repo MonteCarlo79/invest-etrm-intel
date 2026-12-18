@@ -1,7 +1,8 @@
-"""Province dossiers: automatic adoption + weekly memo of key changes (owner 2026-12-17).
+"""Province dossiers: default adoption + weekly memo of key changes (owner 2026-12-17, revised 2026-12-18).
 
-Incremental updates go live without 「采纳 <省>」; the old version is archived and every change is written to
-provinces/_采纳备忘/<YYYY-Www>.md (⚠️ numbers to check first, then 修订 old → new, then 新增).
+Incremental updates go to one cumulative draft per province, listed in provinces/_采纳备忘/<YYYY-Www>.md (⚠️ numbers
+to check first, then 修订 old → new, then 新增), and are accepted by default 3 days after the first pending change
+unless the owner holds the draft (review_status: hold). The old version is archived on adoption.
 """
 from datetime import datetime, timedelta, timezone
 
@@ -139,8 +140,8 @@ def test_unreadable_memo_is_never_overwritten(monkeypatch):
 def test_go_live_archives_first_and_never_writes_live_when_the_archive_fails(monkeypatch):
     calls = []
     monkeypatch.setattr(pd, "write_note", lambda path, text: calls.append(path) or False)
-    ok, memo, _ = pd._go_live("山东", OLD, OLD, "每周更新", NOW)
-    assert not ok and memo == "" and calls == ["provinces/_archive/山东-2026-12-17-0930.md"]
+    ok, archive, _ = pd._go_live("山东", OLD, OLD, NOW)
+    assert not ok and archive == "provinces/_archive/山东-2026-12-17-0930.md" and calls == [archive]
 
 
 def test_go_live_keeps_live_field_intel_and_stamps_kb_checked(monkeypatch):
@@ -148,9 +149,9 @@ def test_go_live_keeps_live_field_intel_and_stamps_kb_checked(monkeypatch):
     draft = _updated(OLD.replace("- 2026-12-10 [price] 听说调频要降 ⚠️未核实\n", ""),
                      {"qid": "Q7", "action": "add", "new_bullet": "一次调频池 5 亿（《C》）"})
     built = datetime(2026, 12, 13, 19, 0, 41, tzinfo=CST)
-    ok, memo, items = pd._go_live("山东", OLD, draft + "draft_built: x\n", "积压草稿 12-13", NOW, kb_checked=built)
+    ok, archive, items = pd._go_live("山东", OLD, draft + "draft_built: x\n", NOW, kb_checked=built)
     live = written["provinces/山东.md"]
-    assert ok and memo == "provinces/_采纳备忘/2026-W51.md"
+    assert ok and archive == "provinces/_archive/山东-2026-12-17-0930.md" and written[archive] == OLD
     assert "听说调频要降" in live                                  # owner's field intel survives adoption
     assert "kb_checked: 2026-12-13T19:00:41+08:00" in live and "draft_built" not in live and "🆕" not in live
     assert [i["kind"] for i in items] == ["新增"]
@@ -208,3 +209,40 @@ def test_adopt_draft_refuses_on_an_empty_live_read(monkeypatch):
     monkeypatch.setattr(pd, "read_dossier", lambda p, path="": "draft" if path else "")
     monkeypatch.setattr(pd, "write_note", lambda *a: (_ for _ in ()).throw(AssertionError("no write")))
     assert "档案未改动" in pd.adopt_draft("山东")
+
+
+def test_adopt_at_is_three_days_later_at_the_20_00_run():
+    assert pd._adopt_at(datetime(2026, 12, 20, 19, 5, tzinfo=CST)) == datetime(2026, 12, 23, 20, 0, tzinfo=CST)
+    assert pd._adopt_at(datetime(2026, 12, 20, 20, 30, tzinfo=CST)) == datetime(2026, 12, 24, 20, 0, tzinfo=CST)
+
+
+def test_strip_draft_meta_keeps_only_the_live_kb_mark():
+    text = ("---\nupdated: 2026-12-20\npending_since: 2026-12-20T19:05:00+08:00\nreview_status: hold\n"
+            "draft_kind: full\nkb_checked: 2026-12-20T19:05:00+08:00\ndraft_built: x\n---\n# 山东")
+    out = pd.strip_draft_meta(text)
+    assert "kb_checked: 2026-12-20T19:05:00+08:00" in out
+    assert not any(k in out for k in ("pending_since", "review_status", "draft_kind", "draft_built"))
+
+
+def _draft(since, extra=""):
+    return f"---\nupdated: 2026-12-20\npending_since: {since}\n{extra}draft_built: {since}\n---\n# x\n"
+
+
+def test_adopt_due_drafts_takes_due_drafts_skips_fresh_held_and_full(monkeypatch):
+    drafts = {"山东-2026-12-20.md": _draft("2026-12-20T19:05:00+08:00"),
+              "广西-2026-12-22.md": _draft("2026-12-22T14:00:00+08:00"),                      # not due yet
+              "新疆-2026-12-20.md": _draft("2026-12-20T19:06:00+08:00", "review_status: hold\n"),
+              "江苏-2026-12-19.md": _draft("2026-12-19T10:00:00+08:00", "draft_kind: full\n")}
+
+    class C:
+        def list_items(self, path):
+            return [{"name": n, "file": {}} for n in drafts] + [{"name": "_adopted", "folder": {}}]
+
+    adopted = []
+    monkeypatch.setattr(pd, "_vault", lambda: (C(), "root"))
+    monkeypatch.setattr(pd, "read_dossier", lambda p, path="": drafts[path.rsplit("/", 1)[1]])
+    monkeypatch.setattr(pd, "adopt_draft", lambda prov, trigger: adopted.append((prov, trigger)) or f"✅ {prov}")
+    out = pd.adopt_due_drafts(datetime(2026, 12, 23, 20, 0, tzinfo=CST))
+    assert adopted == [("山东", "满 3 天自动采纳")]
+    assert out == ["✅ 山东", "新疆：草稿 新疆-2026-12-20.md 已满 3 天，按 review_status: hold 暂缓"]
+    assert pd.adopt_due_drafts(datetime(2026, 12, 25, 20, 0, tzinfo=CST))[-1].startswith("✅ 广西")  # hold: no repeat
