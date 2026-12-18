@@ -104,3 +104,30 @@ def test_run_calls_the_trading_group_feed_at_21_and_keeps_it_out_of_the_lane05_s
     assert run.main() == 0
     assert seen["feed"] == [datetime(2026, 12, 18, 21, 0)]
     assert "储能交易小组" not in seen["summarize"] and [None, sc.TRADING_GROUPS] == seen["files"]
+
+
+def _store(monkeypatch, tmp_path, msgs, runs):
+    monkeypatch.setattr(sc, "STATE_DIR", tmp_path)
+    d = ts.group_dir("储能交易小组")
+    d.mkdir(parents=True)
+    (d / "store.json").write_text(json.dumps({m["id"]: m for m in msgs}, ensure_ascii=False), encoding="utf-8")
+    (d / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in runs), encoding="utf-8")
+    monkeypatch.setattr(tf, "OUT_DIR", tmp_path / "feed")
+
+
+def test_the_morning_run_redoes_yesterday_only_when_messages_came_after_its_note(tmp_path, monkeypatch):
+    m1 = {"id": fid("2026-12-17T20:00:00", 1), "time": "2026-12-17T20:00:00+08:00", "sender": "张三", "kind": "text", "text": "a", "recalled": False, "edits": []}
+    late = {"id": fid("2026-12-17T22:30:00", 1), "time": "2026-12-17T22:30:00+08:00", "sender": "张三", "kind": "text", "text": "b", "recalled": False, "edits": []}
+    _store(monkeypatch, tmp_path, [m1], [{"time": "2026-12-17T21:00:00+08:00", "ok": True}])
+    gen = lambda s, d, f: {"problems": [], "highlights": [], "market_intel": [], "open_issues": [], "give_agent": []}
+    tf.daily_run(datetime(2026, 12, 17, 21, 0), gen)
+    assert tf.daily_run(datetime(2026, 12, 18, 8, 30), gen) == "no feed this run"
+    store = ts.load_store("储能交易小组"); store[late["id"]] = late; ts.save_store("储能交易小组", store)
+    assert tf.daily_run(datetime(2026, 12, 18, 8, 30), gen).endswith("交易事项_20261217.md")
+
+
+def test_a_day_with_only_failed_scans_says_so(tmp_path, monkeypatch):
+    _store(monkeypatch, tmp_path, [], [{"time": "2026-12-18T08:30:00+08:00", "ok": False, "error": "offline"}])
+    assert tf.scan_ok("2026-12-18") is False
+    note = tf.feed("2026-12-18").read_text(encoding="utf-8")
+    assert "扫描失败" in note and "当日无新事项" not in note
