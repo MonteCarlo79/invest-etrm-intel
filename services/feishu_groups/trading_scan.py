@@ -15,6 +15,7 @@ outcome is appended to runs.jsonl beside it.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sys
@@ -35,6 +36,13 @@ _JS_IMAGES = r"""(id) => { const e = document.getElementById(id); if (!e) return
   return Array.from(body.querySelectorAll('img')).filter(i => i.naturalWidth > 80 && i.naturalHeight > 40)
     .map(i => i.getBoundingClientRect()).filter(r => r.width > 40 && r.height > 30)
     .map(r => ({x: r.x, y: r.y, width: r.width, height: r.height})) }"""
+# The same pictures at their natural size, copied through an off-page canvas (blob: images are same-origin; the
+# page is not changed). null when a picture cannot be copied; the clipped screenshot is the fallback.
+_JS_IMAGE_DATA = r"""(id) => { const e = document.getElementById(id); if (!e) return [];
+  const body = e.querySelector('.message-section-left') || e;
+  return Array.from(body.querySelectorAll('img')).filter(i => i.naturalWidth > 80 && i.naturalHeight > 40).map(i => {
+    try { const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight;
+          c.getContext('2d').drawImage(i, 0, 0); return c.toDataURL('image/png'); } catch (err) { return null; } }) }"""
 _JS_SCROLL = r"""(dy) => {
   let s = document.querySelector('.js-message-item');
   while (s && !(/(auto|scroll)/.test(getComputedStyle(s).overflowY) && s.scrollHeight > s.clientHeight))
@@ -177,10 +185,15 @@ def snap(pg, msg_id: str, shots: Path) -> list[str]:
             rects = pg.evaluate(_JS_IMAGES, msg_id)
             if rects:
                 break
+        full = pg.evaluate(_JS_IMAGE_DATA, msg_id) if rects else []
         for k, rect in enumerate(rects[:6]):
             shots.mkdir(parents=True, exist_ok=True)
             p = shots / f"{msg_id}_{k}.png"
-            pg.screenshot(path=str(p), clip=rect, timeout=8000)
+            data = full[k] if k < len(full) else None
+            if data and data.startswith("data:image/png;base64,"):
+                p.write_bytes(base64.b64decode(data.split(",", 1)[1]))
+            else:
+                pg.screenshot(path=str(p), clip=rect, timeout=8000)
             out.append(str(p))
     except Exception:  # noqa: BLE001 - recorded as a missing image, never guessed
         pass
