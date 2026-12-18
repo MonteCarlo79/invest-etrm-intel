@@ -169,8 +169,15 @@ def collect(pg, stop_ts: int, max_steps: int, shots: Path) -> tuple[list[dict], 
 def snap(pg, msg_id: str, shots: Path) -> list[str]:
     """Screenshot the image(s) of one message while it is on screen; [] when none could be taken."""
     out = []
-    try:
-        for k, rect in enumerate(pg.evaluate(_JS_IMAGES, msg_id)[:6]):
+    try:  # pictures load lazily, only once on screen: bring the message to the middle and wait for them
+        pg.evaluate("(id) => { const e = document.getElementById(id); if (e) e.scrollIntoView({block: 'center'}) }", msg_id)
+        rects = []
+        for _ in range(12):
+            time.sleep(0.5)
+            rects = pg.evaluate(_JS_IMAGES, msg_id)
+            if rects:
+                break
+        for k, rect in enumerate(rects[:6]):
             shots.mkdir(parents=True, exist_ok=True)
             p = shots / f"{msg_id}_{k}.png"
             pg.screenshot(path=str(p), clip=rect, timeout=8000)
