@@ -36,7 +36,7 @@ MAX_ITEMS = 30            # per weekly draft: the owner reviews every item by ha
 PAGE = {"investment": "工作反馈-投资", "trading": "工作反馈-交易"}
 CONF = {"correction": "高", "rule": "高", "decision": "高", "outcome": "高", "belief": "中"}
 RANK = {"correction": 0, "rule": 1, "decision": 2, "outcome": 3, "belief": 4}
-SUBFOLDERS = {"01_trading": ("资管群_feed",), "05_asset_management": ("feishu_scan",)}  # scan output -> "auto"
+SUBFOLDERS = {"01_trading": ("资管群_feed", "储能交易小组_feed"), "05_asset_management": ("feishu_scan",)}  # scan output -> "auto"
 SKIP_NAMES = ("CLAUDE.md", "AGENTS.md")
 _UNVERIFIED = re.compile(r"待核")  # OCR/numbers not yet checked: never fed to the agents
 

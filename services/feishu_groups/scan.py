@@ -19,6 +19,9 @@ from datetime import datetime
 from pathlib import Path
 
 GROUPS = ["资产管理部门群", "资产管理决策", "运维管理部 转商、电许、涉网试验跟踪日报", "资管交易运维产品沟通群"]
+# Lane-01 trading groups: captured in the same browser pass by trading_scan (read-only, no typed search,
+# edits/recalls, image OCR) into their own store, never into the lane-05 summary, drafts or KB.
+TRADING_GROUPS = ["储能交易小组"]
 MESSENGER = "https://envision-energy.feishu.cn/next/messenger/"
 SESSION = Path(os.environ.get("FEISHU_INGEST_HOME", Path.home() / "feishu-ingest")) / "state.json"
 STATE_DIR = Path(os.environ.get("FEISHU_SCAN_HOME", Path.home() / "feishu-scan"))
@@ -170,6 +173,15 @@ def scan(backfill_steps: int = 40, only: str | None = None) -> dict[str, list[di
                              "last_run": datetime.now().isoformat(timespec="minutes")}
                     save_state(st)
                 print(f"{g}: {len(msgs)} new")
+            if not only:
+                from services.feishu_groups import trading_scan
+                try:
+                    print(f"trading: {trading_scan.scan_groups(pg, st)}")
+                except SessionExpired:
+                    raise
+                except Exception as ex:  # noqa: BLE001 - never stops the 资管 groups
+                    print(f"WARN trading groups: {ex}", file=sys.stderr)
+                save_state(st)
             ctx.storage_state(path=str(SESSION))  # keep refreshed cookies
         finally:
             br.close()

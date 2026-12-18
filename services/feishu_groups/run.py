@@ -89,23 +89,24 @@ def fetch_docs(msgs: dict[str, list[dict]], st: dict) -> list[Path]:
     return out
 
 
-def group_files(st: dict) -> list[Path]:
-    """New entries of each group's Files tab (any file type) -> lane inbox."""
+def group_files(st: dict, groups: list[str] | None = None, inbox: Path | None = None, opener=None) -> list[Path]:
+    """New entries of each group's Files tab (any file type) -> lane inbox. Defaults: the 资管 groups into the
+    lane-05 inbox; the lane-01 trading groups pass their own inbox and trading_scan.open_group (no typing)."""
     from playwright.sync_api import sync_playwright
     from services.wecom_nominations import feishu_fetch as ff
     seen = set(st.get("_files", []))
-    out, inbox = [], LANE / "inbox/feishu_groups" / f"{datetime.now():%Y%m%d}"
+    out, inbox = [], inbox or LANE / "inbox/feishu_groups" / f"{datetime.now():%Y%m%d}"
     with sync_playwright() as p:
         br = p.chromium.launch(headless=True)
         ctx = br.new_context(storage_state=str(sc.SESSION), accept_downloads=True,
                              viewport={"width": 1500, "height": 950})
         pg = ctx.new_page()
         try:
-            for g in sc.GROUPS:
+            for g in groups or sc.GROUPS:
                 if g.startswith("运维管理部"):  # bot feed: no files
                     continue
                 try:
-                    sc.open_group(pg, g)
+                    (opener or sc.open_group)(pg, g)
                     pg.locator("button:has(svg[data-icon='HistorySearchOutlined'])").first.click()
                     time.sleep(3)
                     pg.get_by_text("Files", exact=True).first.click()
@@ -233,6 +234,14 @@ def main() -> int:
         pf.write_text(json.dumps(msgs, ensure_ascii=False))
         st = sc.load_state()
         files = fetch_docs(msgs, st) + group_files(st)
+        try:  # 储能交易小组 files -> lane 01 inbox; never part of the lane-05 summary
+            from services.feishu_groups import trading_scan
+            group_files(st, sc.TRADING_GROUPS, LANE.parent / "01_trading/inbox/储能交易小组" / f"{now:%Y%m%d}",
+                        trading_scan.open_group)
+        except sc.SessionExpired:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log(f"trading group files: {e}")
         sc.save_state({**sc.load_state(), "_docs": st.get("_docs", []), "_files": st.get("_files", [])})
         dash = folder = None
         diff = ""
@@ -261,6 +270,12 @@ def main() -> int:
                 log(f"trading feed {trading_feed()}")
             except Exception as e:  # noqa: BLE001
                 log(f"trading feed: {e}")
+        if now.hour >= 21 or now.hour == 8:  # 储能交易小组 note (lane 01): today at 21:00; yesterday redone in the morning if late posts
+            try:
+                from services.feishu_groups import trading_group_feed
+                log(f"trading group feed {trading_group_feed.daily_run(now)}")
+            except Exception as e:  # noqa: BLE001
+                log(f"trading group feed: {e}")
         if not res["summary_md"] and not files and not diff.strip():
             pf.unlink(missing_ok=True)
             return 0
