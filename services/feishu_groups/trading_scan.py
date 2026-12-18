@@ -28,10 +28,13 @@ from services.feishu_groups import scan as sc  # noqa: E402
 CST = timezone(timedelta(hours=8))
 LOOKBACK_H = 24
 RECALL = re.compile(r"recalled a message|撤回了一条消息")
-# Image content, not avatars: message images render inside the message body section.
-_JS_IMAGES = r"""(id) => { const e = document.getElementById(id); if (!e) return 0;
+# Image content, not avatars or emoji: pictures in the message body, as on-screen rectangles (nothing is changed
+# on the page; the screenshot is clipped to each rectangle).
+_JS_IMAGES = r"""(id) => { const e = document.getElementById(id); if (!e) return [];
   const body = e.querySelector('.message-section-left') || e;
-  return Array.from(body.querySelectorAll('img')).filter(i => i.naturalWidth > 80 && i.naturalHeight > 40).length }"""
+  return Array.from(body.querySelectorAll('img')).filter(i => i.naturalWidth > 80 && i.naturalHeight > 40)
+    .map(i => i.getBoundingClientRect()).filter(r => r.width > 40 && r.height > 30)
+    .map(r => ({x: r.x, y: r.y, width: r.width, height: r.height})) }"""
 _JS_SCROLL = r"""(dy) => {
   let s = document.querySelector('.js-message-item');
   while (s && !(/(auto|scroll)/.test(getComputedStyle(s).overflowY) && s.scrollHeight > s.clientHeight))
@@ -167,12 +170,10 @@ def snap(pg, msg_id: str, shots: Path) -> list[str]:
     """Screenshot the image(s) of one message while it is on screen; [] when none could be taken."""
     out = []
     try:
-        n = min(pg.evaluate(_JS_IMAGES, msg_id), 6)
-        imgs = pg.locator(f'[id="{msg_id}"] .message-section-left img')
-        for k in range(n):
+        for k, rect in enumerate(pg.evaluate(_JS_IMAGES, msg_id)[:6]):
             shots.mkdir(parents=True, exist_ok=True)
             p = shots / f"{msg_id}_{k}.png"
-            imgs.nth(k).screenshot(path=str(p), timeout=8000)
+            pg.screenshot(path=str(p), clip=rect, timeout=8000)
             out.append(str(p))
     except Exception:  # noqa: BLE001 - recorded as a missing image, never guessed
         pass
