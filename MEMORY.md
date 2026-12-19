@@ -1592,3 +1592,21 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
   - Hermes logged a one-off Telegram setWebhook connection reset at its 12-18 startup.
 - The local branch `feat/lane-feeds` and worktree `~/bess-wt-feeds` hold unpushed commits with real 魏桥 fixture values: never push; delete when convenient.
 - The optional 魏桥 load checks from the rule (segment ≥ 5 % of rated − min, last point = rated) were not added; the owner hasn't decided.
+
+## Session Summary, 2026-12-19 (work root, short)
+**Worked on:** status of lane `12_feishu_page` (Codex-captured Feishu page 全国电力市场数据看板, checked against the Vault and KB) and the owner's decisions 1, 2 and 4 on it.
+**Completed:**
+- Confirmed the 12-18 Hermes start-up Telegram setWebhook reset was a one-off: no other occurrence in 5 days of logs.
+- Found that decisions 1, 2 and 4 had already been carried out at 13:53 by another Claude Code session (LATEST-IMAGES 77d53bf1, owner yes):
+  - Vault 2025 用电量 bullets and the 蒙西 0.2829 存量 price; 山东 and 136 typos fixed;
+  - KB #1021/#1022 annotated; the dashboard page ingested as KB #12206;
+  - RDS 系统运行费 and installed-capacity corrections, with backups.
+  Verified the server-side Vault content and the seven KB source figures; did not redo anything.
+**In progress:** none.
+**Decisions made:** none new.
+**Next session:**
+- Three items offered to the owner, no answer yet:
+  - 云南 RT price gaps (Aug partial, Sep 48 h, Nov missing; possibly LingFeng source-side);
+  - the Mac's local Vault copy is stale since 12-11 (OneDrive running);
+  - the six 系统运行费 corrections came from the dashboard chart, not the official 代理购电 announcements, and should be re-checked against the announcements.
+- Hermes is now on td:253 (another session, 12-19 11:08).
