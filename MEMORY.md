@@ -1636,7 +1636,7 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
   - Cause: the password stopped working, and the nightly 29-login runs (ECS + Mac) kept the account locked. `/api/auth/login/v3` returned 500 「帐户锁定60分钟」; the page was unchanged; the collector only saw a redirect timeout.
   - The owner gave a new password, now in both `config/.env` files; one test login returned API 200.
   - Deploy: td:24 = td:23 with only the password swapped (13:45 UTC; 3f39aca1).
-  - Backfill on td:24: all markets 12-14→12-18 exited 0 in 11 min, except 海南 ("not found in dropdown"). The 云南 08-01→09-30 task d311d8ae started 13:59 UTC; its result is not checked yet.
+  - Backfill on td:24: all markets 12-14→12-18 exited 0 in 11 min, except 海南 ("not found in dropdown"). 云南 08-01→09-30 (task d311d8ae) exited 0 at 14:02 UTC: 1,464 hourly rows written = all 61 days. RT values not yet checked in the DB.
 - New-Mac prep (owner started the transfer at 21:55 CST):
   - Runbook: `~/NEW-MAC-RUNBOOK-20261219.md`.
   - `feat/lane-feeds` pushed (5bffab40). It holds the code behind asset-risk v121 / mengxi v78 and existed only on this Mac.
@@ -1645,7 +1645,6 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
   - 回执 appended to Codex's brief `work/01_trading/任务_ClaudeCode_Mac迁移与自动任务切换_20261219.md`.
 **In progress:**
 - The owner is running Migration Assistant to the new Mac.
-- 云南 Aug–Sep LingFeng backfill (task d311d8ae) has not been checked yet.
 **Decisions made:**
 - Owner 12-18: dossier drafts are accepted by default after 3 days, with a weekly key-changes memo per province in Obsidian.
 - Owner 12-19: add the 2025 consumption figures and fix our side; add the dashboard to the KB and the vault.
@@ -1663,7 +1662,7 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
   - tfstate md5 vs the S3 ETag a68049ee…;
   - environment checks; `replica.sh sync`;
   - re-enable jobs one at a time, with cursor/duplicate checks (11→04 intake, capture upload). Four jobs had nonzero exits: citic-weekly 126, feishu-assets 4, feishu-groups 1, ops-kb-ingest 1.
-- Verify the LingFeng backfill (latest RT per province, data_ops_log) and the 云南 Aug–Sep task; look into 海南 missing from LingFeng's market list.
+- Verify the LingFeng backfill in the DB (latest RT per province, data_ops_log; 云南 Aug–Sep RT not nulled by the stale-value guard); look into 海南 missing from LingFeng's market list.
 - bess-map td:129 still holds the old LingFeng password; update it at the next bess-map deploy.
 - Waiting on the owner:
   - Collector should read the login API response and halt on 密码错误/帐户锁定.
