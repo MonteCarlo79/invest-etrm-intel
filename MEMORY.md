@@ -1610,3 +1610,67 @@ Wind 2000h · Solar 1100h · Thermal 5500h · Hydro 3500h · Nuclear 7500h · St
   - the Mac's local Vault copy is stale since 12-11 (OneDrive running);
   - the six 系统运行费 corrections came from the dashboard chart, not the official 代理购电 announcements, and should be re-checked against the announcements.
 - Hermes is now on td:253 (another session, 12-19 11:08).
+
+## Session Summary, 2026-12-19 (dossier 3-day adoption, lane 12 dashboard check + fixes, LingFeng lockout, new-Mac move prep)
+**Worked on:** province dossier drafts accepted after 3 days; lane 12 (Feishu page analysis) and the owner-approved fixes from checking the 全国电力市场数据看板 against vault/KB/DB; the LingFeng login outage; the old Mac's broken OneDrive; preparing the move to the new MacBook (M5 Pro 48 GB / 1 TB).
+**Completed:**
+- Dossier drafts default-accepted after 3 days (owner 12-18; b61d1050, hermes td:253 v20261218-dossier3day, built FROM td:252 digest).
+  - Drafts are cumulative and keep `pending_since`.
+  - A daily 12:00 UTC `adopt_due_drafts` job adopts due drafts. `review_status: hold` holds a draft; full rebuilds are never auto-adopted.
+  - Key changes per province go to `knowledge/provinces/_采纳备忘/<YYYY-Www>.md` when the draft is written, plus a ✅ line on adoption. Home.md updated.
+- Lane 12 `work/12_feishu_page/` set up: Codex brief + `work/CLAUDE.md` row. Headless `codex exec` cannot drive the browser; the owner ran Codex interactively.
+- Dashboard 回执 findings:
+  - Spot RT means match the DB within 2 元/MWh, but the window is 2026-01~11, not 12 months.
+  - 系统运行费 2026-12 matches.
+  - 江苏 四费 225 reproduced (single-part 220 kV).
+  - 新疆 −10 % and the 辽宁/蒙西 consumption growth are 口径 mismatches.
+  - "8省风电实时出力为0" contradicts our data.
+  - 13 contradictions listed for the author (not sent).
+- Owner-approved fixes (12-19; LATEST-IMAGES 77d53bf1):
+  - Vault: 2025 Q1 consumption bullets in 6 dossiers; 蒙西 存量机制电价 0.2829; typos fixed (山东 装机; 136 note 2027→2026).
+  - KB: chunks 22366/22367 (甘肃 text labelled 山东) annotated and re-embedded (backup `staging.spot_knowledge_chunks_fix_bak_20261219`). Dashboard ingested as KB #12206 (67 chunks) with a vault source note.
+  - `province_sysopfee_monthly`: 4 values corrected, 2 rows added.
+  - `province_installed_monthly`: 辽宁 hydro/nuclear split; 23 junk 冀南 rows deleted; 河北南网 2025-12 total nulled; 2026-05 row added.
+  - Both tables backed up as `_bak_20261219`.
+- LingFeng outage 12-16→12-19 fixed.
+  - Cause: the password stopped working, and the nightly 29-login runs (ECS + Mac) kept the account locked. `/api/auth/login/v3` returned 500 「帐户锁定60分钟」; the page was unchanged; the collector only saw a redirect timeout.
+  - The owner gave a new password, now in both `config/.env` files; one test login returned API 200.
+  - Deploy: td:24 = td:23 with only the password swapped (13:45 UTC; 3f39aca1).
+  - Backfill on td:24: all markets 12-14→12-18 exited 0 in 11 min, except 海南 ("not found in dropdown"). The 云南 08-01→09-30 task d311d8ae started 13:59 UTC; its result is not checked yet.
+- New-Mac prep (owner started the transfer at 21:55 CST):
+  - Runbook: `~/NEW-MAC-RUNBOOK-20261219.md`.
+  - `feat/lane-feeds` pushed (5bffab40). It holds the code behind asset-risk v121 / mengxi v78 and existed only on this Mac.
+  - The old Mac's OneDrive stopped syncing on 12-14 23:30. Its local-only changes are in `~/onedrive-unsynced-backup-20261219/` (whole OneDrive, 1,687 + 12 files).
+  - All 17 `ai.pjh-etrm.*` launchd jobs unloaded and parked in `~/LaunchAgents-parked/` (README inside).
+  - 回执 appended to Codex's brief `work/01_trading/任务_ClaudeCode_Mac迁移与自动任务切换_20261219.md`.
+**In progress:**
+- The owner is running Migration Assistant to the new Mac.
+- 云南 Aug–Sep LingFeng backfill (task d311d8ae) has not been checked yet.
+**Decisions made:**
+- Owner 12-18: dossier drafts are accepted by default after 3 days, with a weekly key-changes memo per province in Obsidian.
+- Owner 12-19: add the 2025 consumption figures and fix our side; add the dashboard to the KB and the vault.
+- Owner 12-19: redeploy LingFeng with the new password and run the backfill.
+- How the move works:
+  - Migration Assistant, same user name and password.
+  - The old Mac is powered off and kept intact for at least 2 weeks as the fallback. No Time Machine backup (Codex suggested one).
+  - Single writer: jobs are re-enabled one at a time on the new Mac, and only after OneDrive is merged.
+  - The local replica is rebuilt with `replica.sh sync`, not copied.
+**Next session (new Mac):**
+- Start in `~/bess-platform-local` with "Read ~/NEW-MAC-RUNBOOK-20261219.md and continue at step 8", then in this order:
+  - check that `~/Library/CloudStorage/OneDrive-Personal` is free BEFORE the owner signs in to OneDrive;
+  - OneDrive reset + sign-in, pin ETRM/bess-platform;
+  - merge the backup (the backup wins where the cloud copy is older than 12-14 23:00; files changed on both sides go to the owner);
+  - tfstate md5 vs the S3 ETag a68049ee…;
+  - environment checks; `replica.sh sync`;
+  - re-enable jobs one at a time, with cursor/duplicate checks (11→04 intake, capture upload). Four jobs had nonzero exits: citic-weekly 126, feishu-assets 4, feishu-groups 1, ops-kb-ingest 1.
+- Verify the LingFeng backfill (latest RT per province, data_ops_log) and the 云南 Aug–Sep task; look into 海南 missing from LingFeng's market list.
+- bess-map td:129 still holds the old LingFeng password; update it at the next bess-map deploy.
+- Waiting on the owner:
+  - Collector should read the login API response and halt on 密码错误/帐户锁定.
+  - GB pre-05-15 Elexon backfill; the May options +86 %.
+  - Drop backup tables: `gb_pricing_results_bak_20261217`, `spot_knowledge_docs_urltag_bak_20261213`, the 12-19 `*_bak_20261219` tables.
+  - Capacity ETL would re-create the junk rows if the 冀南 xlsx is re-sent.
+  - Live dossier edits are lost when a pending draft auto-adopts (hold-and-warn proposed).
+  - Sending the dashboard feedback to its author.
+  - Untracked `services/feishu_groups/{evening_assets,enos_assets}.py` (feishu-assets job uses the first).
+  - Moving terraform state to an S3 backend.
